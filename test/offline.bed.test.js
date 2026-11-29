@@ -15,8 +15,10 @@ test('guard.classify: Walter\'s game and the live bots are "up"; the bed\'s own 
   assert.strictEqual(G.classify([ps('javaw.exe', 'C:\\runtime\\javaw.exe -XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump -cp ... net.fabricmc.loader.impl.launch.knot.KnotClient')]).up, true)
   assert.strictEqual(G.classify([ps('java.exe', 'java -cp x net.minecraft.client.main.Main --gameDir C:\\Users\\x\\AppData\\Roaming\\.minecraft')]).up, true)
   assert.strictEqual(G.classify([ps('node.exe', '"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\x\\Downloads\\MC-Player-live\\join.js')]).up, true)
-  assert.strictEqual(G.classify([ps('node.exe', 'node C:\\x\\scripts\\start-bot.js ozo')]).up, true)
-  assert.strictEqual(G.classify([ps('node.exe', 'node C:\\Users\\x\\Downloads\\Minecraft-Survival\\run.js')]).up, true)
+  assert.strictEqual(G.classify([{ ...ps('node.exe', 'node C:\\live\\join.js'), ageSec: 3600 }]).up, true, 'a join.js connected for an hour is playing')
+  // the world closed: the supervisors stay up and retry join.js every 60 s; neither an idle supervisor nor a seconds-old retry is "up"
+  const closed = [ps('node.exe', 'node C:\\x\\scripts\\start-bot.js ozo'), ps('node.exe', 'node C:\\Users\\x\\Downloads\\Minecraft-Survival\\run.js'), { ...ps('node.exe', 'node C:\\live\\join.js'), ageSec: 5 }]
+  assert.deepStrictEqual(G.classify(closed), { up: false, reasons: [] })
   const quiet = [
     ps('javaw.exe', `javaw -Xmx1G -DbundlerRepoDir=${BED}\\bundler -jar ${BED}\\server.jar nogui`),
     ps('node.exe', `node ${BED}\\runs\\grove-1\\bot\\run.js`),

@@ -28,6 +28,9 @@ function botEnv(runDir, port) {
   const shared = path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
   return { ...env, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"`, BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+    // brain/survival's harness resets a night-start life to day with "/time set 1000" (Walter's exception, join.js). The bed's bot is not op, so the server refuses
+    // it anyway; switching it off keeps a night scenario a night and the bot's log free of refused commands.
+    SURVIVAL_TIME_RESET: '0',
     // every shared file the brain knows of, inside this run (they resolve there anyway, relative to the bot folder; this makes it explicit)
     BOT_REGISTRY: path.join(shared, 'registry.json'), BOT_PLACED: path.join(shared, 'placed-blocks.json'), BOT_SHARED: shared, BOT_BASES_DIR: shared, BOT_LEDGER_DIR: path.join(shared, 'ledger'),
     BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json') }
