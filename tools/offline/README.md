@@ -23,8 +23,9 @@ Worlds and bot folders are deleted after scoring (`--keep` keeps them).
 
 Before a scheduled run starts, and every 30 seconds while one runs (`lib/guard.js`), the bed checks the process list. It does not run if:
 
-* **a Minecraft client is running** (Walter's game: a `java`/`javaw` whose command line names the client, Fabric's Knot, the game dir) or **a live bot is running**
-  (`start-bot.js`, `join.js`, `run.js` from anywhere but the bed's own folder). If one appears mid-run, the run stops at once and counts as aborted, not as a result.
+* **a Minecraft client is running** (Walter's game: a `java`/`javaw` whose command line names the client, Fabric's Knot, the game dir) or **a live bot is playing**
+  (a `join.js` from anywhere but the bed's own folder that holds an established TCP connection). Idle supervisors (`start-bot.js`, `run.js`) and a `join.js` with no connection
+  do not count: with the world closed they stay up for hours. If the game or a playing bot appears mid-run, the run stops at once and counts as aborted, not as a result.
 * free memory is under 3 GB, free disk under 5 GB (a full disk can break a world save; drive C: hit 0 bytes free on 2026-11-29 while Walter played), or port
   25630 or 25631 is taken.
 
@@ -42,7 +43,7 @@ up the world and the bag so that the bot's own priorities lead into the situatio
 | scenario | minutes | stage | passes when |
 | --- | ---: | --- | --- |
 | grove-fresh-start | 8 | empty bag, 8 oaks, a stone boulder, morning | log, table, wooden and stone pickaxe; at most one tree half felled, no floating logs, no pillar left standing, no death |
-| iron-shaft-round-trip | 12 | home (bed, table, furnace, chest), stone tools, 32 torches, food | went below y 50, raw iron, back on the surface after it, no pillar left, no death |
+| iron-shaft-round-trip | 15 | home (bed, table, furnace, chest), stone tools, 32 torches, food, 32 logs, a grove, denser iron at y 26-52, a fixed morning | went below y 50, raw iron, back on the surface after it, no pillar left, no death |
 | pit-escape | 5 | bottom of a 3x3 pit 5 deep, no tools, no blocks, trees on the rim | out of the pit within 3 minutes, then a log, no death |
 | night-zombies | 4 | fixed night, stone sword and shield, 4 zombies from 10 blocks | no death (kills and lowest health are recorded) |
 | settled-base | 8 | finished home, full iron kit | no A,B,A,B step ping-pong, no oscillating flag, standing still under 50% outside its free time, no pillar left, no death |

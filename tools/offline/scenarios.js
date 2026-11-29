@@ -9,7 +9,7 @@
 // World: flat, surface (grass) at y 63 so the brain's height rules (surface above 56, mining below) mean what they mean in the live world; stone from y 1, deepslate
 // below 0, ores scattered by the harness. Feet stand at y 64. The arena is the 96x96 square around 0,0 (world border 160).
 //
-// Fields: name, about, covers (which work-order keys it speaks to), minutes, time (world time at the start), daylight (cycle on), difficulty, mobs (natural spawning),
+// Fields: name, about, covers (which work-order keys it speaks to), ores (overrides for ores()), minutes, time (world time at the start), daylight (cycle on), difficulty, mobs (natural spawning),
 //   start [x, y, z, yaw], items [[name, count]], build() -> commands, after [{ atSec, cmds }], probes() -> [{ id, cmd }] run at the end, judge(ctx) -> checks.
 // A check is { id, ok, value, want }. A scenario passes when every check is ok.
 'use strict'
@@ -80,12 +80,17 @@ const scenarios = [
   },
   {
     name: 'iron-shaft-round-trip',
-    about: 'a home with a bed, stone tools, torches and food in the morning: the iron trip down, raw iron found, and back up to the surface',
+    about: 'a home with a bed, stone tools, torches, food and wood, a grove nearby, in the morning: the iron trip down a laddered shaft, raw iron found, and back up to the surface',
     covers: /iron|shaft|ladder|mine|mining|pillar|climb|descend|tunnel|stair|scaffold|torch|light-mine|shuttle|round-trip|exit|smelt/i,
-    minutes: 12, time: 2500, daylight: true, difficulty: 'normal', mobs: false,
+    // a fixed morning: 15 real minutes with the clock running reach nightfall about 8 minutes in, and night-home ends the trip (calibration, 2026-11-29);
+    // denser iron where a shaft from y 64 passes in 15 minutes (with the default ores the bot reached y 47 and found none)
+    minutes: 15, time: 2500, daylight: false, difficulty: 'normal', mobs: false,
+    ores: { iron: 160, ironY: [26, 52] },
     start: [0.5, FEET, 0.5, 0],
-    items: [['stone_pickaxe', 2], ['stone_axe', 1], ['stone_shovel', 1], ['stone_sword', 1], ['torch', 32], ['bread', 16], ['oak_log', 16], ['cobblestone', 32], ['coal', 16]],
-    build: () => [...HOME],
+    items: [['stone_pickaxe', 2], ['stone_axe', 1], ['stone_shovel', 1], ['stone_sword', 1], ['torch', 32], ['bread', 16], ['oak_log', 32], ['cobblestone', 32], ['coal', 16]],
+    // (the grove and 32 logs: Walter's rule is one laddered shaft per area, and a shaft from y 64 needs about 50 ladders. The first stage had 16 logs and no trees,
+    // so the iron step stopped at once every time to "get wood first" and could never get any: a stage that cannot be won measures nothing, 2026-11-29)
+    build: () => [...HOME, ...GROVE.flatMap(t => t.cmds)],
     probes: () => [],
     judge(ctx) {
       const firstIron = firstT(ctx, s => (s.inv.raw_iron || 0) + (s.inv.iron_ingot || 0) > 0)

@@ -84,7 +84,7 @@ async function runScenario(o) {
     await c(`setworldspawn ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
     await c(`forceload add ${-R} ${-R} ${R - 1} ${R - 1}`)
     if (!await waitLoaded(rc, [[-R, -R], [R - 1, R - 1], [-R, R - 1], [R - 1, -R], [0, 0]])) throw new Error('the arena chunks did not load')
-    for (const cmd of ores()) await c(cmd)
+    for (const cmd of ores(7, sc.ores || {})) await c(cmd)
     for (const cmd of sc.build()) await c(cmd)
     await c('kill @e[type=!minecraft:player]')
     await c('scoreboard objectives add deaths deathCount')
