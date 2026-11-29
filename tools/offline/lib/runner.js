@@ -1,0 +1,160 @@
+// One scenario run: a fresh flat world on the bed's own localhost server, the stage built over RCON, the real bot (join.js + brain/ of the code under test, forced
+// to offline auth and to this server by tools/bench/offline-preload.js) let loose for the scenario's minutes, then judged from the server's side.
+// It stops at once, and calls the run aborted, if Walter's game or a live bot starts while it runs. It kills only the processes it started.
+'use strict'
+const fs = require('fs')
+const path = require('path')
+const cp = require('child_process')
+const S = require('../../bench/lib/server')
+const T = require('../../bench/lib/terrain')
+const BSc = require('../../bench/lib/score')
+const W = require('./world')
+const Sc = require('./score')
+const G = require('./guard')
+const C = require('./code')
+const { generatorSettings, ores, SURF, R } = require('../scenarios')
+
+const NAME = 'OzoOffline'                // an offline-mode name: never one of the bots' Microsoft accounts
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return d } }
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^ANTHROPIC|^CLAUDE|^GH_|^GITHUB_|^OPENROUTER|^AWS_|^AZURE_|^GOOGLE_|^NODE_TEST_CONTEXT$|^NODE_OPTIONS$/i
+
+function botEnv(runDir, port) {
+  const env = {}
+  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
+  const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
+  const shared = path.join(runDir, 'bot-shared')
+  fs.mkdirSync(shared, { recursive: true })
+  return { ...env, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"`, BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+    // every shared file the brain knows of, inside this run (they resolve there anyway, relative to the bot folder; this makes it explicit)
+    BOT_REGISTRY: path.join(shared, 'registry.json'), BOT_PLACED: path.join(shared, 'placed-blocks.json'), BOT_SHARED: shared, BOT_BASES_DIR: shared, BOT_LEDGER_DIR: path.join(shared, 'ledger'),
+    BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json') }
+}
+function startBot(botDir, env) {
+  const out = fs.openSync(path.join(botDir, 'join.log'), 'a')
+  return cp.spawn(process.execPath, [path.join(botDir, 'run.js')], { cwd: botDir, env, stdio: ['ignore', out, out], windowsHide: true })
+}
+function killTree(child) { try { if (child && child.pid && child.exitCode == null) { if (process.platform === 'win32') cp.execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-child.pid) } } catch { /* gone */ } }
+
+async function sampleOnce(rc) {
+  const g = async (what) => { try { const r = await rc.cmd(`data get entity ${NAME} ${what}`); return /No entity|Found no/.test(r) ? null : r } catch { return null } }
+  const pos = await g('Pos'); if (!pos) return null
+  const [inv, hp, food, dm, dth] = [await g('Inventory'), await g('Health'), await g('foodLevel'), await rc.cmd('time query daytime').catch(() => ''), await rc.cmd(`scoreboard players get ${NAME} deaths`).catch(() => '')]
+  const num = (s) => { const m = /(-?\d+(\.\d+)?)[fdb]?\s*$/.exec(String(s || '').trim()); return m ? +m[1] : null }
+  const d = /has (\d+)/.exec(dth)
+  return { pos: BSc.parseNums(pos.replace(/^[^\[]*/, '')).map(v => +v.toFixed(2)), hp: num(hp), food: num(food), inv: inv ? BSc.parseInventory(inv) : {}, deaths: d ? +d[1] : 0, day: num(dm) }
+}
+
+async function waitLoaded(rc, pts, ms = 60000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    let ok = true
+    for (const [x, z] of pts) { const r = await rc.cmd(`execute if loaded ${x} ${SURF} ${z}`).catch(() => ''); if (!/passed/i.test(r)) { ok = false; break } }
+    if (ok) return true
+    await sleep(1000)
+  }
+  return false
+}
+
+// -> a scenario result (score.scenarioResult) with aborted / error when it did not finish. o: { sc, codeDir, commit, bedDir, jar, java, modules, vendorModules, ports,
+//    ignoreWorld, keep, log, minutesScale }
+async function runScenario(o) {
+  const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
+  const id = `${sc.name}-${stamp()}`, runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server'), botDir = path.join(runDir, 'bot')
+  const minutes = sc.minutes * (o.minutesScale || 1)
+  fs.mkdirSync(runDir, { recursive: true })
+  fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
+  const base = { scenario: sc.name, id, commit: o.commit || null, code: o.codeLabel || null, minutes }
+  let srv = null, bot = null, aborted = null
+  const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
+  try {
+    srv = await S.start({ jar: o.jar, java: o.java, dir: serverDir, port: ports.game, rconPort: ports.rcon, serverIp: '127.0.0.1', levelType: 'minecraft\\:flat', generatorSettings, structures: false,
+      difficulty: sc.difficulty || 'normal', motd: 'mc-player offline bed', minutes: minutes + 12, jarInPlace: true, bundlerDir: path.join(bedDir, 'bundler'), xmx: '1G' })
+    const rc = srv.rcon
+    const c = async (cmd) => { const r = await rc.cmd(cmd); if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not/i.test(r)) log(`  ${sc.name}: "${cmd}" -> ${r.slice(0, 120)}`); return r }
+    const [sx, sy, sz, syaw] = sc.start
+    for (const g of [`doDaylightCycle ${!!sc.daylight}`, 'doWeatherCycle false', `doMobSpawning ${!!sc.mobs}`, 'keepInventory false', 'spawnRadius 0', 'announceAdvancements false', 'logAdminCommands false', 'doInsomnia false']) await c('gamerule ' + g)
+    await c('weather clear'); await c(`time set ${sc.time}`); await c(`difficulty ${sc.difficulty || 'normal'}`)
+    await c('worldborder center 0 0'); await c('worldborder set 160')
+    await c(`setworldspawn ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
+    await c(`forceload add ${-R} ${-R} ${R - 1} ${R - 1}`)
+    if (!await waitLoaded(rc, [[-R, -R], [R - 1, R - 1], [-R, R - 1], [R - 1, -R], [0, 0]])) throw new Error('the arena chunks did not load')
+    for (const cmd of ores()) await c(cmd)
+    for (const cmd of sc.build()) await c(cmd)
+    await c('kill @e[type=!minecraft:player]')
+    await c('scoreboard objectives add deaths deathCount')
+    await c('tick freeze')
+    await c('save-all flush')
+    const world = path.join(serverDir, 'world'), box = [-R, -R, R - 1, R - 1]
+    const before = T.blockCounts(world, ...box)
+    let wb = W.blocks(world); const pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
+
+    C.prepareBot(botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules })
+    const env = botEnv(runDir, ports.game)
+    bot = startBot(botDir, env)
+    let s = null
+    for (let i = 0; i < 90 && !s; i++) { await sleep(2000); s = await sampleOnce(rc); if (bot.exitCode != null) throw new Error('the bot exited before it joined (see join.log in ' + runDir + ')') }
+    if (!s) throw new Error('the bot never joined')
+    await c(`clear ${NAME}`); await c(`effect clear ${NAME}`)
+    for (const [item, n] of sc.items || []) await c(`give ${NAME} minecraft:${item} ${n}`)
+    await c(`spawnpoint ${NAME} ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
+    await c(`tp ${NAME} ${sx} ${sy} ${sz} ${syaw || 0} 0`)
+    await c(`time set ${sc.time}`)
+    await c('tick unfreeze')
+    const t0 = Date.now(), end = t0 + minutes * 60000, samples = [], after = [...(sc.after || [])]
+    log(`  ${sc.name}: bot in, clock started (${minutes} min)`)
+    let lastGuard = Date.now(), restarts = 0
+    while (Date.now() < end) {
+      await sleep(3000)
+      const t = (Date.now() - t0) / 1000
+      for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
+      let row = null; try { row = await sampleOnce(rc) } catch (e) { if (/closed/.test(e.message)) throw e }
+      samples.push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
+      if (!o.ignoreWorld && Date.now() - lastGuard > 30000) { lastGuard = Date.now(); const w = G.worldUp({ bedDir }); if (w.up) { aborted = `Walter's world came up: ${w.reasons.join('; ')}`; break } }
+      if (bot.exitCode != null) { if (++restarts > 5) break; log(`  ${sc.name}: the bot's supervisor exited (${bot.exitCode}); restart ${restarts}`); bot = startBot(botDir, env) }
+    }
+    const seconds = (Date.now() - t0) / 1000
+    const probes = {}
+    if (!aborted) for (const p of (sc.probes ? sc.probes() : [])) probes[p.id] = await rc.cmd(p.cmd).catch(e => 'error ' + e.message)
+    killTree(bot); bot = null
+    await sleep(500)
+    await srv.stop(); srv = null
+    if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
+
+    // ---- judge, from the saved world, the server's stats and the bot's own records
+    const afterCounts = T.blockCounts(world, ...box)
+    const placed = {}; for (const [k, v] of Object.entries(afterCounts)) { const d = v - (before[k] || 0); if (d > 0) placed[k] = d }
+    wb = W.blocks(world); const pillarsAfter = W.pillars(wb.at, box, { ground: SURF }); wb.close()
+    const newPillars = pillarsAfter.filter(p => !pillarsBefore.some(q => q.x === p.x && q.z === p.z && q.h >= p.h))
+    let stats = {}; try { stats = JSON.parse(fs.readFileSync(path.join(world, 'stats', S.offlineUuid(NAME) + '.json'), 'utf8')).stats || {} } catch { /* none */ }
+    const st = path.join(botDir, 'brain', 'state')
+    const flags = readJsonl(path.join(st, 'telemetry', 'flags.jsonl')).filter(f => Date.parse(f.at) >= t0)
+    const steps = readJsonl(path.join(st, 'runlog', 'steps.jsonl')).filter(x => x.t >= t0 - 60000)
+    const loops = readJson(path.join(st, 'runlog', 'step-loops.json'), {})
+    const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
+    const stall = Sc.stall(samples, steps, t0)
+    const ctx = { samples, stats, flags, steps, loops, probes, placed, newPillars, deaths, stallPct: stall.pct }
+    const checks = sc.judge(ctx)
+    const bench = BSc.analyze({ samples, seconds, stats, placedDelta: placed, deathLog: [] })
+    const r = Sc.scenarioResult({ scenario: sc.name, checks, flags, seconds, extra: { ...base, stall, restarts, newPillars, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
+      depsDiffer: o.depsDiffer || undefined } })
+    // keep the small records of the run; the world and the bot folder go (disk)
+    for (const [f, to] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, path.join(runDir, to)) } catch { /* none */ } }
+    try { const j = fs.readFileSync(path.join(botDir, 'join.log'), 'utf8'); fs.writeFileSync(path.join(runDir, 'join-tail.log'), j.slice(-200000)) } catch { /* none */ }
+    try { fs.copyFileSync(path.join(serverDir, 'logs', 'latest.log'), path.join(runDir, 'server.log')) } catch { /* none */ }
+    fs.writeFileSync(path.join(runDir, 'samples.jsonl'), samples.map(x => JSON.stringify(x)).join('\n') + '\n')
+    fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1))
+    cleanup()
+    return r
+  } catch (e) {
+    log(`  ${sc.name}: error: ${e.message}`)
+    killTree(bot); if (srv) await srv.stop().catch(() => {})
+    cleanup()
+    return finishFail(e)
+  }
+  function cleanup() { if (!o.keep) { C.removeTree(botDir); try { fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true }) } catch { /* next run clears it */ } } }
+}
+
+module.exports = { runScenario, NAME, botEnv }
