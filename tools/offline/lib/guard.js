@@ -15,7 +15,7 @@ const { spawnSync } = require('child_process')
 // (currently 50759); a LAN world that happened to land on one of these would make portFree() say no, and the bed would not start.
 const PORTS = { game: 25630, rcon: 25631 }
 const MIN_FREE_MB = 3000            // RAM: the server takes up to 1 GB and the bot about 300 MB
-const MIN_DISK_MB = 5000            // disk: a run writes a world (tens of MB) and logs; on 2026-11-29 drive C: hit 0 bytes free while Walter played, and a full disk can break a world save
+const MIN_DISK_MB = Number(process.env.MC_OFFLINE_MIN_DISK_MB) || 5000            // disk: a run writes a world (tens of MB) and logs; on 2026-11-29 drive C: hit 0 bytes free while Walter played, and a full disk can break a world save
 
 const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
 
