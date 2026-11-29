@@ -22,9 +22,10 @@ const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
 // processes: [{ pid, name, cmd, ageSec? }]. Walter's world is up when
 //   - a Minecraft CLIENT runs: a java process whose command line names the client (vanilla, Fabric's Knot, the launcher's game dir). His LAN world lives in his
 //     client, so this is the world itself; or
-//   - a live bot is PLAYING: a join.js (outside the bed's and the bench's folders) alive for over JOIN_LIVE_SEC. With the world closed the bots' supervisors
-//     (start-bot.js, run.js) keep running and restart join.js every 60 s; a retry dies within seconds and is not counted, nor is an idle supervisor, or the bed
-//     would never run (2026-11-29: the client closed and four supervisors stayed up for hours). A join.js of unknown age counts (when in doubt, up).
+//   - a live bot is PLAYING: a join.js (outside the bed's and the bench's folders) that holds an established TCP connection. With the world closed the bots'
+//     supervisors (start-bot.js, run.js) keep running and restart join.js; neither an idle supervisor nor a join.js with no connection counts, or the bed would
+//     never run (2026-11-29: the client closed, four supervisors stayed up for hours, and one join.js sat for over five minutes with no connection at all).
+//     When connections cannot be read, a join.js older than JOIN_LIVE_SEC counts (when in doubt, up).
 const JOIN_LIVE_SEC = 120
 function classify(processes, { bedDir = '' } = {}) {
   const mine = norm(bedDir), reasons = []
@@ -36,7 +37,8 @@ function classify(processes, { bedDir = '' } = {}) {
     } else if (/^node(\.exe)?$/.test(name)) {
       if (mine && lc.includes(mine)) continue
       if (/[\\/]\.bench[\\/]/.test(cmd)) continue
-      if (/[\\/]join\.js\b/i.test(cmd) && !(typeof p.ageSec === 'number' && p.ageSec < JOIN_LIVE_SEC)) reasons.push(`live bot playing (join.js pid ${p.pid})`)
+      const playing = typeof p.conn === 'number' ? p.conn > 0 : !(typeof p.ageSec === 'number' && p.ageSec < JOIN_LIVE_SEC)
+      if (/[\\/]join\.js\b/i.test(cmd) && playing) reasons.push(`live bot playing (join.js pid ${p.pid})`)
     }
   }
   return { up: reasons.length > 0, reasons }
@@ -49,12 +51,12 @@ function listProcesses() {
     if (r.status !== 0) return null
     return r.stdout.split('\n').filter(Boolean).map(l => { const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); return m ? { pid: +m[1], name: path.basename(m[2]), cmd: m[3] } : null }).filter(Boolean)
   }
-  const ps = "Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' or Name='java.exe' or Name='node.exe'\" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}} | ConvertTo-Json -Compress"
+  const ps = "Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' or Name='java.exe' or Name='node.exe'\" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js') { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress"
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
   if (r.status !== 0) return null
   const txt = String(r.stdout || '').trim()
   if (!txt) return []
-  try { const j = JSON.parse(txt); return (Array.isArray(j) ? j : [j]).map(x => ({ pid: x.ProcessId, name: x.Name, cmd: x.CommandLine || '', ageSec: typeof x.Age === 'number' ? x.Age : undefined })) } catch { return null }
+  try { const j = JSON.parse(txt); return (Array.isArray(j) ? j : [j]).map(x => ({ pid: x.ProcessId, name: x.Name, cmd: x.CommandLine || '', ageSec: typeof x.Age === 'number' ? x.Age : undefined, conn: typeof x.Conn === 'number' ? x.Conn : undefined })) } catch { return null }
 }
 
 function worldUp({ bedDir, list = listProcesses } = {}) {

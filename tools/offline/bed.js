@@ -82,7 +82,11 @@ async function compare(args) {
   if (!release) return { status: 'unavailable', reason: 'another offline bed run is going' }
   try { return await compareLocked(args) } finally { release() }
 }
-async function compareLocked({ candidate, baseline, list, repeat, why = 'by hand' }) {
+// (a failure to set up, such as a commit that will not unpack, is "could not run, here is why", never a crash that leaves no record)
+async function compareLocked(args) {
+  try { return await compareRun(args) } catch (e) { return { status: 'unavailable', reason: 'error: ' + String(e && e.message || e).split('\n')[0].slice(0, 200) } }
+}
+async function compareRun({ candidate, baseline, list, repeat, why = 'by hand' }) {
   const e = await env()
   if (!e.ok) return { status: 'unavailable', reason: 'missing ' + e.missing.join(', ') }
   const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') })

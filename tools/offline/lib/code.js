@@ -36,7 +36,8 @@ function fromCommit(bedDir, repo, ref) {
   const tar = path.join(bedDir, 'code', sha + '.tar')
   const excludes = SKIP_TOP.map(s => `:(exclude)${s}`)
   git(repo, 'archive', '--format=tar', '-o', tar, sha, '--', '.', ...excludes)
-  const r = spawnSync('tar', ['-xf', tar, '-C', dir], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+  // relative path, run inside the folder: GNU tar (Git for Windows puts it first on PATH) reads "C:\..." as a remote host; Windows' bsdtar takes either
+  const r = spawnSync('tar', ['-xf', path.relative(dir, tar).split(path.sep).join('/')], { cwd: dir, encoding: 'utf8', timeout: 120000, windowsHide: true })
   try { fs.unlinkSync(tar) } catch { /* ignore */ }
   if (r.status !== 0) { removeTree(dir); throw new Error('tar failed: ' + (r.stderr || r.error || '').toString().slice(0, 200)) }
   return { dir, sha }
