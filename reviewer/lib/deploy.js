@@ -59,7 +59,7 @@ async function runDeploy(cfg, { tool = null, now = Date.now(), log = () => {}, p
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: now }))
   try {
     const runtimes = cfg.bots.map(b => b.dir).filter(d => fs.existsSync(d))
-    const o = { code, runtimes, now, tests, log: (s) => log('deploy ' + cut(s, 300)) }
+    const o = { code, runtimes, now, tests, offlineDir: offlineDirOf(cfg), log: (s) => log('deploy ' + cut(s, 300)) }
     const parts = []
     let ok = true
 
@@ -68,8 +68,9 @@ async function runDeploy(cfg, { tool = null, now = Date.now(), log = () => {}, p
       const dep = lastDeploy(code)
       const verdict = j.result === 'ok' ? 'ok' : 'worse'
       const judged = dep ? dep.to : null                                       // the commit the verdict is about (after a revert the clone is back on dep.from)
-      parts.push(j.result === 'ok' ? `the last deploy (${short(judged)}) was judged ok` : `the last deploy (${short(judged)}) made the bots worse and was taken back to ${short(dep && dep.from)}`)
-      orders.ledger(cfg.loopDir, { ev: 'verdict', verdict, commit: judged, per: (j.per || []).map(p => ({ runtime: path.basename(p.runtime), before: p.before, after: p.after })) }, now)
+      const by = j.source === 'offline' ? ' by the offline test bed (the live bots were offline)' : ''
+      parts.push(j.result === 'ok' ? `the last deploy (${short(judged)}) was judged ok${by}` : `the last deploy (${short(judged)}) made the bots worse${by} and was taken back to ${short(dep && dep.from)}`)
+      orders.ledger(cfg.loopDir, { ev: 'verdict', verdict, commit: judged, source: j.source || 'live', per: (j.per || []).map(p => ({ runtime: path.basename(p.runtime), before: p.before, after: p.after })) }, now)
       for (const ord of orders.list(cfg.loopDir)) {
         const d = (ord.history || []).filter(h => h.ev === 'deploy').pop()
         if (!d || !judged || short(d.commit) !== short(judged) || (ord.history || []).some(h => h.ev === 'verdict' && short(h.commit) === short(judged))) continue
@@ -79,7 +80,7 @@ async function runDeploy(cfg, { tool = null, now = Date.now(), log = () => {}, p
     }
     if (j.result === 'wait') {
       const w = (j.per || []).find(p => p.verdict === 'wait') || {}
-      parts.push(`waiting to judge the last deploy (${w.waitedMin ?? '?'} of ${w.needMin ?? '?'} min), so nothing new is deployed yet`)
+      parts.push(j.reason ? `${j.reason}, so nothing new is deployed yet` : `waiting to judge the last deploy (${w.waitedMin ?? '?'} of ${w.needMin ?? '?'} min), so nothing new is deployed yet`)
     } else {
       let d; try { d = tool.deploy(o) } catch (e) { return fail(`deploy failed: ${cut(e.message, 200)}`) }
       if (d.result === 'deployed') {
@@ -99,6 +100,12 @@ async function runDeploy(cfg, { tool = null, now = Date.now(), log = () => {}, p
   } finally { try { fs.unlinkSync(lock) } catch { /* gone */ } }
 }
 
+// the offline test bed's folder (tools/offline): the app's setting, MC_OFFLINE_DIR, or ~/.mc-player-offline; only when it exists, so a machine without the bed judges as before
+function offlineDirOf(cfg) {
+  const d = cfg.offlineDir || process.env.MC_OFFLINE_DIR || path.join(require('os').homedir(), '.mc-player-offline')
+  return d && fs.existsSync(d) ? d : null
+}
+
 function lastDeploy(code) {
   try { return fs.readFileSync(path.join(code, 'deploys.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(r => r && r.event === 'deploy').pop() || null } catch { return null }
 }
@@ -107,4 +114,4 @@ function deployLog(code, limit = 20) {
   try { return fs.readFileSync(path.join(code, 'deploys.jsonl'), 'utf8').split('\n').filter(Boolean).slice(-limit).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] }
 }
 
-module.exports = { alive, runDeploy, prsBetween, deployLog, lastDeploy }
+module.exports = { alive, offlineDirOf, runDeploy, prsBetween, deployLog, lastDeploy }
