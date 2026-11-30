@@ -254,16 +254,21 @@ module.exports = function plan(G, S, M, api, log) {
     // ---- wood stock: logs feed charcoal -> torches -> the mine. With no logs the whole chain stopped and the bot wandered (and drowned exploring). ----
     { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
       run: async () => {
+      // G.stepWhy: why a failed run got no wood (the journal's result line carries it, so the next digest can name the branch)
+      const why = []
       // trees are a surface job: from the mine, walk home first (it kept failing from underground and marking every trunk unreachable)
-      if (!S.skyVisible() && home()) { const h0 = home(); await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000 }); st.badTrees = [] }
+      if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000 }); st.badTrees = []; why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
       // the lit tree farm gives the wood once it has grown trees (natural trees are kept); S.chopTree refuses natural ones by itself
       if (api.treefarm && api.treefarm.farm.has() && !api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).natural) {
         let r = { logs: 0 }
-        try { r = await api.treefarm.farm.harvest(S.ctx, { logs: 16, count: 6 }) } catch (e) { if (S.isAbort(e) || (e && e.why === undefined)) throw e; note('wood-stock: farm harvest stopped: ' + e.why) }
+        try { r = await api.treefarm.farm.harvest(S.ctx, { logs: 16, count: 6 }) } catch (e) { if (S.isAbort(e) || (e && e.why === undefined)) throw e; note('wood-stock: farm harvest stopped: ' + e.why); why.push('farm harvest stopped: ' + e.why) }
         await S.pickup(10, 4000)
-        note(`wood-stock: tree farm gave ${r.logs} logs, now ${S.logs()}`); return r.logs > 0
+        note(`wood-stock: tree farm gave ${r.logs} logs, now ${S.logs()}`)
+        why.push(`tree farm gave ${r.logs} logs (${api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).why})`)
+        G.stepWhy = r.logs > 0 ? null : why.join('; '); return r.logs > 0
       }
       let got = await S.chopTree(12, { ms: 150000 })
+      let tried = 0, reached = 0
       if (!got) {
         // walk the grove / the trees seen before around home, staying on the surface
         const h = home()
@@ -275,6 +280,7 @@ module.exports = function plan(G, S, M, api, log) {
         const trees = groveLogs.concat(bot.findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
         for (const t of trees.slice(0, 4)) {
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000 })
+          tried++; if (r.ok) reached++
           const before = got
           if (r.ok) got += await S.chopTree(12, { ms: 90000 })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
@@ -285,8 +291,9 @@ module.exports = function plan(G, S, M, api, log) {
         // replant: every felled grove tree gets a sapling back
         for (const q of (st.grove || [])) { const p = v(q[0], q[1], q[2]), b = S.block(p), sap = S.items().find(i => /_sapling$/.test(i.name)); if (sap && b && S.isAir(b)) { const g = S.block(p.offset(0, -1, 0)); if (g && /grass_block|dirt/.test(g.name) && S.dist(p) < 5) await S.placeAgainst(g, v(0, 1, 0), sap.name) } }
       }
+      if (!got) why.push(`no log cut here: ${tried} tree(s) tried, ${reached} reached`)
       await S.pickup(10, 4000)
-      note(`wood-stock: +${got} logs, now ${S.logs()}`); return got > 0 } },
+      note(`wood-stock: +${got} logs, now ${S.logs()}`); G.stepWhy = got > 0 ? null : why.join('; '); return got > 0 } },
 
     { id: 'shield', need:() => !hasShield() && cnt('iron_ingot') >= 1 && S.logs() * 4 + S.planks() >= 6, run: async () => {
       const ok = await S.craft('shield', 1); const it = S.items().find(i => i.name === 'shield'); if (it) { try { await bot.equip(it, 'off-hand') } catch {} }
