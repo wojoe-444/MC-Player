@@ -190,7 +190,7 @@ module.exports = function register(api) {
   // ---- what the journal hears itself ----
   const add = (k, fields = {}, { sal = false } = {}) => { const e = { at: P.iso(now()), k, ...fields }; if (sal) e.sal = 1; write([e]); return e }
   const onChat = (user, text) => { try { if (!user || user === bot.username) return; add('chat', { from: String(user), text: P.cut(text, 200) }, { sal: !bots.has(user) }) } catch { /* observer */ } }
-  const onStepEnd = (r) => { if (r && r.step) add('result', { step: String(r.step), out: String(r.out || 'ok'), ms: Math.round(r.ms || 0) }) }
+  const onStepEnd = (r) => { if (r && r.step) add('result', { step: String(r.step), out: String(r.out || 'ok'), ms: Math.round(r.ms || 0), ...(r.why ? { why: P.cut(String(r.why), 300) } : {}) }) }
   let hookedG = null, prevHook = null, mine = null
   function hook() {
     const G = bot._ap && bot._ap.G

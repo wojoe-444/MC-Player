@@ -21,7 +21,7 @@ Every event has `at` (ISO time, UTC) and `k` (kind). `day` is the in-game day wh
 | `start` | `bot`, `commit` | the bot process starting | |
 | `dawn` | `day`, `prevDay` | the in-game day turning | |
 | `step` | `step`, `prev`, `pos`, `hp`, `held` | `runlog/steps.jsonl` | |
-| `result` | `step`, `out` (`ok`, `explore`, `fail`, `timeout`, `error`, `aborted`, `parked`), `ms` | `G.onStepEnd` in `autopilot/goals.js` | |
+| `result` | `step`, `out` (`ok`, `explore`, `fail`, `timeout`, `error`, `aborted`, `parked`), `ms`, `why` (only when the step gave a reason for failing) | `G.onStepEnd` in `autopilot/goals.js` | |
 | `alarm` | `ev` (`raised` or `cleared`), `type` (`STALL`, `THRASH`), `id`, then `cause`, `step`, `pos`, `fix`, `level` or `secs`, `level`, `fix` | watchdog lines in `lessons.md` | cleared at fix level 2 or above |
 | `reflex` | `n`, `mobs`, `pos` | cave reflex lines in `lessons.md` | |
 | `death` | `cause`, `pos`, `doing`, `had`, `lessons`, `adjusted`, `underground`, `light` | death post-mortems in `lessons.md` | always |

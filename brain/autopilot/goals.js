@@ -16,7 +16,7 @@ module.exports = function makeGoals(S, M, api, log) {
   G.save = () => { try { fs.writeFileSync(file + '.tmp', JSON.stringify(st, null, 1)); fs.renameSync(file + '.tmp', file) } catch {} }
   const note = (m) => { G.log.push(`${new Date().toISOString().slice(11, 19)} ${m}`); if (G.log.length > 80) G.log.shift(); log('GOAL', m) }
   // how a routine step ended, for observers (brain/journal sets G.onStepEnd). out: ok | explore | fail | timeout | error | aborted | parked. Never affects the step.
-  const stepEnd = (id, out, t0) => { try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0 }) } catch { /* an observer must not break play */ } }
+  const stepEnd = (id, out, t0) => { try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
   G.note = note
   const milestone = (id, text) => { if (st.said[id]) return; st.said[id] = Date.now(); G.save(); S.say(text) }
   G.milestone = milestone
@@ -225,6 +225,7 @@ module.exports = function makeGoals(S, M, api, log) {
   G.stepIds = () => steps.filter(s => G.role !== 'assistant' || (G.roleSteps || ASSISTANT_STEPS).has(s.id)).map(s => s.id)
 
   G.step = async () => {
+    G.stepWhy = null                                    // a step that fails may say why (plan.js wood-stock): none carries over to the next step
     const s = G.pick()
     if (!s) {
       // idle: in the dark, wandering is how it drowned and got shot (PATTERNS). At night stay at home; by day explore on the surface only.
