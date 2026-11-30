@@ -43,6 +43,18 @@ module.exports = function register(api) {
   }
   // cells that belong to the shelter or the home build are not scaffolding even when the ledger calls them filler
   const skipCell = (x, y, z) => { try { const sb = gstate()._shelterBox; return !!sb && x >= sb.x0 - 1 && x <= sb.x1 + 1 && z >= sb.z0 - 1 && z <= sb.z1 + 1 && y >= sb.y - 2 && y <= sb.y + 4 } catch { return false } }
+  // where a cluster stands against home and Walter's work zone: the facts the tidy step's distance rules read (autopilot/plan.js tidyList0: 40 blocks from
+  // home, 64 for a cluster the detector sees, 12 below home; skills.js S.zoneRefuses: no walk out of the work zone). Recorded here, decided nowhere.
+  const workZone = () => { try { const w = JSON.parse(fs.readFileSync(api.statePath('zone.json'), 'utf8')).workZone; return w && Number.isFinite(w.r) ? w : null } catch { return null } }
+  const whereOf = (c, w) => {
+    const h = gstate().home, cells = c.cells || c.logs || []
+    if (!Array.isArray(h) || h.length < 3 || !cells.length) return { fromHome: null, homeDy: null, inZone: null }
+    return {
+      fromHome: Math.round(Math.min(...cells.map(q => Math.hypot(q[0] - h[0], q[2] - h[2])))),
+      homeDy: Math.min(...cells.map(q => q[1])) - h[1],
+      inZone: w ? cells.some(q => Math.hypot(q[0] - w.x, q[2] - w.z) <= w.r) : null,
+    }
+  }
 
   function scan() {
     const t = now(), me = bot.entity && bot.entity.position
@@ -83,14 +95,16 @@ module.exports = function register(api) {
 
   function report(t) {
     const pos = (c) => c.pos
+    const w = workZone()
     for (const c of [...last.scaffold, ...last.trees]) {
       c.standingMin = Math.round((t - firstSeen.get(c.id).t) / 60000)
-      try { if (typeof bot._telemetryEvent === 'function') bot._telemetryEvent({ k: 'leftover', t, what: c.what, id: c.id, kind: c.kind, n: c.n, h: c.h, leaves: c.leaves || 0, x: pos(c)[0], y: pos(c)[1], z: pos(c)[2], standingMin: c.standingMin }) } catch {}
+      const where = whereOf(c, w)
+      try { if (typeof bot._telemetryEvent === 'function') bot._telemetryEvent({ k: 'leftover', t, what: c.what, id: c.id, kind: c.kind, n: c.n, h: c.h, leaves: c.leaves || 0, x: pos(c)[0], y: pos(c)[1], z: pos(c)[2], standingMin: c.standingMin, ...where }) } catch {}
       const prev = reported.get(c.id)
       if (prev && t - prev < REMIND_MS) continue
       reported.set(c.id, t)
       try {
-        if (bot._journal && bot._journal.add) bot._journal.add('leftover', { what: c.what, id: c.id, kind: c.kind, pos: pos(c), n: c.n, h: c.h, leaves: c.leaves || 0, species: c.species || null, block: c.block || null, by: c.by || null, via: c.via || null, standingMin: c.standingMin, again: !!prev }, { sal: !prev })
+        if (bot._journal && bot._journal.add) bot._journal.add('leftover', { what: c.what, id: c.id, kind: c.kind, pos: pos(c), n: c.n, h: c.h, leaves: c.leaves || 0, species: c.species || null, block: c.block || null, by: c.by || null, via: c.via || null, standingMin: c.standingMin, again: !!prev, ...where }, { sal: !prev })
       } catch {}
       log(`${c.what} ${c.kind} at ${pos(c).join(',')}: ${c.n} blocks${c.what === 'tree' ? `, ${c.leaves} leaves held up` : `, ${c.h} high`}, standing ${c.standingMin} min${c.by ? ' (' + c.by + ')' : ''}`)
     }
