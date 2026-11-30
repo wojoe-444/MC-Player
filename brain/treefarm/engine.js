@@ -387,9 +387,11 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
 
   // ---------- chopping ----------
+  // stripped logs: S.chopTree (autopilot) fells them at the ground, so the finisher must take the ones left above too (a tree whose logs came stripped)
+  const isStripped = (name) => /^stripped_[a-z_]+_(log|wood)$/.test(name || '')
   async function digLog(ctx, p) {
     const b = bot.blockAt(p)
-    if (!b || !T.logSpecies(b.name)) return false
+    if (!b || !(T.logSpecies(b.name) || isStripped(b.name))) return false
     if (!(await equipAxe()) && !noAxeLogged) { noAxeLogged = true; log('no axe: chopping by hand') }
     try { await bot.dig(b, true) } catch (e) { ctx.checkpoint(); log(`dig ${b.name} ${key(p)}: ${e.message}`); return false }
     return true
@@ -602,6 +604,34 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // standing on nothing, and every one of them keeps the leaves within reach alive: the overgrown look Walter pointed out on 2026-11-11. This takes such a remnant the rest
   // of the way down with the same machinery as a whole felling (pillar from the trunk column, hidden-leaf clearing, the canopy by hand, the descent, the drops). It is only ever
   // used on logs that stand on nothing, i.e. a tree that is already felled: a living tree is never started on from here.
+  // A remnant of stripped logs: the same flood fill as T.scanTree, by block name, taken only when it stands on nothing (every log is supported by
+  // air, leaves or its own group). Solid support under it is a living tree or a build, and is left alone.
+  function strippedRemnant(pos) {
+    const first = bot.blockAt(pos)
+    if (!first || !isStripped(first.name)) return null
+    const seen = new Set([key(pos)]), queue = [pos], logs = []
+    while (queue.length && logs.length < (C.maxTreeLogs || 400)) {
+      const p = queue.shift(); logs.push(p)
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        if (!dx && !dy && !dz) continue
+        const q = p.offset(dx, dy, dz), k = key(q)
+        if (seen.has(k)) continue
+        seen.add(k)
+        const b = bot.blockAt(q); if (b && b.name === first.name) queue.push(q)
+      }
+    }
+    const group = new Set(logs.map(key))
+    for (const p of logs) {
+      const below = bot.blockAt(p.offset(0, -1, 0))
+      if (!below) return null
+      if (group.has(key(p.offset(0, -1, 0))) || T.isLeaves(below) || T.isAir(below)) continue
+      return null
+    }
+    logs.sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z)
+    const trunk = groundUnder(logs[0])
+    if (!trunk) return null
+    return { species: null, logName: first.name, logs, bases: [], trunk, leaves: 0, ok: true, why: '' }
+  }
   function remnantTree(pos, given = null) {
     if (given && given.length) {                                                       // the detector's own list (brain/leftovers): the logs of a tree somebody cut into, stump or not
       const first = bot.blockAt(new Vec3(given[0][0], given[0][1], given[0][2]))
@@ -612,6 +642,8 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       logs.sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z)
       return { species: T.logSpecies(logName), logName, logs, bases: [], trunk: groundUnder(logs[0]), leaves: 0, ok: true, why: '' }
     }
+    const stripped = strippedRemnant(new Vec3(pos.x, pos.y, pos.z))
+    if (stripped) return stripped
     const t = T.scanTree(bot, new Vec3(pos.x, pos.y, pos.z), C)
     if (!t.species || !t.logs.length) return null
     if (t.bases.length) return null                                                   // it stands on soil: a living tree (or a stump we leave to the felling that owns it)
