@@ -14,6 +14,9 @@
 // judge:  for the latest deploy, once --min-minutes (default 40, about two in-game days) have passed, compare the weighted flags per hour since the deploy with the
 //         same-length window before it, per runtime folder. Clearly worse (at least 1.5x and 6 more weighted flags; high = 3, med = 1) puts the clone back on the
 //         previous commit, marks the commit bad (it is not redeployed until main moves on) and reloads or restarts the same way.
+//         --offline-dir <dir> (the offline test bed's folder, tools/offline): when NO bot played for most of the window (offline all along), the live numbers say
+//         nothing, so the bed's verdict on the deployed commit is used instead (it is asked for one through <dir>/requests.jsonl, and the deploy waits up to 6 h
+//         for it). A live verdict always wins when any bot played. Without --offline-dir, or without the folder, judge works exactly as before.
 // Records: <code>/deploys.jsonl (one line per deploy / revert / judge verdict), <code>/deploy-bad.json.  All plain git and files; no network except `git fetch`.
 'use strict'
 const fs = require('fs')
@@ -51,10 +54,29 @@ function verdict({ deployedAt, now, before, after, minMs = 40 * 60000 }) {
   return { verdict: worse ? 'worse' : 'ok', before: before.weight, after: after.weight, windowMin: Math.round(waited / 60000) }
 }
 
+// Pure: how many minutes of [from, to) a bot was actually playing, read from its own records: brain/runlog's steps.jsonl (a line per autopilot step change, `t` in ms)
+// and its flags. Counted in 10-minute buckets that have any line. A bot that was offline has none, and its flags-per-hour of zero would otherwise read as "ok".
+function liveMinutes(stepLines, flagLines, from, to, bucketMs = 10 * 60000) {
+  const b = new Set()
+  const add = (t) => { if (t >= from && t < to) b.add(Math.floor((t - from) / bucketMs)) }
+  for (const l of stepLines || []) add(Number(l.t))
+  for (const l of flagLines || []) add(Date.parse(l.at))
+  return Math.round(b.size * bucketMs / 60000)
+}
+const LIVE_SHARE = 0.5                 // under half the window with any sign of play: no live verdict
+const OFFLINE_WAIT_MS = 6 * 3600000    // how long a deploy waits for an offline verdict before it is judged the old way
+
 function readJsonl(file) { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 function readJson(file, d) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return d } }
 const record = (code, rec) => fs.appendFileSync(path.join(code, 'deploys.jsonl'), JSON.stringify({ t: Date.now(), ...rec }) + '\n')
 const flagsOf = (runtime) => readJsonl(path.join(runtime, 'brain', 'state', 'telemetry', 'flags.jsonl'))
+// null when the bot's code is older than brain/runlog (no step log at all): then nothing can be said about live time, and the judge works as it always did
+const stepsOf = (runtime) => { const f = path.join(runtime, 'brain', 'state', 'runlog', 'steps.jsonl'); return fs.existsSync(f) ? readJsonl(f) : null }
+// the offline bed's records (tools/offline/lib/store.js), when its folder exists; null otherwise, and then the judge is exactly what it was before the bed
+function offlineStore(dir) {
+  if (!dir || !fs.existsSync(dir)) return null
+  try { const s = require(path.join(__dirname, 'offline', 'lib', 'store.js')); return { verdictFor: (to, from) => s.verdictFor(dir, to, from), request: (rec) => s.request(dir, rec) } } catch { return null }
+}
 
 // Tell the running bots: reload through the eval channel, or restart (command, else a note for the supervisor)
 function notify(code, runtimes, action, why, { restartCmd, dryRun } = {}) {
@@ -138,11 +160,28 @@ function judge(o) {
   if (!dep) return { result: 'no deploy yet' }
   if (recs.some(r => (r.event === 'verdict' || r.event === 'revert') && r.deployT === dep.t)) return { result: 'already judged' }
   const deployedAt = dep.t, win = now - deployedAt
-  const per = runtimes.map(rt => { const fl = flagsOf(rt); const after = weigh(fl, deployedAt, now), before = weigh(fl, deployedAt - win, deployedAt); return { runtime: rt, ...verdict({ deployedAt, now, before, after, minMs: (o.minMinutes ?? 40) * 60000 }) } })
+  const per = runtimes.map(rt => {
+    const fl = flagsOf(rt), st = stepsOf(rt); const after = weigh(fl, deployedAt, now), before = weigh(fl, deployedAt - win, deployedAt)
+    return { runtime: rt, ...verdict({ deployedAt, now, before, after, minMs: (o.minMinutes ?? 40) * 60000 }), liveMin: st ? liveMinutes(st, fl, deployedAt, now) : null }
+  })
   if (!per.length) return { result: 'no runtime folders given', deploy: dep }
   if (per.some(p => p.verdict === 'wait')) return { result: 'wait', per }
-  const worse = per.filter(p => p.verdict === 'worse')
-  if (!worse.length) { record(code, { event: 'verdict', deployT: dep.t, to: dep.to, verdict: 'ok', per }); return { result: 'ok', per } }
+  // No bot was playing for most of the window (all offline): the live numbers say nothing. A verdict from the offline bed stands in when there is one; while
+  // there is none the deploy waits for it (up to OFFLINE_WAIT_MS, then it is judged the old way). A live verdict always wins: this only applies when NO bot played.
+  // Without the bed's folder (--offline-dir) none of this runs.
+  const off = offlineStore(o.offlineDir)
+  const noLive = per.every(p => p.liveMin != null && p.liveMin < LIVE_SHARE * win / 60000)
+  let source = 'live', offline = null
+  if (off && noLive) {
+    offline = off.verdictFor(dep.to, dep.from)
+    if (!offline) {
+      try { off.request({ to: dep.to, from: dep.from, why: 'the live bots were offline for the judging window' }) } catch { /* the bed picks up main anyway */ }
+      if (now - deployedAt < OFFLINE_WAIT_MS) return { result: 'wait', reason: 'the live bots were offline: waiting for the offline test bed\'s verdict', per }
+    } else source = 'offline'
+  }
+  const worse = source === 'offline' ? (offline.verdict === 'worse' ? per : []) : per.filter(p => p.verdict === 'worse')
+  const offRec = offline ? { source, offline: { verdict: offline.verdict, why: offline.why, baseline: String(offline.baseline || '').slice(0, 9), at: offline.at } } : (off && noLive ? { source, noLiveEvidence: true } : {})
+  if (!worse.length) { record(code, { event: 'verdict', deployT: dep.t, to: dep.to, verdict: 'ok', per, ...offRec }); return { result: 'ok', per, ...offRec } }
   // the same bot, clearly worse than its own previous hours: put the clone back (no local work lives in it: deploy refuses a dirty clone)
   const bad = readJson(path.join(code, 'deploy-bad.json'), { commits: [] })
   const full = git(code, 'rev-parse', dep.to), prev = git(code, 'rev-parse', dep.from)
@@ -151,8 +190,8 @@ function judge(o) {
   if (!o.dryRun) git(code, 'reset', '--hard', prev)
   const files = git(code, 'diff', '--name-only', prev, full).split('\n').filter(Boolean)
   const actions = notify(code, runtimes, classify(files).action === 'none' ? 'none' : classify(files).action, 'reverted ' + dep.to, o)
-  record(code, { event: 'revert', deployT: dep.t, from: dep.to, to: dep.from, per, actions })
-  return { result: 'reverted', per, actions }
+  record(code, { event: 'revert', deployT: dep.t, from: dep.to, to: dep.from, per, actions, ...offRec })
+  return { result: 'reverted', per, actions, ...offRec }
 }
 
 function status(o) {
@@ -168,7 +207,7 @@ function parseArgs(argv) {
     if (a === '--code') o.code = path.resolve(v()); else if (a === '--runtime') o.runtimes.push(path.resolve(v()))
     else if (a === '--test-cmd') o.testCmd = v(); else if (a === '--no-tests') o.tests = false; else if (a === '--no-install') o.install = false
     else if (a === '--restart-cmd') o.restartCmd = v(); else if (a === '--dry-run') o.dryRun = true
-    else if (a === '--min-minutes') o.minMinutes = +v(); else if (a === '--branch') o.branch = v(); else if (a === '--remote') o.remote = v()
+    else if (a === '--min-minutes') o.minMinutes = +v(); else if (a === '--offline-dir') o.offlineDir = path.resolve(v()); else if (a === '--branch') o.branch = v(); else if (a === '--remote') o.remote = v()
   }
   return o
 }
@@ -179,4 +218,4 @@ if (require.main === module) {
   try { const r = o.cmd === 'deploy' ? deploy(o) : o.cmd === 'judge' ? judge(o) : status(o); if (o.cmd !== 'deploy') console.log(JSON.stringify(r, null, 1)); process.exit(o.cmd === 'deploy' && ['red', 'drift', 'diverged'].includes(r.result) ? 1 : 0) } catch (e) { console.error('deployer: ' + e.message); process.exit(1) }
 }
 
-module.exports = { dropLink, classify, weigh, verdict, deploy, judge, status, RELOADABLE }
+module.exports = { dropLink, classify, weigh, verdict, liveMinutes, deploy, judge, status, RELOADABLE, LIVE_SHARE, OFFLINE_WAIT_MS }

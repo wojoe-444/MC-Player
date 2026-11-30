@@ -1,0 +1,94 @@
+// The offline bed's "stay out of the way" checks. Everything here only READS the machine: the process list, free memory, free disk, whether a port is taken.
+// It never connects to Walter's game, never opens his LAN port, never reads his saves or the live bots' folders.
+//
+//   classify(processes, { bedDir })  pure: is Walter's game (a Minecraft client) or a live bot running?  -> { up, reasons }
+//   worldUp({ bedDir })              the same on this machine's process list (PowerShell, read only)
+//   preflight({ ... })               everything the bed needs before it starts a server -> { ok, reason }
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const net = require('net')
+const path = require('path')
+const { spawnSync } = require('child_process')
+
+// Fixed ports, far from anything else this project uses (bench 25620/21, trial skill 25599, scenario labs 25612). Walter's LAN port is random each session
+// (currently 50759); a LAN world that happened to land on one of these would make portFree() say no, and the bed would not start.
+const PORTS = { game: 25630, rcon: 25631 }
+const MIN_FREE_MB = 3000            // RAM: the server takes up to 1 GB and the bot about 300 MB
+const MIN_DISK_MB = Number(process.env.MC_OFFLINE_MIN_DISK_MB) || 5000            // disk: a run writes a world (tens of MB) and logs; on 2026-11-29 drive C: hit 0 bytes free while Walter played, and a full disk can break a world save
+
+const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
+
+// processes: [{ pid, name, cmd, ageSec? }]. Walter's world is up when
+//   - a Minecraft CLIENT runs: a java process whose command line names the client (vanilla, Fabric's Knot, the launcher's game dir). His LAN world lives in his
+//     client, so this is the world itself; or
+//   - a live bot is PLAYING: a join.js (outside the bed's and the bench's folders) that holds an established TCP connection. With the world closed the bots'
+//     supervisors (start-bot.js, run.js) keep running and restart join.js; neither an idle supervisor nor a join.js with no connection counts, or the bed would
+//     never run (2026-11-29: the client closed, four supervisors stayed up for hours, and one join.js sat for over five minutes with no connection at all).
+//     When connections cannot be read, a join.js older than JOIN_LIVE_SEC counts (when in doubt, up).
+const JOIN_LIVE_SEC = 120
+function classify(processes, { bedDir = '' } = {}) {
+  const mine = norm(bedDir), reasons = []
+  for (const p of processes || []) {
+    const name = String(p.name || '').toLowerCase(), cmd = String(p.cmd || ''), lc = norm(cmd)
+    if (/^javaw?(\.exe)?$/.test(name)) {
+      if (mine && lc.includes(mine)) continue                                        // our own test server
+      if (/net\.minecraft\.client|knotclient|fabric-loader.*client|--gamedir|--assetsdir|mojangtricksinteldriversforperformance|\\\.minecraft\\/i.test(cmd)) reasons.push(`Minecraft client running (pid ${p.pid})`)
+    } else if (/^node(\.exe)?$/.test(name)) {
+      if (mine && lc.includes(mine)) continue
+      if (/[\\/]\.bench[\\/]/.test(cmd)) continue
+      const playing = typeof p.conn === 'number' ? p.conn > 0 : !(typeof p.ageSec === 'number' && p.ageSec < JOIN_LIVE_SEC)
+      if (/[\\/]join\.js\b/i.test(cmd) && playing) reasons.push(`live bot playing (join.js pid ${p.pid})`)
+    }
+  }
+  return { up: reasons.length > 0, reasons }
+}
+
+// -> [{ pid, name, cmd }], or null when the list could not be read (treated as "up": when in doubt, stay out of the way)
+function listProcesses() {
+  if (process.platform !== 'win32') {
+    const r = spawnSync('ps', ['-eo', 'pid=,comm=,args='], { encoding: 'utf8', timeout: 20000 })
+    if (r.status !== 0) return null
+    return r.stdout.split('\n').filter(Boolean).map(l => { const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); return m ? { pid: +m[1], name: path.basename(m[2]), cmd: m[3] } : null }).filter(Boolean)
+  }
+  const ps = "Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' or Name='java.exe' or Name='node.exe'\" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js') { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress"
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+  if (r.status !== 0) return null
+  const txt = String(r.stdout || '').trim()
+  if (!txt) return []
+  try { const j = JSON.parse(txt); return (Array.isArray(j) ? j : [j]).map(x => ({ pid: x.ProcessId, name: x.Name, cmd: x.CommandLine || '', ageSec: typeof x.Age === 'number' ? x.Age : undefined, conn: typeof x.Conn === 'number' ? x.Conn : undefined })) } catch { return null }
+}
+
+function worldUp({ bedDir, list = listProcesses } = {}) {
+  const procs = list()
+  if (!procs) return { up: true, reasons: ['could not read the process list'] }
+  return classify(procs, { bedDir })
+}
+
+// true when nothing listens on the port, on localhost or on all interfaces
+function portFree(port) {
+  const tryHost = (host) => new Promise((resolve) => {
+    const s = net.createServer()
+    s.once('error', () => resolve(false))
+    s.once('listening', () => s.close(() => resolve(true)))
+    s.listen({ port, host, exclusive: true })
+  })
+  return tryHost('127.0.0.1').then(a => a ? tryHost('0.0.0.0') : false)
+}
+
+function freeDiskMb(dir) {
+  try { const s = fs.statfsSync(dir); return Math.floor(s.bavail * s.bsize / 1048576) } catch { return null }
+}
+
+// -> { ok, reason }. ignoreWorld is for a person running the bed by hand who knows the machine has room; the scheduled job never sets it.
+async function preflight({ bedDir, ports = PORTS, ignoreWorld = false, minFreeMb = MIN_FREE_MB, minDiskMb = MIN_DISK_MB, list = listProcesses, freemem = os.freemem, disk = freeDiskMb, free = portFree } = {}) {
+  if (!ignoreWorld) { const w = worldUp({ bedDir, list }); if (w.up) return { ok: false, reason: `Walter's world is up: ${w.reasons.join('; ')}`, worldUp: true } }
+  const mem = Math.floor(freemem() / 1048576)
+  if (mem < minFreeMb) return { ok: false, reason: `only ${mem} MB of memory free (needs ${minFreeMb})` }
+  const d = disk(bedDir || os.homedir())
+  if (d != null && d < minDiskMb) return { ok: false, reason: `only ${d} MB of disk free (needs ${minDiskMb})` }
+  for (const [k, p] of Object.entries(ports)) if (!(await free(p))) return { ok: false, reason: `port ${p} (${k}) is in use` }
+  return { ok: true }
+}
+
+module.exports = { JOIN_LIVE_SEC, PORTS, MIN_FREE_MB, MIN_DISK_MB, classify, listProcesses, worldUp, portFree, freeDiskMb, preflight }

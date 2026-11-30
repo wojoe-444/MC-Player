@@ -27,7 +27,7 @@ const orders = require('./orders')
 const runs = require('./runs')
 
 const MAX_ATTEMPTS = 2
-const LIMITS = { lines: 400, files: 12, turns: 150, sessionMs: 40 * 60000, testMs: 8 * 60000, suiteMs: 30 * 60000, lockMs: 100 * 60000, keepSessions: 30, journalLines: 300 }
+const LIMITS = { lines: 400, files: 12, turns: 150, sessionMs: 40 * 60000, testMs: 8 * 60000, suiteMs: 30 * 60000, offlineMs: 75 * 60000, lockMs: 100 * 60000, keepSessions: 30, journalLines: 300 }
 const REPO = 'https://github.com/wojoe-444/MC-Player.git'
 const ALLOWED = [/^brain\//, /^test\/[^/]+$/, /^join\.js$/, /^tools\/scenarios\//]
 const PROTECTED = [/^brain\/gate\//, /^brain\/memory\//, /^brain\/state\//, /^brain\/autopilot\/whimsy\.js$/]
@@ -387,6 +387,22 @@ function check({ dir, outcome, run = sh, words }) {
   return { ...res, ok: true }
 }
 
+// ---------- the offline scenarios ----------
+
+// After the code checks pass: the scenarios of the offline test bed (tools/offline) that speak to this order, the change against main, on a private localhost server.
+// The bed decides for itself whether it can run (Java, the jar, Walter's world closed, memory, disk); when it cannot, the reason goes in the pull request and nothing
+// else changes. A "worse" verdict does not throw the fix away (one run of a real bot is a noisy sample): it holds the pull request for a person.
+// -> { status: 'ok' | 'worse' | 'unavailable', verdict?, why?, reason?, table? }
+function offlineCheck(dir, o, run = sh) {
+  const bed = path.join(dir, 'tools', 'offline', 'bed.js')
+  if (!fs.existsSync(bed)) return { status: 'unavailable', reason: 'this code has no offline test bed (tools/offline/bed.js)' }
+  const out = path.join(os.tmpdir(), `fixer-offline-${process.pid}-${Date.now()}.json`)
+  const r = run(nodeExe(), [bed, 'compare', '--candidate-dir', dir, '--baseline', 'origin/main', '--for-order', `${o.key} ${o.title || ''}`, '--json', out, '--why', `fixer ${o.key}`], { cwd: dir, timeout: LIMITS.offlineMs, env: cleanEnv() })
+  const j = readJson(out); try { fs.unlinkSync(out) } catch { /* none */ }
+  if (!j) return { status: 'unavailable', reason: r.code === 124 ? 'the offline scenarios timed out' : `the offline bed did not answer: ${cut(r.out, 200)}` }
+  return j
+}
+
 // ---------- publishing ----------
 
 function ghReady(run = sh) {
@@ -401,6 +417,10 @@ function prBody({ o, answer, checked, hold }) {
   const L = [`Work order \`${o.key}\`: ${o.title}`, '', '## Cause', answer.rootCause || '(not found: this change adds what will catch it next time)', '', '## Change', answer.summary || '', '', '## Checks the fixer job ran before opening this',
     checked.failedOnMain.length ? `- ${checked.failedOnMain.join(', ')} fails on main and passes with this change` : `- new tests pass: ${checked.tests.join(', ')}`,
     (checked.redOnMain || []).length ? `- the test suite passes except ${checked.redOnMain.join(', ')}, which fails on main without this change too` : '- the whole test suite passes', `- ${checked.lines} changed lines in ${checked.files.length} files, all inside what the fixer may change`]
+  const off = checked.offline
+  if (off) L.push('', '## Offline scenarios (tools/offline)', off.status === 'unavailable' ? `Not run: ${off.reason}.` : `${off.table || `verdict ${off.verdict}: ${(off.why || []).join('; ')}`}
+
+One run per scenario of the real bot on a private localhost server; a single run is a noisy sample.`)
   if (hold.length) L.push('', '## Left open for a person', ...hold.map(h => `- ${h}`))
   L.push('', '---', '_Opened by the fixer job of the Bot Dashboard app: an unattended Claude session on the laptop that takes the most costly work order (docs/MEMORY-LOOP.md). The deployer puts it on the bots and reverts it if the journal says it made things worse._')
   return L.join('\n')
@@ -522,7 +542,12 @@ async function runFix(cfg, { agent = null, ask = null, run = sh, now = Date.now(
       checked = check({ dir: wc.dir, outcome: answer.outcome, run, words })
       session.rounds[round].check = checked
       log(`fix ${o.key}: session said ${answer.outcome}; checks ${checked.ok ? 'passed' : `failed: ${checked.fail}`}`)
-      if (checked.ok) break
+      if (checked.ok) {
+        checked.offline = offlineCheck(wc.dir, o, run)
+        log(`fix ${o.key}: offline scenarios: ${checked.offline.status === 'unavailable' ? `not run (${checked.offline.reason})` : checked.offline.verdict}`)
+        if (checked.offline.status === 'worse') checked.hold.push(`the offline scenarios judge it worse than main: ${cut((checked.offline.why || []).join('; '), 240)}`)
+        break
+      }
       repair = `${checked.fail}.${checked.detail ? `\n\n${checked.detail}` : ''}`
     }
     session.diff = tail(run('git', ['diff', 'origin/main'], { cwd: wc.dir }).out, 20000) || undefined           // what the session left, kept for whoever reads a failed attempt
@@ -585,4 +610,4 @@ function fixState(cfg) {
     orders: Object.fromEntries(list.map(o => { const p = progress(o); return [o.key, { attempts: p.attempts.length, waiting: p.waiting, ready: p.ready ? { branch: p.ready.branch, why: p.ready.why } : null }] })) }
 }
 
-module.exports = { dropLink, runFix, runFixUntilCaughtUp, MAX_PER_RUN, sh, shAsync, pick, progress, prepare, writeEvidence, gateFor, toolsFor, check, diffOf, leaks, privateWords, publish, prBody, taskPrompt, fixState, cleanEnv, mayChange, repoSlug, ghReady, workDir, fixDir, SYSTEM, SCHEMA, LIMITS, MAX_ATTEMPTS, ALLOWED, PROTECTED, REPO }
+module.exports = { offlineCheck, dropLink, runFix, runFixUntilCaughtUp, MAX_PER_RUN, sh, shAsync, pick, progress, prepare, writeEvidence, gateFor, toolsFor, check, diffOf, leaks, privateWords, publish, prBody, taskPrompt, fixState, cleanEnv, mayChange, repoSlug, ghReady, workDir, fixDir, SYSTEM, SCHEMA, LIMITS, MAX_ATTEMPTS, ALLOWED, PROTECTED, REPO }

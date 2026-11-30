@@ -27,21 +27,25 @@ const PROPS = (o) => [
   'gamemode=survival', 'difficulty=' + (o.difficulty || 'normal'), 'spawn-protection=0', 'max-players=4', 'view-distance=8', 'simulation-distance=6',
   'enable-rcon=true', 'rcon.port=' + o.rconPort, 'rcon.password=' + o.rconPassword, 'broadcast-rcon-to-ops=false',
   'pause-when-empty-seconds=0', 'max-tick-time=-1', 'player-idle-timeout=0', 'spawn-monsters=true', 'spawn-animals=true', 'generate-structures=' + (o.structures === false ? 'false' : 'true'),
-  'enforce-secure-profile=false', 'motd=bench', 'op-permission-level=4', 'sync-chunk-writes=false', ''].join('\n')
+  'enforce-secure-profile=false', 'motd=' + (o.motd || 'bench'), 'op-permission-level=4', 'sync-chunk-writes=false',
+  // (tools/offline: bind to localhost only, and a flat world with its own layers; both left out unless asked for, so the bench is unchanged)
+  ...(o.serverIp ? ['server-ip=' + o.serverIp] : []), ...(o.generatorSettings ? ['generator-settings=' + JSON.stringify(o.generatorSettings).replace(/:/g, '\\:')] : []), ''].join('\n')
 
 // dir: the server folder (world/ inside it). Starts, waits for "Done", returns { rcon, stop, log }.
-async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false }) {
+// Options used by tools/offline (each defaults to the bench's old behaviour): java (the java(w) executable; default javaw/java on PATH), serverIp, generatorSettings,
+// motd, xmx, and jarInPlace (run the jar where it is instead of copying 58 MB into every folder; the bundler unpacks its libraries once, into bundlerDir).
+async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false, java = null, serverIp = null, generatorSettings = null, motd = null, xmx = '1G', jarInPlace = false, bundlerDir = null }) {
   fs.mkdirSync(dir, { recursive: true })
   const others = readRegistry().filter(e => alive(e.pid) && path.resolve(e.dir) !== path.resolve(dir))
   if (others.length && !force) throw new Error(`another trial server is running (pid ${others[0].pid} in ${others[0].dir}); stop it first`)
   const rconPassword = 'b' + Math.random().toString(36).slice(2, 12)
   fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n')   // Walter pre-approved the Mojang EULA for the trial server (coordinator note, 2026-11-11)
-  fs.writeFileSync(path.join(dir, 'server.properties'), PROPS({ port, rconPort, rconPassword, seed, difficulty, structures, levelType }))
+  fs.writeFileSync(path.join(dir, 'server.properties'), PROPS({ port, rconPort, rconPassword, seed, difficulty, structures, levelType, serverIp, generatorSettings, motd }))
   fs.writeFileSync(path.join(dir, 'ops.json'), JSON.stringify(ops.map(n => ({ uuid: offlineUuid(n), name: n, level: 4, bypassesPlayerLimit: true }))))
-  fs.copyFileSync(jar, path.join(dir, 'server.jar'))
+  if (!jarInPlace) fs.copyFileSync(jar, path.join(dir, 'server.jar'))
   fs.rmSync(path.join(dir, 'logs'), { recursive: true, force: true })
   const out = fs.openSync(path.join(dir, 'server.log'), 'w')
-  const child = spawn(process.platform === 'win32' ? 'javaw' : 'java', ['-Xmx1G', '-XX:ActiveProcessorCount=2', '-XX:+UseSerialGC', '-jar', 'server.jar', 'nogui'], { cwd: dir, detached: process.platform !== 'win32', stdio: ['ignore', out, out], windowsHide: true })   // javaw and no 'detached' on Windows: no console window ever opens; the output goes to server.log
+  const child = spawn(java || (process.platform === 'win32' ? 'javaw' : 'java'), ['-Xmx' + xmx, '-XX:ActiveProcessorCount=2', '-XX:+UseSerialGC', ...(bundlerDir ? ['-DbundlerRepoDir=' + bundlerDir] : []), '-jar', jarInPlace ? jar : 'server.jar', 'nogui'], { cwd: dir, detached: process.platform !== 'win32', stdio: ['ignore', out, out], windowsHide: true })   // javaw and no 'detached' on Windows: no console window ever opens; the output goes to server.log
   child.unref()
   try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL) } catch {}
   fs.writeFileSync(path.join(dir, 'server.pid'), String(child.pid))
