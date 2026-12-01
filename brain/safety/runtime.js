@@ -37,9 +37,12 @@ module.exports = function install({
   let mode = C.defaultMode === 'warn' ? 'warn' : 'fight'
   // The right to swing at mobs is the `melee` lease (brain/reflexes.js). The combat reflex holds it for good; while another reflex holds it this module
   // behaves as in warn mode (retreat, no swings of its own) without touching the saved mode, which used to be overwritten by a fake "do not fight" command.
-  const reflex = reflexes ? reflexes.register({ name: 'safety', priority: 60, claims: ['melee'], desc: 'mob safety: retreat, fight back when allowed, wall in' }) : null
+  const reflex = reflexes ? reflexes.register({ name: 'safety', priority: 60, claims: ['melee', 'body'], desc: 'mob safety: retreat, fight back when allowed, wall in' }) : null
   const meleeTakenBy = () => reflexes ? reflexes.heldByOther('melee', 'safety') : null
   const effectiveMode = () => (mode === 'fight' && meleeTakenBy()) ? 'warn' : mode
+  // a low-health flight from a melee mob holds the `body` lease (taxonomy: walk controls and the pathfinder goal) while it runs: the combat reflex yields
+  // the movement keys to it, as it does to breath. Without this the reflex walked the bot up to a zombie at 3/20 hp on most ticks (work order death-smeo444-was-slain-by-zombie)
+  const bodyLease = (on) => { if (reflex) { if (on) reflex.claim('body', 1000, 'low-health flight from a melee mob'); else reflex.release('body') } }
   const chosen = {}                                        // settings Walter set himself: only these are saved, so a new default is never overridden by an old copy
   try { if (stateFile) { const st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); mode = st.mode || mode; for (const k of ['creeperStrike', 'emergencyEntomb']) if (typeof st[k] === 'boolean' && st[k + 'Chosen'] === true) { C[k] = st[k]; chosen[k] = true } } } catch { /* first run */ }
   if (mode !== 'warn' && mode !== 'fight') mode = 'fight'
@@ -408,6 +411,7 @@ module.exports = function install({
         const t = now(), d = latest
         const active = !!d && t - d.at < 1500 && (d.action === 'fight' || d.action === 'flee' || d.action === 'shoot')
         if (active) calmSince = t
+        if (!(active && d.action === 'flee')) bodyLease(false)
         if (L.drawing && !(active && d.action === 'shoot')) await dropBow()
         if (wantEntomb) { wantEntomb = false; await doEntomb(L) }
         if (entombed) {
@@ -444,6 +448,9 @@ module.exports = function install({
             const combatFights = !!bot._combat && e.name !== 'creeper' && bot.health > C.minFightHealth && nearestThreatDist() <= 8 && (typeof bot._combat.engaged !== 'function' || bot._combat.engaged())
             if (combatFights) slogOnce('flee-skip', `flee skipped: combat fights ${e.name} (${d.reason}), health ${Math.round(bot.health)}`, 5000)
             if ((e.name === 'creeper' && bot._combat) || combatFights) fleeGoal = 'left to combat'
+            // a low-health flight from a melee mob owns the body while it runs (on narrow ground it stands still, so it does not claim; a creeper near
+            // keeps its fuse handling in the reflex)
+            bodyLease(!combatFights && !env.narrow && !d.threats.some(m => m.name === 'creeper') && /^health /.test(d.reason) && (PROFILES[e.name] || {}).kind === 'melee')
             if (!(e.name === 'creeper' && bot._combat) && !combatFights) await retreat(L, e, d)
           }
         } else if (!active) {
@@ -456,7 +463,7 @@ module.exports = function install({
       if (mv && savedDrop !== undefined) mv.maxDropDown = savedDrop
       await dropBow().catch(() => {})
       try { stopNav() } catch { /* ignore */ }
-      stopMoving()
+      stopMoving(); bodyLease(false)
       try { await (async () => { const w = weapon(); if (w && bot.heldItem && bot.heldItem.name === 'bow') await bot.equip(w, 'hand') })() } catch { /* ignore */ }
       fleeingSince = null; hurtBy = null
       if (L.spokeFight || L.spokeFlee) say('Clear.')
@@ -669,7 +676,7 @@ module.exports = function install({
   }
 
   function start() { bind(); deaths.start(); if (!timer) { timer = setInterval(scan, C.scanMs); if (timer.unref) timer.unref() } }
-  function stop() { clearInterval(timer); timer = null; unbind(); deaths.stop(); if (reflex) reflex.release('melee') }
+  function stop() { clearInterval(timer); timer = null; unbind(); deaths.stop(); if (reflex) { reflex.release('melee'); reflex.release('body') } }
   const status = () => ({
     mode, meleeBy: meleeTakenBy(), creeperStrike: !!C.creeperStrike, narrow: env.narrow, unprepared: prep.unprepared ? prep.why : null, standing: now() < standUntil, loadout: loadout.summary(), torchesPlaced: light.stat.placed, deathsLogged: deaths.tuning().deaths.length, emergencyEntomb: !!C.emergencyEntomb, entombed, wantEntomb, action: latest ? latest.action : 'none', reason: latest ? latest.reason : '', health: bot.health, food: bot.food, recovering,
     creeper: { phase: cs.phase, cycles: cs.cycles }, night: env.night, outdoors: env.outdoors, shelter: env.shelter ? { name: env.shelter.name, dist: Math.round(env.shelter.dist) } : null, path: { evals: reach.stat.evals, suppressed: reach.stat.suppressed, timeouts: reach.stat.timeouts },

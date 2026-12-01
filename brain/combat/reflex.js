@@ -179,6 +179,8 @@ function create(bot, overrides = {}, hooks = {}) {
         // a record when this costs a fight: who held the body while a hostile was in reach (two cave deaths 2026-11-05 without a swing)
         try { const me2 = bot.entity.position; const m = Object.values(bot.entities).find(x => x !== bot.entity && x.position && /zombie|skeleton|spider|husk|drowned|stray|creeper|witch|pillager|vindicator|slime|silverfish|cave_spider/.test(x.name || '') && x.position.distanceTo(me2) < 3.5)
           if (m && Date.now() - (bot._combatYieldLogAt || 0) > 10000) { bot._combatYieldLogAt = Date.now(); ev('yield', { body: bodyBy, mob: m.name, d: +m.position.distanceTo(me2).toFixed(1) }) } } catch {}
+        // the flight from a melee mob holds the body: the melee-in-reach flag (entomb, placing and the fight checks read it) still says whether one is in reach
+        if (bodyBy === 'safety') { try { const live = P.assess(bot, tracks, P).threats.filter(t => t.canHurt); bot._meleeClose = live.some(t => t.kind === 'melee' && t.d < 3.5); bot._meleeCloseAt = Date.now() } catch {} }
         return } }
     if (hp0 === null) hp0 = bot.health
     tickN++; stats.ticks++
