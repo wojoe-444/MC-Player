@@ -63,6 +63,7 @@ module.exports = function install({
   const fuseTracker = new FuseTracker()
   const reach = new PathReach({ bot, goals, now, log: slog, cfg: config.reach || {} })
   let latest = null, hurtBy = null, lastHurtAt = 0, fleeingSince = null, lastWarnAt = 0
+  let fleeGoal = 'none'                                   // what drives the current flight: shelter | owner | away | narrow | left to combat (death record)
   const hits = []                                         // timestamps of recent damage taken from mobs
   const warnedAt = new Map(), giveUp = new Map()          // giveUp: id -> until
   let timer = null, calmSince = now(), recovering = false, announcedLow = false
@@ -228,6 +229,9 @@ module.exports = function install({
     }
   }
 
+  // A ranged mob (skeleton, stray, pillager ...) within 24 blocks with a clear line to us: the death record says so during a flight
+  function archerInSight(snap) { return snap.mobs.some(m => (PROFILES[m.name] || {}).kind === 'ranged' && d3(snap.me.pos, m.pos) <= 24 && reach.los(m)) }
+
   // Hurt with mobs close: only a shelter within shelterCloseMax counts. Never a long walk through the dark with a creeper on our heels.
   function shelterNow(mobs, t) {
     const sh = env.shelter
@@ -301,6 +305,7 @@ module.exports = function install({
     if (cs.phase !== before || d.creeper) slogOnce('creeper:' + cs.phase + ':' + d.action + ':' + d.reason, `creeper ${before}->${cs.phase}: ${d.action} (${d.reason}) dist ${d.target ? d.target.dist.toFixed(1) : '?'} health ${Math.round(snap.health)}`, 2000)
     if (d.action === 'flee' && fleeingSince == null) fleeingSince = snap.now
     if (d.action !== 'flee' && d.action !== 'fight') fleeingSince = null
+    if (d.action !== 'flee') fleeGoal = 'none'
     for (const w of d.warnings) speak(w.key, w.text, 20000, w.key.startsWith('bot:creeper') || w.key.startsWith('far:creeper'))
     if (recovering && !was) { holdStart = snap.now; if (!announcedLow) { announcedLow = true; say(`Health ${Math.round(snap.health)}/20. Pausing my tasks until I recover.`) } }
     if (!recovering) { announcedLow = false; noFoodSaid = false }
@@ -329,7 +334,7 @@ module.exports = function install({
         health: snap.health, food: bot.food, pos: { x: snap.me.pos.x, y: snap.me.pos.y, z: snap.me.pos.z }, light: here && typeof here.light === 'number' ? here.light : null,
         underground: light.underground(), loadout: loadout.summary(), phase: cs.phase,
         mobs: snap.mobs.map(m => ({ name: m.name, dist: Math.round(d3(snap.me.pos, m.pos)) })).filter(m => m.dist <= 24),
-        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})`.trim()
+        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}` : ''}`.trim()
       })
     } catch { /* never break the scan */ }
     const act = d.action === 'fight' || d.action === 'flee' || d.action === 'shoot' || wantEntomb || entombed
@@ -435,6 +440,7 @@ module.exports = function install({
             // flee and holding the scheduler for 6 minutes (02:01, 'flee skipped' every 5 s, autopilot stalled)
             const combatFights = !!bot._combat && e.name !== 'creeper' && bot.health > C.minFightHealth && nearestThreatDist() <= 8 && (typeof bot._combat.engaged !== 'function' || bot._combat.engaged())
             if (combatFights) slogOnce('flee-skip', `flee skipped: combat fights ${e.name} (${d.reason}), health ${Math.round(bot.health)}`, 5000)
+            if ((e.name === 'creeper' && bot._combat) || combatFights) fleeGoal = 'left to combat'
             if (!(e.name === 'creeper' && bot._combat) && !combatFights) await retreat(L, e, d)
           }
         } else if (!active) {
@@ -605,6 +611,7 @@ module.exports = function install({
       // narrow ground: running risks a fall. Stand still (mobs come to us; adjacent ones are still fought via the fight branch).
       if (bot.pathfinder.goal) stopMoving()
       L.key = null; L.goalFor = null
+      fleeGoal = 'narrow'
       speak('narrow', 'Narrow ground: staying put instead of running.', 30000, true)
       slogOnce('narrow', `flee suppressed on narrow ground (${d.reason}), health ${Math.round(bot.health)}`, 5000)
       return
@@ -616,6 +623,7 @@ module.exports = function install({
       const owner = ownerEntity()
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
+      fleeGoal = (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
       const ok = (d.retreat === 'shelter' && sh && !d.creeper)
         ? await moveTo(new goals.GoalNear(sh.pos.x, sh.pos.y, sh.pos.z, 2), false)
         : (d.retreat === 'owner' && owner && !d.creeper)
