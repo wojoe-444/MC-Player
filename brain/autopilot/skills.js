@@ -396,7 +396,8 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
-  S.chopTree = async (want = 6, { ms = 180000 } = {}) => {
+  // escalate (default on, as before): a trunk no plain walk reaches may be walked to by nav's digging go-to. The wood step passes false (goals.js ensureWoodForTools)
+  S.chopTree = async (want = 6, { ms = 180000, escalate = true } = {}) => {
     // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
     try {
@@ -430,7 +431,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
         if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
         // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
-        if (await S.mine(cur, { dig: false })) { got++; cut++ }
+        if (await S.mine(cur, { dig: false, escalate })) { got++; cut++ }
       }
       if (!cut) S.ban('b' + key(start.position), 5 * 60000)
       // Finish what was started (Walter 2026-11-11: half-cut trees, their remaining logs keeping whole canopies alive). Logs more than 6 above the bot, or hidden, are
