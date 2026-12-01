@@ -87,23 +87,23 @@ function seenBy(bot, e, feet) {
   return visibleFrom(bot, { x: e.position.x, y: e.position.y + h * 0.9, z: e.position.z }, { position: feet, height: 1.8, width: 0.6 })
 }
 
-// A standable spot within `radius` blocks of the bot that the mob `e` cannot see, and no nearer to the mob than the bot is now (a flight, not a
-// dash round it). Nearest first. Nothing is dug or placed. null when there is no cover.
+// A standable spot within `radius` blocks of the bot that no mob in `e` can see (`e`: one mob, or a list: the spot must be hidden from all of them), and
+// no nearer to any of them than the bot is now (a flight, not a dash round it). Nearest first. Nothing is dug or placed. null when there is no cover.
 function findHiddenSpot(bot, e, { radius = 8 } = {}) {
-  const me = bot.entity.position, q = e.position
-  const here = Math.hypot(me.x - q.x, me.z - q.z)
+  const me = bot.entity.position, qs = Array.isArray(e) ? e : [e]
+  const here = qs.map(m => Math.hypot(me.x - m.position.x, me.z - m.position.z))
   const isEmpty = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !b || b.boundingBox === 'empty' }
   const isSolid = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !!b && b.boundingBox === 'block' }
   const cands = []
   for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) for (let dy = -1; dy <= 1; dy++) {
     const x = Math.floor(me.x) + dx, y = Math.floor(me.y) + dy, z = Math.floor(me.z) + dz
     const d = Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z)
-    if (d > radius || Math.hypot(x + 0.5 - q.x, z + 0.5 - q.z) < here) continue
+    if (d > radius || qs.some((m, i) => Math.hypot(x + 0.5 - m.position.x, z + 0.5 - m.position.z) < here[i])) continue
     if (!isEmpty(x, y, z) || !isEmpty(x, y + 1, z) || !isSolid(x, y - 1, z)) continue
     cands.push({ x, y, z, far: d + Math.abs(y - me.y) })
   }
   cands.sort((m, n) => m.far - n.far)
-  for (const c of cands.slice(0, 120)) if (!seenBy(bot, e, new Vec3(c.x + 0.5, c.y, c.z + 0.5))) return new Vec3(c.x, c.y, c.z)
+  for (const c of cands.slice(0, 120)) { const feet = new Vec3(c.x + 0.5, c.y, c.z + 0.5); if (!qs.some(m => seenBy(bot, m, feet))) return new Vec3(c.x, c.y, c.z) }
   return null
 }
 

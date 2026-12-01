@@ -575,6 +575,10 @@ module.exports = function install({
     if (res.ok) { entombed = true; roofTried = false; entombCalmAt = 0; holdStart = now(); say('Sealed in. Eating and healing.') }
     else { entombFailedAt = now(); say(`Could not seal myself in (${res.why || (res.lava ? 'lava next to me' : res.open + ' sides open')}).`) }
   }
+  // every ranged mob within 24 blocks that has a clear line of sight to `feet` (the flight from an archer must be out of all of their sight, not the nearest one's)
+  function archersSeeing(feet) {
+    return Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && e.name && (PROFILES[e.name] || {}).kind === 'ranged' && d3(feet, e.position) <= 24 && seenBy(bot, e, feet))
+  }
   // a ranged mob within 16 blocks with a clear line of sight to where we stand (seenBy: the walls must block every ray from its eye)
   function archerSeesUs() {
     const me = bot.entity.position
@@ -650,7 +654,9 @@ module.exports = function install({
     // nearest standable spot it cannot see, no nearer to it than we are. No such spot: run straight away as before.
     // (at low health assess says 'owner' even with no owner in sight: that run is the straight-away one too)
     const archer = !d.creeper && (PROFILES[e.name] || {}).kind === 'ranged' && !(d.retreat === 'shelter' && env.shelter) && !(d.retreat === 'owner' && ownerEntity())
-    if (archer && !seenBy(bot, e, bot.entity.position)) {
+    // (the nearest archer hidden is not enough: a second one in sight shoots the bot standing here, work order death-smeo444-was-shot-by-skeleton)
+    const seers = archer ? archersSeeing(bot.entity.position) : []
+    if (archer && seers.length === 0) {
       if (bot.pathfinder.goal) stopMoving()
       L.key = key; L.fleeSetAt = t; L.goalFor = null; fleeGoal = 'cover'
       return
@@ -660,7 +666,7 @@ module.exports = function install({
       const owner = ownerEntity()
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
-      const cover = archer ? findHiddenSpot(bot, e) : null
+      const cover = archer ? findHiddenSpot(bot, seers) : null
       if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
       fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
       const ok = cover
