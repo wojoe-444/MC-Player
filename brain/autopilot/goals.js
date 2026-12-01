@@ -24,6 +24,16 @@ module.exports = function makeGoals(S, M, api, log) {
   const cobbleRe = /^(cobblestone|cobbled_deepslate|blackstone)$/
   const stoneSrc = /^(stone|cobblestone|deepslate)$/
   const tier = (k) => S.toolTier(k)
+  // why the food step found no animal to hunt (G.stepWhy, so the journal's result line says which filter took the passive animals it knows of)
+  const foodWhy = () => {
+    const kinds = Object.keys(PASSIVE_FOOD), me = bot.entity.position
+    const known = Object.values(bot.entities || {}).filter(e => e && e.position && e !== bot.entity && kinds.includes(e.name))
+    const near = known.filter(e => e.position.distanceTo(me) <= 110)
+    const penned = near.filter(e => S.penned(e)).length
+    const unseen = near.filter(e => !S.penned(e) && !S.canSee(e)).length
+    const zone = near.filter(e => !S.penned(e) && S.canSee(e) && S.inZone && !S.inZone(e.position)).length
+    return `no passive animal to hunt: ${known.length} passive animals known, ${known.length - near.length} beyond 110 blocks, ${penned} penned, ${unseen} out of sight, ${zone} outside the work zone; bag ${S.foodPoints()} food points and ${S.rawFood()} raw meat, food ${bot.food}`
+  }
 
   // ---------- helpers ----------
   async function explore(hop = 32) {
@@ -157,7 +167,12 @@ module.exports = function makeGoals(S, M, api, log) {
     // --- food ---
     { id: 'food', need: () => S.foodPoints() + S.rawFood() * 3 < 14 && bot.food < 17, cool: 45000, run: async () => {
       const a = S.animals(Object.keys(PASSIVE_FOOD), 110).filter(e => !S.inZone || S.inZone(e.position))
-      if (!a.length) return bot.food <= 10 ? 'explore' : false    // not hungry yet: let the other processes (farm, mine) run instead of wandering
+      if (!a.length) {
+        if (bot.food <= 10) return 'explore'
+        // not hungry yet: let the other processes (farm, mine) run instead of wandering. The reason is for the journal only: it never changes the step
+        try { G.stepWhy = foodWhy() } catch { /* a telemetry error must not break the step */ }
+        return false
+      }
       let n = 0
       for (let i = 0; i < 4 && a[i]; i++) { await S.kill(a[i]); n++; if (S.rawFood() + S.foodPoints() / 3 >= 8) break }
       return n > 0 } },
