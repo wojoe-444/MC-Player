@@ -11,7 +11,7 @@ const fs = require('fs')
 const { PROFILES } = require('./profiles')
 const { assess, Tracker, DEFAULTS, d3 } = require('./assess')
 const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood } = require('./health')
-const { PathReach, entityVisible, findVisibleSpot } = require('./reach')
+const { PathReach, entityVisible, findVisibleSpot, seenBy, findHiddenSpot } = require('./reach')
 const { FuseTracker } = require('./creeper')
 const bow = require('./bow')
 const gear = require('./gear')
@@ -63,7 +63,7 @@ module.exports = function install({
   const fuseTracker = new FuseTracker()
   const reach = new PathReach({ bot, goals, now, log: slog, cfg: config.reach || {} })
   let latest = null, hurtBy = null, lastHurtAt = 0, fleeingSince = null, lastWarnAt = 0
-  let fleeGoal = 'none'                                   // what drives the current flight: shelter | owner | away | narrow | left to combat (death record)
+  let fleeGoal = 'none'                                   // what drives the current flight: shelter | owner | away | cover | narrow | left to combat (death record)
   const hits = []                                         // timestamps of recent damage taken from mobs
   const warnedAt = new Map(), giveUp = new Map()          // giveUp: id -> until
   let timer = null, calmSince = now(), recovering = false, announcedLow = false
@@ -622,17 +622,31 @@ module.exports = function install({
     const key = e.id + ':' + d.retreat + ':' + (d.creeper || '')
     // the flight goal ends once the bot is at the flight distance: a flight from a mob (not a creeper) that is still on sets it again (a low-health flight stood still in skeleton fire)
     const refresh = (d.urgent || !d.creeper) && t - L.fleeSetAt > 1000 && !bot.pathfinder.goal
+    // An archer shoots only what it can see (work order death-ozogo444-was-shot-by-skeleton: at 1-2 hp a straight run from a skeleton kept the bot in
+    // its sight and it was shot dead). Out of its sight: stand still, a flight goal would walk the bot back into the sight. In its sight: walk to the
+    // nearest standable spot it cannot see, no nearer to it than we are. No such spot: run straight away as before.
+    // (at low health assess says 'owner' even with no owner in sight: that run is the straight-away one too)
+    const archer = !d.creeper && (PROFILES[e.name] || {}).kind === 'ranged' && !(d.retreat === 'shelter' && env.shelter) && !(d.retreat === 'owner' && ownerEntity())
+    if (archer && !seenBy(bot, e, bot.entity.position)) {
+      if (bot.pathfinder.goal) stopMoving()
+      L.key = key; L.fleeSetAt = t; L.goalFor = null; fleeGoal = 'cover'
+      return
+    }
     if (L.key !== key || refresh) {
       L.key = key; L.fleeSetAt = t; L.goalFor = null
       const owner = ownerEntity()
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
-      fleeGoal = (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
-      const ok = (d.retreat === 'shelter' && sh && !d.creeper)
-        ? await moveTo(new goals.GoalNear(sh.pos.x, sh.pos.y, sh.pos.z, 2), false)
-        : (d.retreat === 'owner' && owner && !d.creeper)
-          ? await moveTo(new goals.GoalFollow(owner, 2), true)
-          : await moveTo(new goals.GoalInvert(new goals.GoalFollow(e, far)), true)
+      const cover = archer ? findHiddenSpot(bot, e) : null
+      if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
+      fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
+      const ok = cover
+        ? await moveTo(new goals.GoalBlock(cover.x, cover.y, cover.z), false)
+        : (d.retreat === 'shelter' && sh && !d.creeper)
+          ? await moveTo(new goals.GoalNear(sh.pos.x, sh.pos.y, sh.pos.z, 2), false)
+          : (d.retreat === 'owner' && owner && !d.creeper)
+            ? await moveTo(new goals.GoalFollow(owner, 2), true)
+            : await moveTo(new goals.GoalInvert(new goals.GoalFollow(e, far)), true)
       if (ok && d.retreat === 'shelter' && sh && !d.creeper) slogOnce('shelter-flee', `retreating to ${sh.name} (${sh.dist.toFixed(0)} blocks) from ${e.name}: ${d.reason}`, 5000)
       if (ok && !L.spokeFlee) { L.spokeFlee = true; speak('flee:' + d.reason, d.urgent ? `${e.name} is about to blow! Running.` : `Backing away (${d.reason}).`, 15000, !!d.urgent) }
     }
