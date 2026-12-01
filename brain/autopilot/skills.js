@@ -431,6 +431,7 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
           const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
           if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
+          if (S.banned('b' + key(lg.position))) continue                         // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
           if (await S.mine(cur, { dig: false, escalate })) { got++; cut++ }
         }
