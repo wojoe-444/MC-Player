@@ -575,9 +575,13 @@ module.exports = function install({
     if (res.ok) { entombed = true; roofTried = false; entombCalmAt = 0; holdStart = now(); say('Sealed in. Eating and healing.') }
     else { entombFailedAt = now(); say(`Could not seal myself in (${res.why || (res.lava ? 'lava next to me' : res.open + ' sides open')}).`) }
   }
+  // every ranged mob within 24 blocks of `feet`, seeing it or not (a spot is cover only out of the sight of all of them: work order death-smeo444-was-shot-by-skeleton)
+  function archersNear(feet) {
+    return Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && e.name && (PROFILES[e.name] || {}).kind === 'ranged' && d3(feet, e.position) <= 24)
+  }
   // every ranged mob within 24 blocks that has a clear line of sight to `feet` (the flight from an archer must be out of all of their sight, not the nearest one's)
   function archersSeeing(feet) {
-    return Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && e.name && (PROFILES[e.name] || {}).kind === 'ranged' && d3(feet, e.position) <= 24 && seenBy(bot, e, feet))
+    return archersNear(feet).filter(e => seenBy(bot, e, feet))
   }
   // a ranged mob within 16 blocks with a clear line of sight to where we stand (seenBy: the walls must block every ray from its eye)
   function archerSeesUs() {
@@ -677,7 +681,8 @@ module.exports = function install({
       const owner = ownerEntity()
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
-      const cover = archer ? findHiddenSpot(bot, seers) : null
+      // the cover must be out of sight of every archer in range, not only the ones that see us here: one round the corner sees the spot we walk to
+      const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position)) : null
       if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
       fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
       const ok = cover
