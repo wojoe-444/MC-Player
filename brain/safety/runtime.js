@@ -620,7 +620,8 @@ module.exports = function install({
       return
     }
     const key = e.id + ':' + d.retreat + ':' + (d.creeper || '')
-    const refresh = d.urgent && t - L.fleeSetAt > 1000 && !bot.pathfinder.goal
+    // the flight goal ends once the bot is at the flight distance: a flight from a mob (not a creeper) that is still on sets it again (a low-health flight stood still in skeleton fire)
+    const refresh = (d.urgent || !d.creeper) && t - L.fleeSetAt > 1000 && !bot.pathfinder.goal
     if (L.key !== key || refresh) {
       L.key = key; L.fleeSetAt = t; L.goalFor = null
       const owner = ownerEntity()
