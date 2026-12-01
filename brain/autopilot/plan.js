@@ -283,7 +283,11 @@ module.exports = function plan(G, S, M, api, log) {
         const groveLogs = (st.grove || []).map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); return b && /_log$/.test(b.name) })
         const remembered = (st.treeSeen || []).map(q => v(q[0], q[1], q[2])).filter(p => { const blk = S.block(p); return !blk || /_log$/.test(blk.name) })   // unloaded = maybe still there
         const trees = groveLogs.concat(bot.findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
-        for (const t of trees.slice(0, 4)) {
+        // up to four walks, and none to a trunk that an earlier walk in this run failed to reach: the logs of one trunk are the nearest to home
+        // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
+        for (const t of trees) {
+          if (tried >= 4) break
+          if (bad(t)) continue
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++
           const before = got
