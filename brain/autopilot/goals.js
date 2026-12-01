@@ -87,6 +87,15 @@ module.exports = function makeGoals(S, M, api, log) {
     return units >= cost + 4 || S.has('crafting_table') || !!S.knownTable(48)
   }
 
+  // the stone tools take sticks (2 for a pickaxe or axe, 1 for the sword; two planks make four) and a table, in the bag or known within 48 blocks,
+  // or four planks more for a new one. With neither the crafts fail in about a second and the picker ran the step again and again (work order step-stone-tools).
+  function stoneForTools() {
+    const units = S.logs() * 4 + S.planks()
+    const sticks = S.count('stick') >= 2 ? 0 : 2
+    if (units < sticks) return false
+    return units >= sticks + 4 || S.has('crafting_table') || !!S.knownTable(48)
+  }
+
   async function goDownMine(targetY, ores, len = 40, stopFn = null) {
     // staircase to targetY, then a tunnel mining visible ores; returns true if anything was mined or length done
     if (Math.floor(bot.entity.position.y) > targetY) {
@@ -163,7 +172,7 @@ module.exports = function makeGoals(S, M, api, log) {
         got += 1
       }
       return S.count(cobbleRe) >= 8 ? true : 'explore' } },
-    { id: 'stone-tools', need: () => S.count(cobbleRe) >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2 || !S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))), run: async () => {
+    { id: 'stone-tools', need: () => S.count(cobbleRe) >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2 || !S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))) && stoneForTools(), run: async () => {
       let ok = true
       if (tier('pickaxe') < 2) ok = (await S.craft('stone_pickaxe', 1)) && ok
       if (tier('axe') < 2) ok = (await S.craft('stone_axe', 1)) && ok
