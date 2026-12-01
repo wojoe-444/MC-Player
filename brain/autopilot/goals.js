@@ -75,7 +75,7 @@ module.exports = function makeGoals(S, M, api, log) {
     const units = S.logs() * 4 + S.planks()
     if (units >= 24) return true
     // no pickaxe yet (this step runs only without one): an escalating walk digs the stone in the way by hand, which drops nothing (cannot_harvest) and runs two minutes a log
-    const got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false })
+    const got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false, digTerrain: false })
     return got > 0 || S.logs() * 4 + S.planks() >= 12
   }
 
