@@ -241,7 +241,8 @@ module.exports = function plan(G, S, M, api, log) {
       if (!tbl && !S.has('crafting_table')) {
         const known = (st.tables || []).map(q => v(q[0], q[1], q[2])).filter(q => { const b = S.block(q); return (!b || b.name === 'crafting_table') && (bot.entity.position.y < 56 || !home() || q.y >= home().y - 8) }).sort((a, b) => S.dist(a) - S.dist(b))[0]   // the nearest one; from the surface, not a table down in the caves.sort((a, b) => S.dist(a) - S.dist(b))[0]
         const target = known || (home() && bot.findBlock({ matching: ids(/^crafting_table$/), maxDistance: 48, point: home() })?.position)
-        if (target) { const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok) }
+        // one plain walk: an escalating go-to digs, bridges and pillars for minutes past this step's time box (the idle stall; #376 and #382 did the same for the wood steps)
+        if (target) { const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, escalate: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok) }
       }
       if (!S.has('crafting_table')) await S.craft('crafting_table', 1)
       if (cnt(cobbleRe) >= 3) await S.craft('stone_pickaxe', Math.min(2, S.count('stone_pickaxe') + Math.floor(cnt(cobbleRe) / 3)))
