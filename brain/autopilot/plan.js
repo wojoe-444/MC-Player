@@ -258,7 +258,8 @@ module.exports = function plan(G, S, M, api, log) {
       // G.stepWhy: why a failed run got no wood (the journal's result line carries it, so the next digest can name the branch)
       const why = []
       // trees are a surface job: from the mine, walk home first (it kept failing from underground and marking every trunk unreachable)
-      if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000 }); st.badTrees = []; why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
+      // one plain walk home (escalate: false): an escalating go-to digs and pillars for up to eight minutes, past this step's five-minute box (the wood-stock stall)
+      if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000, escalate: false }); st.badTrees = []; why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
       // the lit tree farm gives the wood once it has grown trees (natural trees are kept); S.chopTree refuses natural ones by itself
       if (api.treefarm && api.treefarm.farm.has() && !api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).natural) {
         let r = { logs: 0 }
