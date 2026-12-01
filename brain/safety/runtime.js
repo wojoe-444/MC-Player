@@ -673,7 +673,9 @@ module.exports = function install({
     const seers = archer ? archersSeeing(bot.entity.position) : []
     if (archer && seers.length === 0) {
       if (bot.pathfinder.goal) stopMoving()
-      L.key = key; L.fleeSetAt = t; L.goalFor = null; fleeGoal = 'cover'
+      // no flight goal is set here, so this does not stamp fleeSetAt: the 1 s throttle of the next cover search counts from the last real flight, and a
+      // skeleton that walks round to see the bot again gets a new cover search at once, not a second later (test fix-death-ozogo444-was-shot-by-skeleton-reveal)
+      L.key = key; L.goalFor = null; fleeGoal = 'cover'
       return
     }
     if (L.key !== key || refresh) {
