@@ -393,7 +393,13 @@ function create(bot, overrides = {}, hooks = {}) {
       const meleeT = nearMelee.sort((a, b) => a.reach - b.reach)[0]
       target = meleeT && (!rangedT || meleeT.reach < 12) ? meleeT : (rangedT || meleeT)
     }
-    if (!target) { control(c); return }
+    // a swelling creeper 5-6 blocks off is no target (nearMelee leaves fusing creepers out) and the creeper-flee above starts only inside 5:
+    // holding still here let it blow up 5 blocks off at 1 hp (04:11Z). It runs until it is 6 blocks off, where the blast does no damage
+    if (!target) {
+      const swell = near.find(t => t.kind === 'creeper' && t.fusing && t.d < P.creeperFuseReact)
+      if (swell) { beh = 'creeper-flee'; shield(false); const dx = pos.x - swell.e.position.x, dz = pos.z - swell.e.position.z, n = Math.hypot(dx, dz) || 1; bot.look(Math.atan2(-(dx / n), -(dz / n)), 0, true); c.forward = true; c.sprint = true; stats.fuseFlees++ }
+      control(c); return
+    }
     const e = target.e
     face(aimPoint(e))
     lastTarget = e.id; lastTargetTick = tickN
