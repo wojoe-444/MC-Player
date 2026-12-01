@@ -28,7 +28,12 @@ module.exports = function makeGoals(S, M, api, log) {
   // ---------- helpers ----------
   async function explore(hop = 32) {
     // never explore from underground: caves are where it drowned and suffocated; get to the sky first
-    if (!S.skyVisible() && bot.entity.position.y < 64) { const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore: surfaced first ' + JSON.stringify(up)); return true }
+    if (!S.skyVisible() && bot.entity.position.y < 64) {
+      const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore: surfaced first ' + JSON.stringify(up))
+      // at its shaft entry goSurface calls the bot 'already up' with no sky and moves nothing: returning here made every pass a no-op (the idle stall,
+      // 7 times in the journals), so such a bot walks on from here. A climb that moved the bot returns as before.
+      if (!(typeof up === 'string' && /^already up \(at the shaft entry\)/.test(up)) || S.skyVisible()) return true
+    }
     if (S.nightHold) { await S.wait(1500); return false }      // watchdog night guard: no outdoor wandering in the dark (4 deaths)
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
     if (bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
