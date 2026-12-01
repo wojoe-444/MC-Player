@@ -100,6 +100,7 @@ Not covered here: the integrator's gate decides when build/mining/treefarm wait 
   When on: hurt (<= 8 or recovering, or <= 14 after a fall of 12+ blocks within 90 s), a hostile within 12 (16 after a fall), no reachable shelter, >= 8 filler blocks (cobblestone, deepslate, stone, dirt, ...)
   -> stop, place blocks on the 4 sides at feet and head level plus overhead (a stepping block first when nothing solid is next to the roof cell), never into lava, only against a block it can see (`api.canSee`).
   Inside it eats (mobs outside do not stop it), holds the other tasks, and when healed (>= 12) and quiet for 5 s digs out through ONE pair of its own blocks (facing the shelter) with a pickaxe. It never digs anything it did not place.
+  An archer (ranged mob) within 16 blocks that can see the bot through a gap (an open roof, a side over a void) ends the wait at once: it digs out on the side away from the archer and the flight takes cover (work order death-ozogo444-was-shot-by-skeleton). Walls that hide it from every archer keep the wait.
   If the seal fails (lava beside it, no filler) it says so and does not retry for a minute. 10 minute cap on the hold.
 - Not done: letting the retreat pathfinder itself dig/place (it would change the shared Movements for every module). Entombing covers the same need without touching them.
 

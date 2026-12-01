@@ -568,6 +568,11 @@ module.exports = function install({
     if (res.ok) { entombed = true; roofTried = false; entombCalmAt = 0; holdStart = now(); say('Sealed in. Eating and healing.') }
     else { entombFailedAt = now(); say(`Could not seal myself in (${res.why || (res.lava ? 'lava next to me' : res.open + ' sides open')}).`) }
   }
+  // a ranged mob within 16 blocks with a clear line of sight to where we stand (seenBy: the walls must block every ray from its eye)
+  function archerSeesUs() {
+    const me = bot.entity.position
+    return Object.values(bot.entities).find(e => e && e !== bot.entity && e.position && e.name && (PROFILES[e.name] || {}).kind === 'ranged' && d3(me, e.position) <= 16 && seenBy(bot, e, me)) || null
+  }
   // Inside the walls: eat (mobs outside do not count), wait for health and quiet, then dig out through our own blocks.
   async function entombedTick(L, t) {
     // survival world: never stay "entombed" in the open. If any side cell at feet/head is passable we are not walled in, so release and go back to work.
@@ -577,6 +582,17 @@ module.exports = function install({
       const open = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => { const f = bot.blockAt(me.offset(dx, 0, dz)), fl = bot.blockAt(me.offset(dx, -1, dz)); return f && f.boundingBox === 'empty' && !(fl && fl.boundingBox === 'empty') })
       if (open) { entombed = false; entombFailedAt = t; return }
     } catch {}
+    // an archer that sees us through a gap (an open roof, a side over a void, a ledge above) shoots through the walls, which then hide nothing: the wait
+    // ends. Dig out on the side away from it and the flight takes cover from its sight (work order death-ozogo444-was-shot-by-skeleton: shot dead
+    // while walled in, the wait runs up to entombHoldMs). Walls that hide us from every archer keep the wait.
+    const archer = archerSeesUs()
+    if (archer) {
+      const me = bot.entity.position, q = archer.position
+      slog(`entomb: ${archer.name}#${archer.id} sees us through the walls: digging out away from it`)
+      await entomber.digOut({ x: me.x + (me.x - q.x), y: me.y, z: me.z + (me.z - q.z) }).catch(() => false)
+      entombed = false; entombFailedAt = t
+      return
+    }
     await maybeEat(true)
     if (!roofTried && bot.food >= 0) { roofTried = true; const ok = await entomber.closeRoof(); slog(`entomb roof: ${ok ? 'closed' : 'left open'}`) }
     // an archer within 16 or anything within 8 keeps the walls up: at 16:11 the bot dug out with a skeleton 6.8 blocks off and was shot dead
