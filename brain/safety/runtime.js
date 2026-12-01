@@ -604,6 +604,15 @@ module.exports = function install({
       entombed = false; entombFailedAt = t
       return
     }
+    // telemetry only (walled-in death 09:01, work order death-ozogo444-was-slain-by-zombie): the four sides are closed, but a melee mob on a corner cell
+    // is inside the combat model's reach (threat.js: a melee mob within 2.2 blocks counts without a line) and nothing here reacts to it. Record it.
+    try {
+      for (const e of Object.values(bot.entities)) {
+        if (!e || e === bot.entity || !e.position || (PROFILES[e.name] || {}).kind !== 'melee') continue
+        const dm = d3(bot.entity.position, e.position)
+        if (dm <= 2.2) slogOnce('entomb-corner', `walled in: ${e.name} ${dm.toFixed(1)} blocks away (inside reach through an open corner), health ${Math.round(bot.health)}, food ${bot.food}`, 5000)
+      }
+    } catch { /* telemetry never breaks the wait */ }
     await maybeEat(true)
     if (!roofTried && bot.food >= 0) { roofTried = true; const ok = await entomber.closeRoof(); slog(`entomb roof: ${ok ? 'closed' : 'left open'}`) }
     // an archer within 16 or anything within 8 keeps the walls up: at 16:11 the bot dug out with a skeleton 6.8 blocks off and was shot dead
@@ -613,6 +622,8 @@ module.exports = function install({
     const healed = bot.health >= C.recoverHealth
     if ((healed && entombCalmAt && t - entombCalmAt > 5000) || t - holdStart > C.entombHoldMs) {
       say(healed ? 'Healed. Digging out.' : 'Waited long enough. Digging out.')
+      // telemetry: why it came out, and the nearest threat then (a timeout exit with a zombie at the wall is the walled-in death's unknown)
+      { const nd = nearestThreatDist(); slog(`entomb exit reason: ${healed ? 'healed' : 'waited'}, health ${Math.round(bot.health)}, food ${bot.food}, nearest threat ${Number.isFinite(nd) ? nd.toFixed(1) + ' blocks' : 'none'}`) }
       const out = env.shelter ? env.shelter.pos : null
       const ok = await entomber.digOut(out).catch(() => false)
       slog(`entomb exit: ${ok}`)
