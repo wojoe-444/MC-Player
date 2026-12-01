@@ -30,6 +30,7 @@ const DEFAULTS = {
   eatFood: 14, eatHealth: 14, eatSafeDist: 10, eatAbortDist: 4,
   retreatHealth: 6, retreatTicks: 14, retreatCooldown: 100, // short evasions only; endless fleeing is penalised by design (fleeTicks is logged)
   idleSprint: true,
+  archerYieldHealth: 10, /* below this health no archer is closed on or drawn on: the safety flight moves the body (work order death-smeo444-was-shot-by-skeleton; 10 = safety's rangedFightHealth, its flee line for archers) */
   assess: threatMod.assess,
 }
 
@@ -401,6 +402,14 @@ function create(bot, overrides = {}, hooks = {}) {
       control(c); return
     }
     const e = target.e
+    // hurt below the flee line: an archer is neither closed on nor drawn on, and the movement keys are left to the safety flight (its pathfinder
+    // goal, or its cover stand-still). The approach here walked the bot into a skeleton's sight on every tick, over the flight (work order
+    // death-smeo444-was-shot-by-skeleton). With no pathfinder goal the keys are cleared, so no stale forward key walks us on.
+    if (target.kind === 'ranged' && hp < P.archerYieldHealth) {
+      beh = 'yield-archer'; shield(false)
+      if (!(bot.pathfinder && bot.pathfinder.goal)) control({})
+      return
+    }
     face(aimPoint(e))
     lastTarget = e.id; lastTargetTick = tickN
     const sinceSwing = tickN - lastSwing
