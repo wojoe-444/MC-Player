@@ -267,6 +267,8 @@ module.exports = function plan(G, S, M, api, log) {
         why.push(`tree farm gave ${r.logs} logs (${api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).why})`)
         G.stepWhy = r.logs > 0 ? null : why.join('; '); return r.logs > 0
       }
+      // no free slot: chopTree stops before it looks at any log, so the walks to the trees below would cut nothing and ban each tree they reach (30 min)
+      if (S.freeSlots() <= 1) { why.push(`no free slot for a log (${S.freeSlots()} free)`); G.stepWhy = why.join('; '); return false }
       let got = await S.chopTree(12, { ms: 150000 })
       let tried = 0, reached = 0
       if (!got) {
