@@ -316,13 +316,14 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Get within reach with a clear view of a block. If leaves/dirt are in the way, dig the thing the crosshair hits (a player would).
-  S.approach = async (b, { dig = true, tries = 3, escalate = true } = {}) => {
+  S.approach = async (b, { dig = true, tries = 3, escalate = true, digTerrain = true } = {}) => {
     for (let i = 0; i < tries; i++) {
       S.check()
       if (reachOk(b) && S.canSee(b)) return true
       if (reachOk(b)) { // close but blocked: clear what is in the way if it is natural/soft
         const hit = S.firstHit(b.position)
-        if (hit && hit.position && !hit.position.equals(b.position) && /leaves|dirt|grass|stone|sand|gravel|snow|vine|bush|fern|flower|tuff|andesite|diorite|granite|deepslate/.test(hit.name) && !S.hazardNear(hit.position).lava) {
+        // digTerrain false (the wood step, with no pickaxe): ground in the way is not dug by hand (it drops nothing); the walk goes round it
+        if (hit && hit.position && !hit.position.equals(b.position) && /leaves|dirt|grass|stone|sand|gravel|snow|vine|bush|fern|flower|tuff|andesite|diorite|granite|deepslate/.test(hit.name) && (digTerrain || !/dirt|grass|stone|sand|gravel|tuff|andesite|diorite|granite|deepslate/.test(hit.name)) && !S.hazardNear(hit.position).lava) {
           await S.digBlock(hit)
           continue
         }
@@ -365,8 +366,8 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Dig a block as a player would: get a view, dig, collect the drop.
-  S.mine = async (b, { dig = true, pick = true, force = false, escalate = true } = {}) => {
-    if (!(await S.approach(b, { dig, escalate }))) return false
+  S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true } = {}) => {
+    if (!(await S.approach(b, { dig, escalate, digTerrain }))) return false
     const h = S.hazardNear(b.position, 1)
     if (h.lava) { S.ban('b' + key(b.position), 30 * 60000); return false }
     const ok = await S.digBlock(b, { force })
@@ -397,7 +398,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
   // escalate (default on, as before): a trunk no plain walk reaches may be walked to by nav's digging go-to. The wood step passes false (goals.js ensureWoodForTools)
-  S.chopTree = async (want = 6, { ms = 180000, escalate = true } = {}) => {
+  S.chopTree = async (want = 6, { ms = 180000, escalate = true, digTerrain = true } = {}) => {
     // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
     try {
@@ -433,7 +434,7 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
           if (S.banned('b' + key(lg.position))) continue                         // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
-          if (await S.mine(cur, { dig: false, escalate })) { got++; cut++ }
+          if (await S.mine(cur, { dig: false, escalate, digTerrain })) { got++; cut++ }
         }
       } catch (e) {
         // the step's time box ran out in the middle of this tree (S.check throws StepTimeout inside S.mine): the logs already cut are finished below, then the timeout ends the step
