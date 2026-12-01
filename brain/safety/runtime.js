@@ -231,6 +231,9 @@ module.exports = function install({
 
   // A ranged mob (skeleton, stray, pillager ...) within 24 blocks with a clear line to us: the death record says so during a flight
   function archerInSight(snap) { return snap.mobs.some(m => (PROFILES[m.name] || {}).kind === 'ranged' && d3(snap.me.pos, m.pos) <= 24 && reach.los(m)) }
+  // The always-on combat reflex moves the body on its own while a live threat is in reach (it sets the movement keys each tick and does not
+  // yield to a pathfinder flee). A flee record must say so, or a fight at low health reads as a flight (work order death-smeo444-was-slain-by-zombie).
+  function combatEngaged() { try { return !!bot._combat && typeof bot._combat.engaged === 'function' && !!bot._combat.engaged() } catch { return false } }
 
   // Hurt with mobs close: only a shelter within shelterCloseMax counts. Never a long walk through the dark with a creeper on our heels.
   function shelterNow(mobs, t) {
@@ -334,7 +337,7 @@ module.exports = function install({
         health: snap.health, food: bot.food, pos: { x: snap.me.pos.x, y: snap.me.pos.y, z: snap.me.pos.z }, light: here && typeof here.light === 'number' ? here.light : null,
         underground: light.underground(), loadout: loadout.summary(), phase: cs.phase,
         mobs: snap.mobs.map(m => ({ name: m.name, dist: Math.round(d3(snap.me.pos, m.pos)) })).filter(m => m.dist <= 24),
-        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}` : ''}`.trim()
+        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}` : ''}`.trim()
       })
     } catch { /* never break the scan */ }
     const act = d.action === 'fight' || d.action === 'flee' || d.action === 'shoot' || wantEntomb || entombed
