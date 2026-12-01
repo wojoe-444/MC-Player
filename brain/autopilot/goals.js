@@ -79,6 +79,14 @@ module.exports = function makeGoals(S, M, api, log) {
     return got > 0 || S.logs() * 4 + S.planks() >= 12
   }
 
+  // the planks the wooden tools take, in the bag now (cost: 5 for a pickaxe or axe, 4 for a sword): a table, when none is in the bag or known, takes 4 more.
+  // With no wood the crafts fail in about a second and the picker ran the step again and again (work order step-wooden-tools).
+  function woodForTools(cost) {
+    const units = S.logs() * 4 + S.planks()
+    if (units < cost) return false
+    return units >= cost + 4 || S.has('crafting_table') || !!S.knownTable(48)
+  }
+
   async function goDownMine(targetY, ores, len = 40, stopFn = null) {
     // staircase to targetY, then a tunnel mining visible ores; returns true if anything was mined or length done
     if (Math.floor(bot.entity.position.y) > targetY) {
@@ -136,7 +144,7 @@ module.exports = function makeGoals(S, M, api, log) {
 
     // --- wood & wooden tools ---
     { id: 'wood', need: () => tier('pickaxe') < 1 && S.logs() * 4 + S.planks() < 24, cool: 20000, run: async () => { const ok = await ensureWoodForTools(); return ok } },   // no random exploring for wood: wood-stock walks to remembered trees },
-    { id: 'wooden-tools', need: () => tier('pickaxe') < 1 || tier('axe') < 1 || !S.items().some(i => /_sword$/.test(i.name)), run: async () => {
+    { id: 'wooden-tools', need: () => { const first = tier('pickaxe') < 1 || tier('axe') < 1; return (first || !S.items().some(i => /_sword$/.test(i.name))) && woodForTools(first ? 5 : 4) }, run: async () => {
       let ok = true
       if (tier('pickaxe') < 1) ok = (await S.craft('wooden_pickaxe', 1)) && ok
       if (tier('axe') < 1) ok = (await S.craft('wooden_axe', 1)) && ok
