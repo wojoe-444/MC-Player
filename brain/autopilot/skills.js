@@ -442,8 +442,10 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (!cut && !late) S.ban('b' + key(start.position), 5 * 60000)
       // Finish what was started (Walter 2026-11-11: half-cut trees, their remaining logs keeping whole canopies alive). Logs more than 6 above the bot, or hidden, are
       // skipped above; once the trunk is cut they stand on nothing, and the treefarm engine takes them the rest of the way down (pillar, leaves, canopy, descent) before
-      // anything is replanted in the trunk column.
-      if (cut) {
+      // anything is replanted in the trunk column. A tree an earlier run left half-felled is finished too: its logs stand on nothing and a later run
+      // starts on them (before this, their upper logs hung in the air for good: the run banned them and failed). The finisher refuses a living tree.
+      // After a time box that ran out before any log was cut, the step ends as it is (the finisher is not started on the way out).
+      if (cut || !late) {
         const left = tree.filter(lg => { const c = S.block(lg.position); return c && LOG_RE.test(c.name) })
         const tf = api.treefarm && api.treefarm.engine
         if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx) {
