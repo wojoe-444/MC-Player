@@ -269,7 +269,8 @@ module.exports = function plan(G, S, M, api, log) {
       }
       // no free slot: chopTree stops before it looks at any log, so the walks to the trees below would cut nothing and ban each tree they reach (30 min)
       if (S.freeSlots() <= 1) { why.push(`no free slot for a log (${S.freeSlots()} free)`); G.stepWhy = why.join('; '); return false }
-      let got = await S.chopTree(12, { ms: 150000 })
+      // plain walks to trees only: an escalating walk to a trunk no plain path reaches digs and bridges for up to two minutes and sits idle (the stall of this step; the wood step did the same in #376)
+      let got = await S.chopTree(12, { ms: 150000, escalate: false })
       let tried = 0, reached = 0
       if (!got) {
         // walk the grove / the trees seen before around home, staying on the surface
@@ -281,10 +282,10 @@ module.exports = function plan(G, S, M, api, log) {
         const remembered = (st.treeSeen || []).map(q => v(q[0], q[1], q[2])).filter(p => { const blk = S.block(p); return !blk || /_log$/.test(blk.name) })   // unloaded = maybe still there
         const trees = groveLogs.concat(bot.findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
         for (const t of trees.slice(0, 4)) {
-          const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000 })
+          const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++
           const before = got
-          if (r.ok) got += await S.chopTree(12, { ms: 90000 })
+          if (r.ok) got += await S.chopTree(12, { ms: 90000, escalate: false })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
           if (got) break
         }
