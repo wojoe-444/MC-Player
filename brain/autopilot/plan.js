@@ -1578,18 +1578,22 @@ module.exports = function plan(G, S, M, api, log) {
     } catch {}
   }, 20000)
   { const prev = G.dispose; G.dispose = () => { clearInterval(sightTimer); clearInterval(treeTimer); if (prev) prev() } }
-  steps.push({ id: 'hunt-memory', budget: 240000, need: () => daylightLeft() > 3000 && bot.health > 8 && S.foodPoints() < 12 && (st.animalSeen || []).some(a => Date.now() - a[4] < 30 * 60000), cool: 120000, run: async () => {
-    // a swim is where drowned spear the bot (death 12:55, 'impaled by Drowned' on the way to a cow across the water): skip animals across open water
-    // bounded: at most 16 samples, stop a column at the first loaded non-air block or an unloaded chunk (the old version froze the bot for 60 s)
-    const wet = (x0, z0, x1, z1) => { let w = 0; const n = Math.min(16, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 4)); for (let i = 1; i < n; i++) { const x = Math.floor(x0 + (x1 - x0) * i / n), z = Math.floor(z0 + (z1 - z0) * i / n); for (let y = 80; y > 50; y -= 2) { const b = S.block(v(x, y, z)); if (!b) break; if (b.name === 'water') { w++; break } if (b.boundingBox === 'block') break } } return w }
+  // a swim is where drowned spear the bot (death 12:55, 'impaled by Drowned' on the way to a cow across the water): skip animals across open water
+  // bounded: at most 16 samples, stop a column at the first loaded non-air block or an unloaded chunk (the old version froze the bot for 60 s)
+  const wet = (x0, z0, x1, z1) => { let w = 0; const n = Math.min(16, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 4)); for (let i = 1; i < n; i++) { const x = Math.floor(x0 + (x1 - x0) * i / n), z = Math.floor(z0 + (z1 - z0) * i / n); for (let y = 80; y > 50; y -= 2) { const b = S.block(v(x, y, z)); if (!b) break; if (b.name === 'water') { w++; break } if (b.boundingBox === 'block') break } } return w }
+  // the nearest remembered animal (seen in the last 30 min) on this side of the water. need() and run() both use it: a step that is due must have a
+  // dry animal to walk to, or the picker keeps choosing it to fail (the journal: fails in 10-50 ms with no move, a goal switch each time)
+  const dryAnimal = (from) => (st.animalSeen || []).filter(x => Date.now() - x[4] < 30 * 60000).sort((p, q) => S.dist(v(p[0], p[1], p[2])) - S.dist(v(q[0], q[1], q[2]))).find(x => wet(from.x, from.z, x[0], x[2]) <= 3)
+  steps.push({ id: 'hunt-memory', budget: 240000, need: () => daylightLeft() > 3000 && bot.health > 8 && S.foodPoints() < 12 && !!bot.entity && !!dryAnimal(bot.entity.position), cool: 120000, run: async () => {
     const me0 = bot.entity.position
-    const a = (st.animalSeen || []).filter(x => Date.now() - x[4] < 30 * 60000).sort((p, q) => S.dist(v(p[0], p[1], p[2])) - S.dist(v(q[0], q[1], q[2]))).slice(0, 4).find(x => wet(me0.x, me0.z, x[0], x[2]) <= 3)
+    const a = dryAnimal(me0)
     if (!a) return false
     const r = await S.goto(new goals.GoalNear(a[0], a[1], a[2], 4), { dig: false, ms: 150000 })
     let n = 0
     // not only the ones in view: after a long walk they are usually behind a hill; S.kill walks up to them
     const me1 = bot.entity.position
-    const near = Object.values(bot.entities).filter(e => e && e.name && FOODMOB.test(e.name) && e.position.distanceTo(me1) < 40).sort((p, q) => p.position.distanceTo(me1) - q.position.distanceTo(me1))
+    // (the ones across the open water are left alone too: S.kill would walk after one along the shore, or into the water, and stand there)
+    const near = Object.values(bot.entities).filter(e => e && e.name && FOODMOB.test(e.name) && e.position.distanceTo(me1) < 40 && wet(me1.x, me1.z, e.position.x, e.position.z) <= 3).sort((p, q) => p.position.distanceTo(me1) - q.position.distanceTo(me1))
     for (const e of near.slice(0, 3)) { await S.kill(e); n++ }
     await S.pickup(10, 4000)
     if (!near.length) st.animalSeen = (st.animalSeen || []).filter(x => x !== a)
