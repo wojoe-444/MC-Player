@@ -321,7 +321,10 @@ function create(bot, overrides = {}, hooks = {}) {
       if (!adj) { control(c); return }
     }
     // ---- retreat when low ----
-    if (hp <= P.retreatHealth && nearMelee.length && retreatUntil + P.retreatCooldown < tickN && !fusing) { retreatUntil = tickN + P.retreatTicks; stats.retreats++; ev('retreat', { hp }) }
+    // a creeper that is not fusing yet is never walked up to at low health: the cooldown (and its 100-tick lock at the start) let the bot close on
+    // one for 5 s and blow it up at 1/20 (00:35Z), so while one is close the evasion runs on without the cooldown
+    const lowCreeper = nearMelee.some(t => t.kind === 'creeper')
+    if (hp <= P.retreatHealth && nearMelee.length && (retreatUntil + P.retreatCooldown < tickN || lowCreeper) && !fusing) { if (retreatUntil <= tickN) { stats.retreats++; ev('retreat', { hp }) } retreatUntil = tickN + P.retreatTicks }
     if (P.crowdEvadeN && retreatUntil + P.crowdGap < tickN && !fusing && nearMelee.filter(t => t.reach < 3.2).length >= P.crowdEvadeN) { retreatUntil = tickN + P.retreatTicks; stats.crowdEvades++; ev('crowd-evade', { n: nearMelee.filter(t => t.reach < 3.2).length, hp: +hp.toFixed(1) }) }
     if (retreatUntil > tickN && nearMelee.length) {
       beh = 'retreat'
