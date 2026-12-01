@@ -404,7 +404,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       const pol = api.treefarm && api.treefarm.naturalPolicy ? api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }) : null
       if (pol && !pol.natural) { S.treeRefusal = pol.why; return 0 }
     } catch {}
-    const t0 = now(); let got = 0
+    const t0 = now(); let got = 0, late = null
     while (got < want && now() - t0 < ms) {
       S.check()
       if (S.freeSlots() <= 1) break
@@ -426,14 +426,20 @@ module.exports = function makeSkills({ bot, api, log }) {
       }
       tree.sort((a, b) => a.position.y - b.position.y)
       let cut = 0
-      for (const lg of tree) {
-        if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
-        const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
-        if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
-        // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
-        if (await S.mine(cur, { dig: false, escalate })) { got++; cut++ }
+      try {
+        for (const lg of tree) {
+          if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
+          const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
+          if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
+          // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
+          if (await S.mine(cur, { dig: false, escalate })) { got++; cut++ }
+        }
+      } catch (e) {
+        // the step's time box ran out in the middle of this tree (S.check throws StepTimeout inside S.mine): the logs already cut are finished below, then the timeout ends the step
+        if (!e || e.name !== 'StepTimeout') throw e
+        late = e
       }
-      if (!cut) S.ban('b' + key(start.position), 5 * 60000)
+      if (!cut && !late) S.ban('b' + key(start.position), 5 * 60000)
       // Finish what was started (Walter 2026-11-11: half-cut trees, their remaining logs keeping whole canopies alive). Logs more than 6 above the bot, or hidden, are
       // skipped above; once the trunk is cut they stand on nothing, and the treefarm engine takes them the rest of the way down (pillar, leaves, canopy, descent) before
       // anything is replanted in the trunk column.
@@ -454,8 +460,10 @@ module.exports = function makeSkills({ bot, api, log }) {
         const sap = S.items().find(i => i.name === kind + '_sapling') || S.items().find(i => /_sapling$/.test(i.name))
         if (sap && g && /^(grass_block|dirt|podzol|coarse_dirt)$/.test(g.name) && c && S.isAir(c)) { try { await S.placeAgainst(g, v(0, 1, 0), sap.name) } catch {} }
       }
+      if (late) break                                                       // the time box is spent: no further tree is started
     }
     await S.pickup(10, 5000)
+    if (late) throw late                                                    // the step still ends on its time budget, after the tree was finished
     return got
   }
 
