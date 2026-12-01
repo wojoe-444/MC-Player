@@ -81,6 +81,32 @@ function findVisibleSpot(bot, e, { reach = 2.8, minDist = 1.0 } = {}) {
   return null
 }
 
+// Can the mob `e` see a player whose feet stand at `feet`? Its eye is about 0.9 of its height up. Used to find cover from an archer.
+function seenBy(bot, e, feet) {
+  const h = e.height || 1.8
+  return visibleFrom(bot, { x: e.position.x, y: e.position.y + h * 0.9, z: e.position.z }, { position: feet, height: 1.8, width: 0.6 })
+}
+
+// A standable spot within `radius` blocks of the bot that the mob `e` cannot see, and no nearer to the mob than the bot is now (a flight, not a
+// dash round it). Nearest first. Nothing is dug or placed. null when there is no cover.
+function findHiddenSpot(bot, e, { radius = 8 } = {}) {
+  const me = bot.entity.position, q = e.position
+  const here = Math.hypot(me.x - q.x, me.z - q.z)
+  const isEmpty = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !b || b.boundingBox === 'empty' }
+  const isSolid = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !!b && b.boundingBox === 'block' }
+  const cands = []
+  for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) for (let dy = -1; dy <= 1; dy++) {
+    const x = Math.floor(me.x) + dx, y = Math.floor(me.y) + dy, z = Math.floor(me.z) + dz
+    const d = Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z)
+    if (d > radius || Math.hypot(x + 0.5 - q.x, z + 0.5 - q.z) < here) continue
+    if (!isEmpty(x, y, z) || !isEmpty(x, y + 1, z) || !isSolid(x, y - 1, z)) continue
+    cands.push({ x, y, z, far: d + Math.abs(y - me.y) })
+  }
+  cands.sort((m, n) => m.far - n.far)
+  for (const c of cands.slice(0, 120)) if (!seenBy(bot, e, new Vec3(c.x + 0.5, c.y, c.z + 0.5))) return new Vec3(c.x, c.y, c.z)
+  return null
+}
+
 class PathReach {
   constructor({ bot, goals, now = Date.now, log = () => {}, cfg = {}, clock = () => performance.now() }) {
     this.bot = bot; this.goals = goals; this.now = now; this.log = log; this.clock = clock
@@ -176,4 +202,4 @@ class PathReach {
   }
 }
 
-module.exports = { PathReach, lineOfSight, entityVisible, visibleFrom, findVisibleSpot, PATH_DEFAULTS }
+module.exports = { PathReach, lineOfSight, entityVisible, visibleFrom, findVisibleSpot, seenBy, findHiddenSpot, PATH_DEFAULTS }
