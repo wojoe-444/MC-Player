@@ -522,10 +522,14 @@ class Reach {
     const cx = x + 0.5, cz = z + 0.5
     bot.clearControlStates()
     try {
+      let best = Infinity, idle = 0
       for (let i = 0; i < 70 && !this.stopped(run); i++) {
         const p = bot.entity.position
         const dh = Math.hypot(cx - p.x, cz - p.z)
         if (dh < 0.35 && Math.abs(p.y - y) < 0.9 && (bot.entity.onGround || move.dy < 0)) return true
+        // a step up that gets no nearer for about a second is not being cleared by the jumps (a block over the step that the planner does not
+        // see): the hold ends here and the caller re-plans. Before, jump stayed held for the whole 70 ticks (6 jumps on the spot, work order flag-jumping)
+        if (dh < best - 0.05) { best = dh; idle = 0 } else if (++idle > 20 && move.dy > 0) return false
         await bot.lookAt(new Vec3(cx, p.y + 1.62, cz), true)
         bot.setControlState('forward', true)
         bot.setControlState('sprint', false)
