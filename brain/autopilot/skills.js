@@ -377,7 +377,8 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Mine up to `count` of the visible blocks matching `what` (regex or name list). Returns how many were mined.
-  S.gather = async (what, count, { radius = 40, dig = true, filter = null, needSight = true, ms = 240000, stopWhen = null } = {}) => {
+  // escalate (default on, as before): a visible block no plain walk reaches may be walked to by nav's digging go-to. The coal step passes false (goals.js coal)
+  S.gather = async (what, count, { radius = 40, dig = true, filter = null, needSight = true, ms = 240000, stopWhen = null, escalate = true } = {}) => {
     let got = 0, fails = 0
     const t0 = now(), re = what, skip = new Set()
     while (got < count && now() - t0 < ms) {
@@ -389,7 +390,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       let cands = S.seen(re, { radius, needSight }).filter(b => !skip.has(key(b.position)) && !(S.isEstablished && S.isEstablished(b)))
       if (filter) cands = cands.filter(filter)
       if (!cands.length) break
-      const ok = await S.mine(cands[0], { dig })
+      const ok = await S.mine(cands[0], { dig, escalate })
       if (ok) { got++; fails = 0 } else { skip.add(key(cands[0].position)); if (++fails >= 8) break }
       await new Promise(r => setImmediate(r))
     }
