@@ -116,6 +116,13 @@ function create(bot, overrides = {}, hooks = {}) {
     for (const off of [0, 0.52, -0.52, 1.05, -1.05, 1.57, -1.57, 2.1, -2.1, 2.6, -2.6]) { const a = base + off, dx = Math.cos(a), dz = Math.sin(a); if (wallDist(dx, dz, 3) === Infinity) return { x: dx, z: dz } }
     return { x: rx, z: rz }
   }
+  // Heading of the fuse flight from creeper e: straight away, or round a wall in the way (wallAware). A run straight into a wall stopped the bot in the blast (work order death-smeo444-was-blown-up-by-creeper).
+  function fleeHeading(e) {
+    const p = bot.entity.position, dx = p.x - e.position.x, dz = p.z - e.position.z, n = Math.hypot(dx, dz) || 1
+    const ax = dx / n, az = dz / n
+    if (P.wallAware) { const fd = freeDir(ax, az); if (fd.x * ax + fd.z * az > 0) return fd }   // never a heading back toward the creeper
+    return { x: ax, z: az }
+  }
   // How much room is there? Count of the 24 headings with no wall within 6 blocks (cached 4 ticks). Corridors and small rooms score low: running around in them only drags the pack along.
   let opCache = { t: -99, v: 24 }
   function openness() {
@@ -354,8 +361,9 @@ function create(bot, overrides = {}, hooks = {}) {
       // get out of the blast: damage falls off to nothing by ~6 blocks, and the fuse is only 1.5 s; a hit first when it is in reach knocks it back
       if (fusing.reach <= P.reach && tickN - lastSwing >= P.attackTicks && !shielding) { doAttack(fusing.e, false); lastSwing = tickN }
       shield(false); stats.fuseFlees++
-      const dx = pos.x - fusing.e.position.x, dz = pos.z - fusing.e.position.z, n = Math.hypot(dx, dz) || 1
-      bot.look(Math.atan2(-(dx / n), -(dz / n)), 0, true); c.forward = true; c.sprint = true
+      const h = fleeHeading(fusing.e)
+      bot.look(Math.atan2(-h.x, -h.z), 0, true); c.forward = true; c.sprint = true
+      if (P.wallAware && me.onGround && stepAhead(h.x, h.z)) c.jump = true   // a one-block ledge is a step, not a wall: jump it
       control(c); return
     }
     if (fusing && P.shieldCreeper && !(P.creeperShieldAlone && nearMelee.some(t => t.reach < 3.2))) {
@@ -400,7 +408,7 @@ function create(bot, overrides = {}, hooks = {}) {
     // holding still here let it blow up 5 blocks off at 1 hp (04:11Z). It runs until it is 6 blocks off, where the blast does no damage
     if (!target) {
       const swell = near.find(t => t.kind === 'creeper' && t.fusing && t.d < P.creeperFuseReact)
-      if (swell) { beh = 'creeper-flee'; shield(false); const dx = pos.x - swell.e.position.x, dz = pos.z - swell.e.position.z, n = Math.hypot(dx, dz) || 1; bot.look(Math.atan2(-(dx / n), -(dz / n)), 0, true); c.forward = true; c.sprint = true; stats.fuseFlees++ }
+      if (swell) { beh = 'creeper-flee'; shield(false); const h = fleeHeading(swell.e); bot.look(Math.atan2(-h.x, -h.z), 0, true); c.forward = true; c.sprint = true; if (P.wallAware && me.onGround && stepAhead(h.x, h.z)) c.jump = true; stats.fuseFlees++ }
       control(c); return
     }
     const e = target.e
