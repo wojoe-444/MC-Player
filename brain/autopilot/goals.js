@@ -39,10 +39,13 @@ module.exports = function makeGoals(S, M, api, log) {
   async function explore(hop = 32) {
     // never explore from underground: caves are where it drowned and suffocated; get to the sky first
     if (!S.skyVisible() && bot.entity.position.y < 64) {
+      const from = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z }
       const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore: surfaced first ' + JSON.stringify(up))
-      // at its shaft entry goSurface calls the bot 'already up' with no sky and moves nothing: returning here made every pass a no-op (the idle stall,
-      // 7 times in the journals), so such a bot walks on from here. A climb that moved the bot returns as before.
-      if (!(typeof up === 'string' && /^already up \(at the shaft entry\)/.test(up)) || S.skyVisible()) return true
+      // a climb that reached the sky, or moved the bot, returns as before. One that left the bot underground where it stood walks on from here:
+      // at its shaft entry goSurface says 'already up' and moves nothing, and 'stuck' (no way up) moves nothing either. Returning at once made
+      // every pass a no-op (the idle stall: 7 times in the journals in #391, and 'stuck' at y34 in the 04:00 journal, about 47 ms per pass)
+      const now = bot.entity.position
+      if (S.skyVisible() || Math.hypot(now.x - from.x, now.y - from.y, now.z - from.z) >= 0.8) return true
     }
     if (S.nightHold) { await S.wait(1500); return false }      // watchdog night guard: no outdoor wandering in the dark (4 deaths)
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
