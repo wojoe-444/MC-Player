@@ -571,12 +571,17 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // ---------- crafting ----------
   S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
-  S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
+  // a table a walk got nowhere to is not known for ten minutes (work order step-stone-tools: the gates counted it, every craft failed in about a second)
+  S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); const t = bot.findBlock({ matching: ids, maxDistance: r }) || null; return t && !S.banned('t' + key(t.position)) ? t : null }
   S.ensureTable = async () => {
     let t = S.tableNear(4)
     if (t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)) return t
     t = S.knownTable(48)
-    if (t) { const r = await S.goto(new goals.GoalLookAtBlock(t.position, bot.world, { reach: 3.5 }), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
+    if (t) {
+      const r = await S.goto(new goals.GoalLookAtBlock(t.position, bot.world, { reach: 3.5 }), { dig: false, ms: 30000 })
+      if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt }
+      S.ban('t' + key(t.position), 10 * 60000)
+    }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
     const placed = await S.placeWork('crafting_table')
     return placed
