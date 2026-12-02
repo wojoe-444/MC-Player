@@ -341,7 +341,11 @@ module.exports = function makeGoals(S, M, api, log) {
       else { log('GOAL_ERR', `${s.id}: ${e.stack || e.message}`); r = false; out = 'error' }
     } finally { S.stepDeadline = 0 }
     stepEnd(s.id, out || (r === 'explore' ? 'explore' : r ? 'ok' : 'fail'), t0)
-    if (r === 'explore') { note(`${s.id}: nothing in sight, exploring`); await explore(); r = true; G.cool[s.id] = Date.now() + 2000 }
+    // a hand-over to explore is judged by its walk: one that got somewhere passes (picked again in 2 s); one that walked nowhere fails like any
+    // failed run, so its cooldown grows. Counted as a pass, a stuck explore re-picked the food step every 2 s (autopilot-stalled:food, smeo 16:04)
+    const handover = r === 'explore'
+    if (handover) { note(`${s.id}: nothing in sight, exploring`); r = !!(await explore()) }
+    if (handover && r) G.cool[s.id] = Date.now() + 2000
     else if (!r) { G.failedCount = (G.failedCount || 0) + 1; G.fails[s.id] = (G.fails[s.id] || 0) + 1; G.cool[s.id] = Date.now() + Math.min(300000, (s.cool || 15000) * G.fails[s.id]); note(`${s.id} failed x${G.fails[s.id]}`) }
     else { G.done = (G.done || 0) + 1; G.fails[s.id] = 0; if (s.cool) G.cool[s.id] = Date.now() + 1000 }
     G.save()
