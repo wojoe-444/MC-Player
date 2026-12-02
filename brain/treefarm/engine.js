@@ -84,9 +84,10 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (want && (!bot.heldItem || bot.heldItem.name !== want.name)) await bot.equip(want, 'hand')
     return !!want
   }
-  async function equipShovel() {
-    const sh = bot.inventory.items().find(i => /_shovel$/.test(i.name))
-    if (sh && (!bot.heldItem || bot.heldItem.name !== sh.name)) { try { await bot.equip(sh, 'hand') } catch { /* dig by hand */ } }
+  // the tool that makes this block drop (the one minimum-tool definition, brain/motor/tooltier.js): a pickaxe for the stone-type scaffold, a shovel for dirt
+  async function equipFor(block) {
+    const best = require('../motor/tooltier').minimumTool(block, bot.inventory.items())
+    if (best && (!bot.heldItem || bot.heldItem.name !== best.name)) { try { await bot.equip(best, 'hand') } catch { /* dig by hand */ } }
   }
   const scaffoldItem = () => { for (const n of C.scaffold) { const it = bot.inventory.items().find(i => i.name === n); if (it) return it } return null }
   const scaffoldCount = () => countWhere(n => C.scaffold.includes(n))
@@ -344,7 +345,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       const under = bot.blockAt(bot.entity.position.floored().offset(0, -1, 0))
       if (!under || !pl.placed.includes(key(under.position))) break          // not standing on a block we placed
       const y0 = bot.entity.position.y
-      await equipShovel()
+      await equipFor(under)
       try { await bot.dig(under, true) } catch (e) { log(`pillar dig: ${e.message}`); break }
       pl.placed = pl.placed.filter(k => k !== key(under.position))
       for (let i = 0; i < 60 && bot.entity.position.y > y0 - 0.9 && Date.now() < until; i++) await sleep(50)      // the fall is ~0.3 s; a slow server or a loaded machine gets up to 3 s before the next block is dug
