@@ -82,6 +82,8 @@ module.exports = function install({
   const entomber = entombMod.makeEntomb({ bot, log: slog, canSee })
   const ySamples = []                                  // recent heights, to notice a big fall
   let roofTried = false, entombBusy = false, entombed = false, wantEntomb = false, entombFailedAt = 0, entombCalmAt = 0, shelterPathCache = new Map()
+  // when a wall-in that was wanted was held back for a melee mob in reach (doEntomb): the death record says so (work order death-smeo444-was-slain-by-spider)
+  let entombHeldAt = 0
   let envAt = 0, env = { night: false, outdoors: false, narrow: false, shelter: null }, shelterListAt = 0, shelterList = [], firstScan = true
   // Nearest shelter that a walking path actually leads to (post-mortem 05:06: "retreating to mine storage (89 blocks)" then "can't find a safe path").
   // Candidates by straight-line distance; the first with a path of <= shelterPathMax nodes wins. A search that times out only counts for a shelter < 25 blocks away.
@@ -336,11 +338,12 @@ module.exports = function install({
     // post-mortem material: what we were doing, with what, how hurt
     try {
       const feet = bot.entity.position.floored(), here = bot.blockAt(feet)
+      const heldWall = entombHeldAt > 0 && snap.now - entombHeldAt < 3000      // a wall-in was wanted and held back for a melee mob in reach just now
       deaths.sample({
         health: snap.health, food: bot.food, pos: { x: snap.me.pos.x, y: snap.me.pos.y, z: snap.me.pos.z }, light: here && typeof here.light === 'number' ? here.light : null,
         underground: light.underground(), loadout: loadout.summary(), phase: cs.phase,
         mobs: snap.mobs.map(m => ({ name: m.name, dist: Math.round(d3(snap.me.pos, m.pos)) })).filter(m => m.dist <= 24),
-        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}` : ''}`.trim()
+        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}${heldWall ? ', wall-in held back for a melee mob in reach' : ''}` : ''}`.trim()
       })
     } catch { /* never break the scan */ }
     const act = d.action === 'fight' || d.action === 'flee' || d.action === 'shoot' || wantEntomb || entombed
@@ -563,7 +566,7 @@ module.exports = function install({
     if (entombBusy) return
     // zombies already at arm's length: walling in (stopped, cobblestone in hand) let three of them kill OzoGo444 at 09:34. Fight (combat) instead;
     // walling in is for the moment the melee mobs are not yet in reach (creepers and archers still allow it)
-    if (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500) { slogOnce('entomb-skip', 'entomb skipped: melee mob in reach, fighting', 5000); return }
+    if (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500) { entombHeldAt = now(); slogOnce('entomb-skip', 'entomb skipped: melee mob in reach, fighting', 5000); return }
     entombBusy = true
     try { await doEntombInner(L) } finally { entombBusy = false }
   }
