@@ -89,8 +89,9 @@ function seenBy(bot, e, feet) {
 
 // A standable spot within `radius` blocks of the bot that no mob in `e` can see (`e`: one mob, or a list: the spot must be hidden from all of them), and
 // no nearer to any of them, or to the `keepAway` mobs (a melee chaser the flight runs from), than the bot is now (a flight, not a dash round it).
-// Nearest first. Nothing is dug or placed. null when there is no cover.
-function findHiddenSpot(bot, e, { radius = 8, keepAway = [] } = {}) {
+// Nearest first. Nothing is dug or placed. null when there is no cover. `reachable(spot)` (optional): a spot the bot has no walk to is no cover either
+// (the pathfinder drops a goal it cannot reach, work order death-ozogo444-was-shot-by-skeleton). Asked for at most `maxChecks` hidden spots.
+function findHiddenSpot(bot, e, { radius = 8, keepAway = [], reachable = null, maxChecks = 3 } = {}) {
   const me = bot.entity.position, qs = Array.isArray(e) ? e : [e]
   const from = [...qs, ...keepAway]
   const here = from.map(m => Math.hypot(me.x - m.position.x, me.z - m.position.z))
@@ -105,7 +106,13 @@ function findHiddenSpot(bot, e, { radius = 8, keepAway = [] } = {}) {
     cands.push({ x, y, z, far: d + Math.abs(y - me.y) })
   }
   cands.sort((m, n) => m.far - n.far)
-  for (const c of cands.slice(0, 120)) { const feet = new Vec3(c.x + 0.5, c.y, c.z + 0.5); if (!qs.some(m => seenBy(bot, m, feet))) return new Vec3(c.x, c.y, c.z) }
+  let checks = 0
+  for (const c of cands.slice(0, 120)) {
+    const feet = new Vec3(c.x + 0.5, c.y, c.z + 0.5)
+    if (qs.some(m => seenBy(bot, m, feet))) continue
+    if (reachable) { if (checks++ === maxChecks) return null; if (!reachable(new Vec3(c.x, c.y, c.z))) continue }
+    return new Vec3(c.x, c.y, c.z)
+  }
   return null
 }
 

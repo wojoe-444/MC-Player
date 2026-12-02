@@ -583,6 +583,9 @@ module.exports = function install({
   function archersSeeing(feet) {
     return archersNear(feet).filter(e => seenBy(bot, e, feet))
   }
+  // A cover spot the bot can walk to: the pathfinder drops a goal it cannot reach (noPath, partial), and the flight then stood in the archer's sight
+  // until its re-search throttle ran out and chose the same spot (work order death-ozogo444-was-shot-by-skeleton). A search that times out is not a no.
+  const coverReachable = (spot) => { const r = reach.pathTo(spot, { radius: 0, timeout: 60, searchRadius: 16, maxLen: 24 }); return r.ok || r.status === 'timeout' }
   // a ranged mob within 16 blocks with a clear line of sight to where we stand (seenBy: the walls must block every ray from its eye)
   function archerSeesUs() {
     const me = bot.entity.position
@@ -690,7 +693,7 @@ module.exports = function install({
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
       // the cover must be out of sight of every archer in range, not only the ones that see us here: one round the corner sees the spot we walk to
-      const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position), { keepAway: [e] }) : null
+      const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position), { keepAway: [e], reachable: coverReachable }) : null
       L.cover = cover ? { x: cover.x, y: cover.y, z: cover.z } : null
       if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
       fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
