@@ -5,6 +5,7 @@ const { Vec3 } = require('vec3')
 const { Movements, goals } = require('mineflayer-pathfinder')
 const los = require('../los')
 const { holderOf, markPlacing } = require('../reflexes')
+const { isSoil } = require('../treefarm/trees')
 
 const AIR = /^(air|cave_air|void_air)$/
 const LOG_RE = /_(log|stem|hyphae|wood)$/
@@ -457,7 +458,10 @@ module.exports = function makeSkills({ bot, api, log }) {
         const left = tree.filter(lg => { const c = S.block(lg.position); return c && LOG_RE.test(c.name) })
         const tf = api.treefarm && api.treefarm.engine
         if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx) {
-          const low = left.slice().sort((a, b) => a.position.y - b.position.y)[0]
+          // the finisher refuses a group with a log on soil (a living trunk's stump, which the ground pass may have skipped): it is handed the lowest log
+          // that does not stand on soil, so the logs above a cut are taken down rather than left hanging (work order flag-leftover-trees)
+          const onSoil = (lg) => isSoil(S.block(lg.position.offset(0, -1, 0)))
+          const low = left.slice().sort((a, b) => (onSoil(a) - onSoil(b)) || (a.position.y - b.position.y))[0]
           let r = null
           try { r = await tf.finishRemnant(S.ctx, low.position) } catch (e) { if (S.isAbort && S.isAbort(e)) throw e; log('CHOP', 'finishing the tree failed: ' + e.message) }
           if (r) { got += r.logs || 0; log('CHOP', `tree at ${key(low.position)}: ${left.length} log(s) stood after the ground pass, finishing: ${r.status}, cut ${r.logs || 0}, left ${r.left || 0}`) }
