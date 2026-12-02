@@ -280,7 +280,7 @@ module.exports = function plan(G, S, M, api, log) {
       if (S.freeSlots() <= 1) { why.push(`no free slot for a log (${S.freeSlots()} free)`); G.stepWhy = why.join('; '); return false }
       // plain walks to trees only: an escalating walk to a trunk no plain path reaches digs and bridges for up to two minutes and sits idle (the stall of this step; the wood step did the same in #376)
       let got = await S.chopTree(12, { ms: 150000, escalate: false })
-      let tried = 0, reached = 0
+      let tried = 0, reached = 0, candidates = 0, walkEnds = []
       if (!got) {
         // walk the grove / the trees seen before around home, staying on the surface
         const h = home()
@@ -292,11 +292,12 @@ module.exports = function plan(G, S, M, api, log) {
         const trees = groveLogs.concat(bot.findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
         // up to four walks, and none to a trunk that an earlier walk in this run failed to reach: the logs of one trunk are the nearest to home
         // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
+        candidates = trees.length
         for (const t of trees) {
           if (tried >= 4) break
           if (bad(t)) continue
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
-          tried++; if (r.ok) reached++
+          tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
           const before = got
           if (r.ok) got += await S.chopTree(12, { ms: 90000, escalate: false })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
@@ -307,7 +308,14 @@ module.exports = function plan(G, S, M, api, log) {
         // replant: every felled grove tree gets a sapling back
         for (const q of (st.grove || [])) { const p = v(q[0], q[1], q[2]), b = S.block(p), sap = S.items().find(i => /_sapling$/.test(i.name)); if (sap && b && S.isAir(b)) { const g = S.block(p.offset(0, -1, 0)); if (g && /grass_block|dirt/.test(g.name) && S.dist(p) < 5) await S.placeAgainst(g, v(0, 1, 0), sap.name) } }
       }
-      if (!got) why.push(`no log cut here: ${tried} tree(s) tried, ${reached} reached`)
+      if (!got) {
+        // the journal had only the counts: why each walk ended, how many trees there were to choose from, and whether the bot stands where
+        // it may dig out (a boxed-in bot and trees out of reach read the same without these)
+        const ends = [...new Set(walkEnds)].map(e => `${e} x${walkEnds.filter(x => x === e).length}`).join(', ')
+        why.push(`no log cut here: ${tried} tree(s) tried, ${reached} reached (${candidates} candidates${ends ? '; walks ended: ' + ends : ''})`)
+        const at = S.flo(bot.entity.position), open = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => S.passable(S.block(v(at.x + dx, at.y, at.z + dz)))).length
+        why.push(`standing ${S.noDigAt && S.noDigAt(at) ? 'in a no-dig area' : 'where digging is allowed'}, ${open} of 4 side cells open at the feet`)
+      }
       await S.pickup(10, 4000)
       note(`wood-stock: +${got} logs, now ${S.logs()}`); G.stepWhy = got > 0 ? null : why.join('; '); return got > 0 } },
 
