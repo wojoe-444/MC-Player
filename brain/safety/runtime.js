@@ -668,9 +668,12 @@ module.exports = function install({
     // its sight and it was shot dead). Out of its sight: stand still, a flight goal would walk the bot back into the sight. In its sight: walk to the
     // nearest standable spot it cannot see, no nearer to it than we are. No such spot: run straight away as before.
     // (at low health assess says 'owner' even with no owner in sight: that run is the straight-away one too)
-    const archer = !d.creeper && (PROFILES[e.name] || {}).kind === 'ranged' && !(d.retreat === 'shelter' && env.shelter) && !(d.retreat === 'owner' && ownerEntity())
+    // the flight is from an archer when the mob it runs from is one, or when an archer can see the bot: a melee mob that is the nearest target
+    // (zombie_villager, spider) must not hide the archer (journal 02:18: "flee zombie_villager, archer in sight, via away": the run stayed in its sight)
+    const archerFlight = !d.creeper && !(d.retreat === 'shelter' && env.shelter) && !(d.retreat === 'owner' && ownerEntity())
+    const seers = archerFlight ? archersSeeing(bot.entity.position) : []
+    const archer = archerFlight && ((PROFILES[e.name] || {}).kind === 'ranged' || seers.length > 0)
     // (the nearest archer hidden is not enough: a second one in sight shoots the bot standing here, work order death-smeo444-was-shot-by-skeleton)
-    const seers = archer ? archersSeeing(bot.entity.position) : []
     if (archer && seers.length === 0) {
       if (bot.pathfinder.goal) stopMoving()
       // no flight goal is set here, so this does not stamp fleeSetAt: the 1 s throttle of the next cover search counts from the last real flight, and a
@@ -687,7 +690,7 @@ module.exports = function install({
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
       // the cover must be out of sight of every archer in range, not only the ones that see us here: one round the corner sees the spot we walk to
-      const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position)) : null
+      const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position), { keepAway: [e] }) : null
       L.cover = cover ? { x: cover.x, y: cover.y, z: cover.z } : null
       if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
       fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
