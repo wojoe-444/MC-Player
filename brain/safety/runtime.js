@@ -678,13 +678,17 @@ module.exports = function install({
       L.key = key; L.goalFor = null; fleeGoal = 'cover'
       return
     }
-    if (L.key !== key || refresh) {
+    // the spot we walk to is cover only while no archer in range sees it: a skeleton that moves round to see it sends the flight to a new spot at once,
+    // not when the walk ends (work order death-ozogo444-was-shot-by-skeleton: the walk went on into the sight it had gained; test fix-death-ozogo444-was-shot-by-skeleton-walk)
+    const coverSeen = archer && !!L.cover && archersNear(bot.entity.position).some(m => seenBy(bot, m, { x: L.cover.x + 0.5, y: L.cover.y, z: L.cover.z + 0.5 }))
+    if (L.key !== key || refresh || coverSeen) {
       L.key = key; L.fleeSetAt = t; L.goalFor = null
       const owner = ownerEntity()
       const far = d.creeper ? 12 : 16
       const sh = env.shelter
       // the cover must be out of sight of every archer in range, not only the ones that see us here: one round the corner sees the spot we walk to
       const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position)) : null
+      L.cover = cover ? { x: cover.x, y: cover.y, z: cover.z } : null
       if (cover) slogOnce('flee-cover', `hiding from ${e.name}#${e.id}: cover at ${cover.x},${cover.y},${cover.z}, health ${Math.round(bot.health)}`, 5000)
       fleeGoal = cover ? 'cover' : (d.retreat === 'shelter' && sh && !d.creeper) ? 'shelter' : (d.retreat === 'owner' && owner && !d.creeper) ? 'owner' : 'away'
       const ok = cover
