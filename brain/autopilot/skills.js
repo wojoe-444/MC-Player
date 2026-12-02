@@ -401,16 +401,20 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.chopTree = async (want = 6, { ms = 180000, escalate = true, digTerrain = true } = {}) => {
     // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
+    // S.chopWhy: why a run cut no log (the wood step passes it on as its stepWhy, goals.js ensureWoodForTools; work order step-wood)
+    S.chopWhy = null
     try {
       const pol = api.treefarm && api.treefarm.naturalPolicy ? api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }) : null
-      if (pol && !pol.natural) { S.treeRefusal = pol.why; return 0 }
+      if (pol && !pol.natural) { S.treeRefusal = pol.why; S.chopWhy = `tree farm keeps natural trees: ${pol.why}`; return 0 }
     } catch {}
     const t0 = now(); let got = 0, late = null
+    const tally = { starts: 0, high: 0, banned: 0, walks: 0, left: 0, finish: null }
     while (got < want && now() - t0 < ms) {
       S.check()
-      if (S.freeSlots() <= 1) break
+      if (S.freeSlots() <= 1) { S.chopWhy = 'no free slot for a log'; break }
       const logs = S.seen(LOG_RE, { radius: 48, needSight: true })
       if (!logs.length) break
+      tally.starts++
       // pick the log closest to the ground within the nearest few
       const start = logs[0]
       const tree = []
@@ -431,9 +435,10 @@ module.exports = function makeSkills({ bot, api, log }) {
         for (const lg of tree) {
           if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
           const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
-          if (lg.position.y - Math.floor(bot.entity.position.y) > 6) continue   // too high without a tower
-          if (S.banned('b' + key(lg.position))) continue                         // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
+          if (lg.position.y - Math.floor(bot.entity.position.y) > 6) { tally.high++; continue }   // too high without a tower
+          if (S.banned('b' + key(lg.position))) { tally.banned++; continue }                     // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
+          tally.walks++
           if (await S.mine(cur, { dig: false, escalate, digTerrain })) { got++; cut++ }
         }
       } catch (e) {
@@ -455,6 +460,7 @@ module.exports = function makeSkills({ bot, api, log }) {
           let r = null
           try { r = await tf.finishRemnant(S.ctx, low.position) } catch (e) { if (S.isAbort && S.isAbort(e)) throw e; log('CHOP', 'finishing the tree failed: ' + e.message) }
           if (r) { got += r.logs || 0; log('CHOP', `tree at ${key(low.position)}: ${left.length} log(s) stood after the ground pass, finishing: ${r.status}, cut ${r.logs || 0}, left ${r.left || 0}`) }
+          tally.left = left.length; tally.finish = r ? r.status : 'error'
         }
       }
       // a felled tree is replanted where it stood (with a sapling of the same wood if we carry one)
@@ -465,6 +471,11 @@ module.exports = function makeSkills({ bot, api, log }) {
         if (sap && g && /^(grass_block|dirt|podzol|coarse_dirt)$/.test(g.name) && c && S.isAir(c)) { try { await S.placeAgainst(g, v(0, 1, 0), sap.name) } catch {} }
       }
       if (late) break                                                       // the time box is spent: no further tree is started
+    }
+    if (!got && !S.chopWhy) {
+      const parts = [`${tally.high} log(s) above six blocks`, `${tally.banned} banned`, `${tally.walks} walk(s) to a log`]
+      if (tally.left) parts.push(`${tally.left} left standing (finisher ${tally.finish})`)
+      S.chopWhy = tally.starts ? `no log cut: ${tally.starts} tree(s) tried, ${parts.join(', ')}` : 'no log in sight'
     }
     await S.pickup(10, 5000)
     if (late) throw late                                                    // the step still ends on its time budget, after the tree was finished
