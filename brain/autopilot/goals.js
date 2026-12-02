@@ -77,14 +77,36 @@ module.exports = function makeGoals(S, M, api, log) {
   }
   G.explore = explore
 
+  // the loaded logs within 64 blocks, nearest first, that no walk has just failed to reach (S.ban on a failed walk, below)
+  function logsToWalkTo() {
+    let ps = []
+    try { ps = bot.findBlocks({ matching: S.blockIds(LOG_RE), maxDistance: 64, count: 60 }) } catch { return [] }
+    const me = bot.entity.position
+    return ps.filter(p => !S.banned(`b${p.x},${p.y},${p.z}`)).sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+  }
+
   async function ensureWoodForTools() {
     const units = S.logs() * 4 + S.planks()
     if (units >= 24) return true
     // no pickaxe yet (this step runs only without one): an escalating walk digs the stone in the way by hand, which drops nothing (cannot_harvest) and runs two minutes a log
-    const got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false, digTerrain: false })
+    let got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false, digTerrain: false })
+    // S.chopTree cuts only the logs it can see from where the bot stands. With none in sight (underground, or the trees behind rock) this step walked nowhere
+    // and failed in about 15 ms on every try (work order step-wood, after #409: "no log in sight"). So walk to the nearest loaded log, twice at most, and chop
+    // there. A walk that does not reach the tree, or reaches it and cuts nothing, bans the logs within four blocks of it for 30 minutes, so no run repeats it.
+    const walks = []
+    for (let w = 0; !got && S.chopWhy === 'no log in sight' && w < 2; w++) {
+      const cands = logsToWalkTo(), t = cands[0]
+      if (!t) break
+      const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
+      if (r && r.ok) got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 90000, escalate: false, digTerrain: false })
+      if (!got) {
+        for (const p of cands) if (p.distanceTo(t) <= 4) S.ban(`b${p.x},${p.y},${p.z}`, 30 * 60000)
+        walks.push(`walk to the log at ${t.x},${t.y},${t.z} ${r && r.ok ? 'reached it and cut none' : 'ended: ' + ((r && (r.err || r.why)) || 'no path')}`)
+      }
+    }
     const ok = got > 0 || S.logs() * 4 + S.planks() >= 12
     // why a run got no wood: the journal's result line carries it (the fail line said only "fail", work order step-wood)
-    G.stepWhy = ok ? null : `wood: ${S.chopWhy || 'no log cut'}`
+    G.stepWhy = ok ? null : `wood: ${S.chopWhy || 'no log cut'}${walks.length ? '; ' + walks.join('; ') : ''}`
     return ok
   }
 
