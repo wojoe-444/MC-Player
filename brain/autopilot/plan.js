@@ -1619,7 +1619,9 @@ module.exports = function plan(G, S, M, api, log) {
     // not only the ones in view: after a long walk they are usually behind a hill; S.kill walks up to them
     const me1 = bot.entity.position
     // (the ones across the open water are left alone too: S.kill would walk after one along the shore, or into the water, and stand there)
-    const near = Object.values(bot.entities).filter(e => e && e.name && FOODMOB.test(e.name) && e.position.distanceTo(me1) < 40 && wet(me1.x, me1.z, e.position.x, e.position.z) <= 3).sort((p, q) => p.position.distanceTo(me1) - q.position.distanceTo(me1))
+    // a walk that got nowhere (no path from underground, say) hunts nothing: the cows in view past the rock are not reached, S.kill stood still
+    // 25 s at each, and each attempt counted as a kill, so the step came back ok after a second and the same cow was picked again (idle alarms)
+    const near = !(r && r.ok) ? [] : Object.values(bot.entities).filter(e => e && e.name && FOODMOB.test(e.name) && e.position.distanceTo(me1) < 40 && wet(me1.x, me1.z, e.position.x, e.position.z) <= 3).sort((p, q) => p.position.distanceTo(me1) - q.position.distanceTo(me1))
     for (const e of near.slice(0, 3)) { await S.kill(e); n++ }
     await S.pickup(10, 4000)
     if (!near.length) st.animalSeen = (st.animalSeen || []).filter(x => x !== a)
