@@ -29,6 +29,10 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const cnt = (n) => S.count(n)
   // the step's reason, which the journal's result line carries (goals.js stepEnd reads G.stepWhy): what pursue is waiting on, or why the run failed
   const why = (w) => { G.stepWhy = w }
+  // mobs a chase must not pick: an animal standing in one of our built pens is livestock (skills.js S.penned, which S.animals skips too), and a
+  // mob a chase left alive is dropped for 10 min (no path to it: the next run would chase the same one again and stall)
+  const livestock = (x) => !!(S.penned && S.penned(x))
+  const dropped = new Map()
   // a walk pursue waits on: the reason names it while it runs, and the goal log says how it ended (a walk that times out is not silent)
   async function walk(g, ms, what) {
     why(`walking to the ${what}`)
@@ -122,11 +126,12 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       why(`tunnel ${t.reason} after ${t.len} blocks, +${cnt(next.name) - before} ${next.name}`)
       note(`pursue: tunnel ${t.len} for ${next.name}, +${cnt(next.name) - before} (${t.reason})`)
     } else if (src.mob) {
-      const e = Object.values(bot.entities).filter(x => x && x.name && src.mob.test(x.name) && x.position.distanceTo(bot.entity.position) < 48).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+      const e = Object.values(bot.entities).filter(x => x && x.name && src.mob.test(x.name) && !livestock(x) && !(dropped.get(x.id) > Date.now()) && x.position.distanceTo(bot.entity.position) < 48).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
       // (the log says why a run ends here: no such mob in sight, or a chase that left it alive, e.g. a mob in a pen with no path to it)
       if (!e) { why(`no ${next.name} mob in sight within 48 blocks`); note(`pursue ${goal.name}: no ${next.name} mob (${src.mob.source}) in sight within 48 blocks`); return false }
       const t0 = Date.now(); why(`chasing ${e.name} for ${next.name}`); note(`pursue ${goal.name}: chasing ${e.name} for up to 25 s`)
       await S.kill(e); await S.pickup(8, 4000)
+      if (bot.entities[e.id]) dropped.set(e.id, Date.now() + 10 * 60000)
       const w = `${e.name} ${bot.entities[e.id] ? 'still alive' : 'down'} after ${Math.round((Date.now() - t0) / 1000)} s, ${next.name} +${cnt(next.name) - before}`
       why(w); note(`pursue ${goal.name}: ${w}`)
     } else if (src.plant) {
