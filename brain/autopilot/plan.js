@@ -163,6 +163,10 @@ module.exports = function plan(G, S, M, api, log) {
   // the next gear is in hand when its own step can make it: the shield also needs its wood (the shield step's need: 6 planks, or the logs for them). With no
   // wood, iron alone sent the trip up after every tunnel to make a shield it could not make (finding-ozo-iron-goal-shaft-shuttle)
   const gearWithin = () => nextGearCost() != null && ironUnits() >= nextGearCost() && (hasShield() || S.logs() * 4 + S.planks() >= 6)
+  // wood-stock hands off once from a spot where no tree can be walked to (every walk ended with no path, none reached): it is not due again from
+  // there until the bot walks 8 blocks away or an hour passes. The picker re-armed it every 1.5 to 5 min with the same walks and the same failure
+  // (298 fails in a day, work order step-wood-stock)
+  const woodStockHeld = () => { const h = st.woodHold; return !!h && Date.now() - h.t < 60 * 60000 && S.dist(v(h.x, h.y, h.z)) <= 8 }
 
   const steps = [
     { id: 'night-home', budget: 660000, need: () => S.isNight() && !bot.isSleeping && !!home() && Date.now() > (st.noSleepUntil || 0) && Math.floor(bot.entity.position.y) > 50 && (!st.waitBedForOthers || othersAsleep()), cool: 30000, run: async () => {
@@ -267,7 +271,7 @@ module.exports = function plan(G, S, M, api, log) {
       return tier('pickaxe') >= 1 && !IRONKIT.wants(S) } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
 
     // ---- wood stock: logs feed charcoal -> torches -> the mine. With no logs the whole chain stopped and the bot wandered (and drowned exploring). ----
-    { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
+    { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4) && !woodStockHeld(), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
       run: async () => {
       // G.stepWhy: why a failed run got no wood (the journal's result line carries it, so the next digest can name the branch)
       const why = []
@@ -310,6 +314,8 @@ module.exports = function plan(G, S, M, api, log) {
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
           if (got) break
         }
+        // no tree reached and every walk ended at no path: this spot is one the trees cannot be walked to from (woodStockHeld keeps the step from being due here again)
+        if (tried > 0 && reached === 0 && walkEnds.length === tried && walkEnds.every(e => /no ?path/.test(e))) st.woodHold = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z), t: Date.now() }
         // saplings come from leaves: after felling, clear the canopy around the stump until there are enough for the tree farm
         if (got && S.count(/_sapling$/) < 8) { await S.gather(/_leaves$/, 20, { radius: 7, ms: 50000 }); await S.pickup(10, 5000) }
         // replant: every felled grove tree gets a sapling back
@@ -324,7 +330,7 @@ module.exports = function plan(G, S, M, api, log) {
         why.push(`standing ${S.noDigAt && S.noDigAt(at) ? 'in a no-dig area' : 'where digging is allowed'}, ${open} of 4 side cells open at the feet`)
       }
       await S.pickup(10, 4000)
-      note(`wood-stock: +${got} logs, now ${S.logs()}`); G.stepWhy = got > 0 ? null : why.join('; '); return got > 0 } },
+      note(`wood-stock: +${got} logs, now ${S.logs()}`); G.stepWhy = got > 0 ? null : why.join('; '); if (got > 0) st.woodHold = null; return got > 0 } },
 
     { id: 'shield', need:() => !hasShield() && cnt('iron_ingot') >= 1 && S.logs() * 4 + S.planks() >= 6, run: async () => {
       const ok = await S.craft('shield', 1); const it = S.items().find(i => i.name === 'shield'); if (it) { try { await bot.equip(it, 'off-hand') } catch {} }
