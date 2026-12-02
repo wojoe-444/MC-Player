@@ -186,9 +186,12 @@ module.exports = function makeGoals(S, M, api, log) {
     { id: 'wood', need: () => tier('pickaxe') < 1 && S.logs() * 4 + S.planks() < 24, cool: 20000, run: async () => { const ok = await ensureWoodForTools(); return ok } },   // no random exploring for wood: wood-stock walks to remembered trees },
     { id: 'wooden-tools', need: () => { const first = tier('pickaxe') < 1 || tier('axe') < 1; return (first || !S.items().some(i => /_sword$/.test(i.name))) && woodForTools(first ? 5 : 4) }, run: async () => {
       let ok = true
-      if (tier('pickaxe') < 1) ok = (await S.craft('wooden_pickaxe', 1)) && ok
-      if (tier('axe') < 1) ok = (await S.craft('wooden_axe', 1)) && ok
-      if (!S.items().some(i => /_sword$/.test(i.name))) ok = (await S.craft('wooden_sword', 1)) && ok
+      // why a run failed (G.stepWhy, the journal's result line): the tool that was not made and the wood the bag held. The journal had only "fail" (work order step-wooden-tools)
+      const short = []
+      if (tier('pickaxe') < 1) { const c = await S.craft('wooden_pickaxe', 1); if (!c) short.push('wooden pickaxe'); ok = c && ok }
+      if (tier('axe') < 1) { const c = await S.craft('wooden_axe', 1); if (!c) short.push('wooden axe'); ok = c && ok }
+      if (!S.items().some(i => /_sword$/.test(i.name))) { const c = await S.craft('wooden_sword', 1); if (!c) short.push('wooden sword'); ok = c && ok }
+      if (!ok) G.stepWhy = `wooden tools not made: ${short.join(', ')}; bag ${S.logs()} logs, ${S.planks()} planks, ${S.count('stick')} sticks, table in bag ${S.has('crafting_table')}, table known within 48 ${!!S.knownTable(48)}`
       if (tier('pickaxe') >= 1) milestone('wood-pick', 'Got my first pickaxe.')
       return ok } },
 
