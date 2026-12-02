@@ -79,7 +79,10 @@ module.exports = function makeGoals(S, M, api, log) {
     if (units >= 24) return true
     // no pickaxe yet (this step runs only without one): an escalating walk digs the stone in the way by hand, which drops nothing (cannot_harvest) and runs two minutes a log
     const got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false, digTerrain: false })
-    return got > 0 || S.logs() * 4 + S.planks() >= 12
+    const ok = got > 0 || S.logs() * 4 + S.planks() >= 12
+    // why a run got no wood: the journal's result line carries it (the fail line said only "fail", work order step-wood)
+    G.stepWhy = ok ? null : `wood: ${S.chopWhy || 'no log cut'}`
+    return ok
   }
 
   // the planks the wooden tools take, in the bag now (cost: 5 for a pickaxe or axe, 4 for a sword): a table, when none is in the bag or known, takes 4 more.
