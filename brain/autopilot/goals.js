@@ -203,7 +203,9 @@ module.exports = function makeGoals(S, M, api, log) {
     // --- coal ---
     // with a home, fuel is charcoal and the coal the iron tunnels pass; this step dug its own holes down next to home into the flooded caves
     { id: 'coal', need: () => !st.home && tier('pickaxe') >= 1 && S.count(/^(coal|charcoal)$/) < 6 && !S.skipCoal, cool: 120000, run: async () => {
-      let got = await S.gather(/^coal_ore$/, 6, { radius: 40, ms: 100000 })
+      // plain walks only: a visible ore no plain path reaches was walked to by nav's escalation, which digs and pillars for up to two minutes
+      // per go-to and idled the step (work order step-coal). Such ore is left to the underground fallback below
+      let got = await S.gather(/^coal_ore$/, 6, { radius: 40, ms: 100000, escalate: false })
       if (S.count(/^(coal|charcoal)$/) >= 4) return true
       // none in sight: go underground for it (coal is common between y 30 and 60)
       const y = Math.floor(bot.entity.position.y)
