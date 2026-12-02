@@ -273,7 +273,10 @@ module.exports = function plan(G, S, M, api, log) {
       const why = []
       // trees are a surface job: from the mine, walk home first (it kept failing from underground and marking every trunk unreachable)
       // one plain walk home (escalate: false): an escalating go-to digs and pillars for up to eight minutes, past this step's five-minute box (the wood-stock stall)
-      if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000, escalate: false }); st.badTrees = []; why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
+      // a walk home that did not arrive leaves the trunks out of reach from here too, so this run walks to no tree (the walk home clears the bans
+      // below, so each run repeated the same four walks to unreachable trunks: the wood-stock noPath flood behind repeated_failure, 2026-12-02)
+      let homeNotReached = false
+      if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000, escalate: false }); st.badTrees = []; homeNotReached = !(hw && hw.ok); why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
       // the lit tree farm gives the wood once it has grown trees (natural trees are kept); S.chopTree refuses natural ones by itself
       if (api.treefarm && api.treefarm.farm.has() && !api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).natural) {
         let r = { logs: 0 }
@@ -301,7 +304,7 @@ module.exports = function plan(G, S, M, api, log) {
         // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
         candidates = trees.length
         for (const t of trees) {
-          if (tried >= 4) break
+          if (tried >= 4 || homeNotReached) break
           if (bad(t)) continue
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
