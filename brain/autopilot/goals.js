@@ -48,6 +48,7 @@ module.exports = function makeGoals(S, M, api, log) {
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
     if (bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
     // walk to a new area along a rotating heading, avoiding oceans by trying other headings when the path fails
+    let why = 'no path'
     for (let i = 0; i < 8; i++) {
       S.check()
       const ang = (st.heading % 8) * Math.PI / 4
@@ -64,9 +65,11 @@ module.exports = function makeGoals(S, M, api, log) {
       }
       const r = await S.goto(new goals.GoalXZ(tx, tz), { dig: false, ms: 40000 })
       if (r.ok || S.dist(v(tx, p.y, tz)) < hop * 0.6) { note(`explored heading ${st.heading % 8}`); G.save(); return true }
+      why = r.err || r.why || why
       st.heading = (st.heading + 1 + Math.floor(Math.random() * 3)) % 8
     }
     G.save()
+    G.stepWhy = `no heading walked in 8 tries, last: ${why}`      // the journal's result line says why the run walked nowhere
     return false
   }
   G.explore = explore
@@ -292,7 +295,9 @@ module.exports = function makeGoals(S, M, api, log) {
       if (G.role === 'assistant') { G.lastStep = 'home'; await S.wait(5000); return }
       note('nothing to do: exploring')
       G.lastStep = 'explore'
-      await explore()
+      // the run reports its outcome as the routine steps do (the journal's result line): ok when a walk arrived, fail (with its reason) when none did
+      const t0 = Date.now(); let out = 'error'
+      try { out = (await explore()) ? 'ok' : 'fail' } catch (e) { out = S.isAbort(e) ? 'aborted' : 'error'; throw e } finally { stepEnd('explore', out, t0) }
       if (!S.skyVisible()) { const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore ended underground: surfaced ' + up) }
       return
     }
