@@ -66,8 +66,12 @@ module.exports = function makeGoals(S, M, api, log) {
         const a2 = Math.random() * Math.PI * 2, r2 = 15 + Math.random() * 40
         tx = Math.floor(BX + Math.cos(a2) * r2); tz = Math.floor(BZ + Math.sin(a2) * r2)
       }
+      const x0 = bot.entity.position.x, z0 = bot.entity.position.z
       const r = await S.goto(new goals.GoalXZ(tx, tz), { dig: false, ms: 40000 })
-      if (r.ok || S.dist(v(tx, p.y, tz)) < hop * 0.6) { note(`explored heading ${st.heading % 8}`); G.save(); return true }
+      // near the target counts only when the walk moved the bot: a leash target lies 15-55 blocks from the zone centre, so it can be within 19 blocks
+      // of a bot that never left its spot, and that walk passed as explored, so the stone hand-over was picked again in place (work order step-stone)
+      const moved = Math.hypot(bot.entity.position.x - x0, bot.entity.position.z - z0)
+      if (r.ok || (S.dist(v(tx, p.y, tz)) < hop * 0.6 && moved >= 0.8)) { note(`explored heading ${st.heading % 8}`); G.save(); return true }
       why = r.err || r.why || why
       st.heading = (st.heading + 1 + Math.floor(Math.random() * 3)) % 8
     }
