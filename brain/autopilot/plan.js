@@ -242,7 +242,14 @@ module.exports = function plan(G, S, M, api, log) {
       // the run crafts a table first when the bag has none (four planks), then the pickaxe; a stone pickaxe with no table in the bag is made at a remembered or known table
       const kitUnits = S.logs() * 4 + S.planks(), kitTable = S.has('crafting_table') ? 0 : 4, kitSticks = S.count('stick') >= 2 ? 0 : 2, kitCobble = cnt(cobbleRe) >= 3
       const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && ((st.tables || []).length > 0 || !!S.knownTable(48)))
-      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (S.count(/^(stone|iron|diamond)_pickaxe$/) < 2 && kitCobble && S.logs() + S.planks() + S.count('stick') >= 2 && kitStone()) || IRONKIT.wants(S) }, cool: 60000, run: async () => {
+      // the iron kit (ironkit.js) counts a log as eight sticks and a plank as two, but its craft needs a table (four planks when none is in the bag,
+      // remembered or known) and the sticks as planks: two planks make four sticks. Due only when the planks cover the table and those sticks.
+      const kitIron = () => {
+        const kitTableWood = (S.has('crafting_table') || (st.tables || []).length > 0 || !!S.knownTable(48)) ? 0 : 4
+        const kitStickWood = (n) => 2 * Math.ceil(Math.max(0, n - S.count('stick')) / 4)
+        return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
+      }
+      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (S.count(/^(stone|iron|diamond)_pickaxe$/) < 2 && kitCobble && S.logs() + S.planks() + S.count('stick') >= 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
       const tbl = S.tableNear(4.5)
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
