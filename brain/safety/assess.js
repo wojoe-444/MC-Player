@@ -126,7 +126,8 @@ function assess(s, cfg = {}) {
   const pickTarget = () => (fighters.find(m => m.id === s.hurtBy) || fighters.slice().sort((a, b) => a.dist - b.dist)[0])
 
   // Cornered at low health by a single melee mob: running only gives it free hits.
-  if (lowHealth && cornered && s.hasWeapon && !dangerous && !creeper && fighters.length === 1 && fighters[0].dist <= 3)
+  // (melee only: an archer shot the bot while it fled, and walking up to it at low health is walking into its fire; work order death-smeo444-was-shot-by-skeleton)
+  if (lowHealth && cornered && s.hasWeapon && !dangerous && !creeper && fighters.length === 1 && fighters[0].dist <= 3 && fighters[0].prof.kind === 'melee')
     return { ...out, action: 'fight', target: fighters[0], reason: 'cornered, last stand', retreat: lowHealthRetreat }
   if (lowHealth) return { ...out, action: 'flee', target: nearest, reason: `health ${Math.round(s.health)}/20`, retreat: lowHealthRetreat }
   if (dangerous) return { ...out, action: 'flee', target: dangerous, reason: `${dangerous.name} is too dangerous to fight` }
