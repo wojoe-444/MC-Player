@@ -88,17 +88,19 @@ function seenBy(bot, e, feet) {
 }
 
 // A standable spot within `radius` blocks of the bot that no mob in `e` can see (`e`: one mob, or a list: the spot must be hidden from all of them), and
-// no nearer to any of them than the bot is now (a flight, not a dash round it). Nearest first. Nothing is dug or placed. null when there is no cover.
-function findHiddenSpot(bot, e, { radius = 8 } = {}) {
+// no nearer to any of them, or to the `keepAway` mobs (a melee chaser the flight runs from), than the bot is now (a flight, not a dash round it).
+// Nearest first. Nothing is dug or placed. null when there is no cover.
+function findHiddenSpot(bot, e, { radius = 8, keepAway = [] } = {}) {
   const me = bot.entity.position, qs = Array.isArray(e) ? e : [e]
-  const here = qs.map(m => Math.hypot(me.x - m.position.x, me.z - m.position.z))
+  const from = [...qs, ...keepAway]
+  const here = from.map(m => Math.hypot(me.x - m.position.x, me.z - m.position.z))
   const isEmpty = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !b || b.boundingBox === 'empty' }
   const isSolid = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return !!b && b.boundingBox === 'block' }
   const cands = []
   for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) for (let dy = -1; dy <= 1; dy++) {
     const x = Math.floor(me.x) + dx, y = Math.floor(me.y) + dy, z = Math.floor(me.z) + dz
     const d = Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z)
-    if (d > radius || qs.some((m, i) => Math.hypot(x + 0.5 - m.position.x, z + 0.5 - m.position.z) < here[i])) continue
+    if (d > radius || from.some((m, i) => Math.hypot(x + 0.5 - m.position.x, z + 0.5 - m.position.z) < here[i])) continue
     if (!isEmpty(x, y, z) || !isEmpty(x, y + 1, z) || !isSolid(x, y - 1, z)) continue
     cands.push({ x, y, z, far: d + Math.abs(y - me.y) })
   }
