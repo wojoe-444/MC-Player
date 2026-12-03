@@ -2,7 +2,7 @@
 // A sample is a 4 Hz snapshot { t, x, y, z, g, vy, yaw, h, mv, act, dg, tk, hp } (see index.js); an event is one of
 //   { k:'jump', t }
 //   { k:'dig',  t, block, x,y,z, held, need, have, ok, harvestOk, needsTool }       (a dig started on `block` with `held` in hand; needsTool: the block has a harvestTools list)
-//   { k:'place', t, block, x,y,z, sky, tk }
+//   { k:'place', t, block, x,y,z, sky, tk, step }   (step: the autopilot step running when it was placed, '' if none)
 //   { k:'fail', t, what, note }                                          (what: noPath | timeout | digAbort | taskFailed)
 //   { k:'trample', t, x,y,z, by, how, dist, fall, space, step, tk, moist, wet, above, takeoff }   (farmland turned to dirt near the bot; by: 'bot' | 'unknown', how: jump | drop | hop | none;
 //     moist/wet/above: the block's moisture, water within 4 blocks, what sat on it; takeoff: { x,y,z,yaw,pit,agoMs } of the last ground sample before the air time)
@@ -339,8 +339,9 @@ function placementFlag(events, now, cfg) {
   if (surface.length < cfg.place.surfaceFiller) return null
   const last = surface[surface.length - 1]
   const tasks = [...new Set(surface.map(p => p.tk).filter(Boolean))].join(', ')
+  const steps = [...new Set(surface.map(p => p.step).filter(Boolean))]
   return { kind: 'surface_blocks', sev: 'med', t0, t1: now,
-    msg: `placed ${surface.length} filler blocks (${[...new Set(surface.map(p => p.block))].join(', ')}) in the open air in ${Math.round(cfg.place.windowS / 60)} min, last at ${last.x},${last.y},${last.z}${tasks ? `; tasks: ${tasks}` : ''}`, data: { n: surface.length, last: [last.x, last.y, last.z] } }
+    msg: `placed ${surface.length} filler blocks (${[...new Set(surface.map(p => p.block))].join(', ')}) in the open air in ${Math.round(cfg.place.windowS / 60)} min, last at ${last.x},${last.y},${last.z}${tasks ? `; tasks: ${tasks}` : ''}${steps.length ? `; steps: ${steps.join(', ')}` : ''}`, data: { n: surface.length, last: [last.x, last.y, last.z], steps } }
 }
 
 // Walter 2026-11-10: torches keep at least two blocks between them on a line (torch, air, air, torch is the minimum). A torch at the same height that is
