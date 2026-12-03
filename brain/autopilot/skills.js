@@ -235,7 +235,10 @@ module.exports = function makeSkills({ bot, api, log }) {
     let r = await gotoBase(goal, o)
     // like a player: when the exact path fails, get roughly close first (the new view often shows the way: a door, a gap), then try the exact goal once more
     // the hop keeps the bot's own height: GoalNearXZ is met at any height, so it rode a shaft down to a tunnel under the goal, and the retry climbed back (finding-smeo-light-walk-nopath)
-    if (!r.ok && tg && !o._closer) {
+    // not after a walk the stuck monitor gave up on ('stuck'): that is a stall at this very spot, and a hop along the same line pushes at the same wall again.
+    // A bot 5 to 7 blocks from the goal is already within reach of the hop point, so the hop reports ok without moving and the exact goal is walked again
+    // from there (flag-stuck: two stalls of about 18 s, 36 s with no movement)
+    if (!r.ok && tg && !o._closer && r.err !== 'stuck') {
       const d = Math.hypot(tg.x - bot.entity.position.x, tg.z - bot.entity.position.z)
       if (d > 5 && d < 200) {
         const me = bot.entity.position, f = Math.max(0, (d - 4) / d)
