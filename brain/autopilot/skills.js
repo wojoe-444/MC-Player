@@ -371,6 +371,9 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Dig a block as a player would: get a view, dig, collect the drop.
   S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true } = {}) => {
+    // no tool in the bag drops this block (S.equipFor refuses it below): no walk to it either. An approach with dig on runs the navigator's dig mode,
+    // which breaks the stone and snow on the route by hand before that refusal (flag-no-tool: stone and snow dug bare-handed with no pickaxe in the bag)
+    if (b.harvestTools && !S.toolFor(b).best) return false
     if (!(await S.approach(b, { dig, escalate, digTerrain }))) return false
     const h = S.hazardNear(b.position, 1)
     if (h.lava) { S.ban('b' + key(b.position), 30 * 60000); return false }
