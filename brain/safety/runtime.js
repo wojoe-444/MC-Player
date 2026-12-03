@@ -8,7 +8,7 @@
 //  - creepers: never meleed except as a hit-and-retreat strike, shot from range when there is a bow, fled from when the fuse starts
 //  - chat only through say(), rate limited, slash-free
 const fs = require('fs')
-const { PROFILES } = require('./profiles')
+const { PROFILES, FLYING } = require('./profiles')
 const { assess, Tracker, DEFAULTS, d3 } = require('./assess')
 const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood } = require('./health')
 const { PathReach, entityVisible, findVisibleSpot, seenBy, findHiddenSpot } = require('./reach')
@@ -236,6 +236,14 @@ module.exports = function install({
 
   // A ranged mob (skeleton, stray, pillager ...) within 24 blocks with a clear line to us: the death record says so during a flight
   function archerInSight(snap) { return snap.mobs.some(m => (PROFILES[m.name] || {}).kind === 'ranged' && d3(snap.me.pos, m.pos) <= 24 && reach.los(m)) }
+  // A flight from a flyer (phantom, vex, ghast, blaze) is not shaken off on foot. The record says how high it hovers and whether the flight's walk was live at
+  // the last sample: "via none" alone could not tell a run that was caught from a bot that stood still (work order death-smeo444-was-slain-by-phantom)
+  function flyerNote(snap, d) {
+    const t = d.target
+    if (!t || !t.pos || !FLYING.has(t.name)) return ''
+    const dy = Math.round(t.pos.y - snap.me.pos.y)
+    return `, flyer ${dy >= 0 ? dy + ' blocks above' : -dy + ' blocks below'}, flight walk ${bot.pathfinder && bot.pathfinder.goal ? 'live' : 'idle'}`
+  }
   // The always-on combat reflex moves the body on its own while a live threat is in reach (it sets the movement keys each tick and does not
   // yield to a pathfinder flee). A flee record must say so, or a fight at low health reads as a flight (work order death-smeo444-was-slain-by-zombie).
   function combatEngaged() { try { return !!bot._combat && typeof bot._combat.engaged === 'function' && !!bot._combat.engaged() } catch { return false } }
@@ -343,7 +351,7 @@ module.exports = function install({
         health: snap.health, food: bot.food, pos: { x: snap.me.pos.x, y: snap.me.pos.y, z: snap.me.pos.z }, light: here && typeof here.light === 'number' ? here.light : null,
         underground: light.underground(), loadout: loadout.summary(), phase: cs.phase,
         mobs: snap.mobs.map(m => ({ name: m.name, dist: Math.round(d3(snap.me.pos, m.pos)) })).filter(m => m.dist <= 24),
-        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}${heldWall ? ', wall-in held back for a melee mob in reach' : ''}` : ''}`.trim()
+        doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}${heldWall ? ', wall-in held back for a melee mob in reach' : ''}${flyerNote(snap, d)}` : ''}`.trim()
       })
     } catch { /* never break the scan */ }
     const act = d.action === 'fight' || d.action === 'flee' || d.action === 'shoot' || wantEntomb || entombed
