@@ -213,8 +213,11 @@ function oscillationFlag(samples, events, now, cfg) {
   // what the hands did in the same window: a walk alone cannot tell pacing from work done in place (digging, placing, swinging, a container open),
   // and the 1- and 10-minute counters cannot be cut down to this 30 s window
   const work = { digs: evSince(events, t0, 'dig').length, places: evSince(events, t0, 'place').length, busy: +(ss.filter(s => s.act || s.dg).length / ss.length).toFixed(2) }
+  // the pathfinder goals the window was walked toward (sample gl, telemetry/index.js): one goal reversed toward, or several goals re-picked between steps
+  const goalList = [...new Set(ss.map(s => s.gl).filter(Boolean))], goal = (ss.filter(s => s.gl).pop() || {}).gl || null, end = ss[ss.length - 1]
   return { kind: 'oscillating', sev: 'high', t0, t1: now,
-    msg: `walked ${path.toFixed(0)} blocks in ${cfg.osc.windowS}s but never left a ${ext.toFixed(1)}-block area (${rev} direction reversals; in the window ${work.digs} digs, ${work.places} places, ${Math.round(work.busy * 100)}% of samples busy)`, data: { path: +path.toFixed(1), extent: +ext.toFixed(1), reversals: rev, work } }
+    msg: `walked ${path.toFixed(0)} blocks in ${cfg.osc.windowS}s but never left a ${ext.toFixed(1)}-block area (${rev} direction reversals; in the window ${work.digs} digs, ${work.places} places, ${Math.round(work.busy * 100)}% of samples busy); ${goalList.length} goal(s) in the window, last ${goal || 'none'}${end.st ? `; step "${end.st}"` : ''}`,
+    data: { path: +path.toFixed(1), extent: +ext.toFixed(1), reversals: rev, work, goals: goalList.length, goal, step: end.st || null, task: end.tk || null } }
 }
 
 function stuckFlag(samples, now, cfg) {

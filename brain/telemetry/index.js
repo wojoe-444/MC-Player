@@ -37,6 +37,8 @@ module.exports = function register(api) {
   const invNames = () => { try { return bot.inventory.items().map(i => i.name) } catch { return [] } }
   // the autopilot's last goal note: what it decided last. The idle flag records it, so a recovery hold and an explore that walks nowhere can be told apart
   const lastNote = () => { try { const l = bot._ap && bot._ap.G && bot._ap.G.log; return l && l.length ? String(l[l.length - 1]).slice(0, 100) : '' } catch { return '' } }
+  // the pathfinder's goal as "x,y,z" ("x,z" for a goal without a height): the oscillating flag counts the goals in its window, so a walk re-picking its goal shows
+  const goalKey = () => { try { const g = bot.pathfinder && bot.pathfinder.goal; if (!g) return ''; const p = typeof g.x === 'number' ? g : g.pos; return p ? [p.x, p.y, p.z].filter(n => typeof n === 'number').map(n => Math.floor(n)).join(',') : '' } catch { return '' } }
 
   function sample() {
     const e = bot.entity; if (!e) return
@@ -49,7 +51,7 @@ module.exports = function register(api) {
     samples.push({
       t, x: e.position.x, y: e.position.y, z: e.position.z, g: e.onGround ? 1 : 0, vy: e.velocity ? +e.velocity.y.toFixed(2) : 0, yaw: +(e.yaw || 0).toFixed(2), pit: +(e.pitch || 0).toFixed(2),
       h: bot.heldItem ? bot.heldItem.name : '', mv: moving ? 1 : 0, act: act ? 1 : 0, dg: tb ? tb.name : '', tk: curTask || '', hp: bot.health, ld, st: (bot._ap && bot._ap.G && bot._ap.G.lastStep) || '',
-      fd: typeof bot.food === 'number' ? bot.food : null, nt: lastNote(),
+      fd: typeof bot.food === 'number' ? bot.food : null, nt: lastNote(), gl: goalKey(),
     })
     if (samples.length > RING_MS / SAMPLE_MS) samples.splice(0, samples.length - RING_MS / SAMPLE_MS)
     // a dig started: record what was in hand against what the block needs
