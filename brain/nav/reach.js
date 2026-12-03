@@ -552,7 +552,8 @@ class Reach {
     if (!ref || ref.boundingBox !== 'block') return false
     // a torch (or grass, a flower) in the feet cell: the block cannot go there, so it goes first. The server refused the scaffold block
     // into a wall torch 30 times running in OzoGo444's shaft (08:09-08:10) and the climb stalled
-    { const fb = this.blk(f.x, f.y, f.z); if (fb && fb.name !== 'air' && fb.name !== 'cave_air' && fb.boundingBox === 'empty' && !this.isHazard(fb) && !/water|lava/.test(fb.name)) { try { await bot.dig(fb, true) } catch {} await this.ticks(4, run) } }
+    // the tool that drops it first, as digCell does (snow drops only with a shovel; the scaffold block in hand dug it with nothing: flag-cannot-harvest)
+    { const fb = this.blk(f.x, f.y, f.z); if (fb && fb.name !== 'air' && fb.name !== 'cave_air' && fb.boundingBox === 'empty' && !this.isHazard(fb) && !/water|lava/.test(fb.name)) { await this.equipFor(fb); try { await bot.dig(fb, true) } catch {} await this.ticks(4, run) } }
     try {
       markPlacing(bot, 4000)
       // the one jump-and-place implementation (brain/motor): forced look, ground start, top-of-jump timing, a refusal costs one jump of up to 3, Held proof of the hand
