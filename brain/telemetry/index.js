@@ -99,7 +99,8 @@ module.exports = function register(api) {
   }
   const onPlaced = (_old, nb) => {
     try { if (TORCHES.test(nb.name)) checkTorch(nb) } catch {}
-    try { addEvent({ k: 'place', t: now(), block: nb.name, x: nb.position.x, y: nb.position.y, z: nb.position.z, sky: openAbove(nb.position), tk: curTask || '' }) } catch {}
+    // the autopilot step that was running (the routine that placed it: wall-in, shelter, tunnel plug ...), as fail events record it
+    try { addEvent({ k: 'place', t: now(), block: nb.name, x: nb.position.x, y: nb.position.y, z: nb.position.z, sky: openAbove(nb.position), tk: curTask || '', step: (bot._ap && bot._ap.G && bot._ap.G.lastStep) || '' }) } catch {}
   }
   const onDug = (block) => { try { recordDig(block, now()) } catch {} }
   const onDigAbort = (block) => addEvent({ k: 'fail', t: now(), what: 'digAbort', note: block ? block.name : '' })
