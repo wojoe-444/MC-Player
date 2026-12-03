@@ -14,6 +14,7 @@ const { Penalties, StuckMonitor } = require('./stuck')
 const { HazardGuard, MotionMonitor } = require('./hazards')
 const { DescentAssist } = require('./climb')
 const { FarmlandGuard } = require('./farmland')
+const { JumpGuard } = require('./jump-guard')
 const { LadderWork } = require('./ladders')
 const B = require('./blocks')
 const { dimOf } = require('./waypoints')
@@ -72,6 +73,8 @@ class Navigator extends EventEmitter {
     this.descent.attach()
     this.farmland = new FarmlandGuard({ bot, log: (m) => this.log(m) })           // no hop that lands on farmland (it turns to dirt)
     this.farmland.attach()
+    this.jumpGuard = new JumpGuard({ bot, log: (m) => this.log(m) })              // no jump again from a cell where two hops in a row cleared nothing (a block over a step the bot cannot see)
+    this.jumpGuard.attach()
     bot.on('physicsTick', this._onTick)
     bot.on('goal_updated', this._onGoalUpdated)
     // join.js says "Here." on EVERY 'goal_reached', whoever set the goal (a furnace trip, a farm leg, a goal queued behind a routine...),
@@ -110,7 +113,7 @@ class Navigator extends EventEmitter {
     bot.removeListener('goal_updated', this._onGoalUpdated)
     if (this._patchedEmit && bot.emit === this._patchedEmit) bot.emit = this._origEmit
     this._patchedEmit = null
-    for (const c of [this.doors, this.stuck, this.guard, this.motion, this.descent, this.farmland]) { try { c && c.detach() } catch { /* ignore */ } }
+    for (const c of [this.doors, this.stuck, this.guard, this.motion, this.descent, this.jumpGuard, this.farmland]) { try { c && c.detach() } catch { /* ignore */ } }
     if (this.mvHandle) this.mvHandle.restore()
     this.mvHandle = null
     this.attached = false
