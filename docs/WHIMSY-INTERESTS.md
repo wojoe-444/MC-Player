@@ -50,7 +50,7 @@ Enforced in data (a person who can change the code can change anything, see limi
 
 ## Evidence
 
-Fixtures only: no server, no network, no live data, no offline bed run. `test/whimsy.interests.test.js`, 17 tests, run with `node --test` Full suite on this branch (base 88637f7 plus this change, Windows, Node 22): 283 files, 283 passed, 0 failed (`node scripts/run-tests.js`, with NODE_PATH pointing at the main checkout's node_modules). The new file was run alone five or more times with the same result. Commit: see `git log` for the commit titled "Let curiosity and personal taste generate optional free-time projects (#457)".
+Fixtures only: no server, no network, no live data, no offline bed run. `test/whimsy.interests.test.js`, 18 tests including the integration check for changed privacy, dimension and daylight. Full suite before integration edits (base 88637f7 plus this change, Windows, Node 22): 283 files, 283 passed, 0 failed (`node scripts/run-tests.js`, with NODE_PATH pointing at the main checkout's node_modules). The new file was run alone five or more times with the same result. Commit: see `git log` for the commit titled "Let curiosity and personal taste generate optional free-time projects (#457)".
 
 | Claim | Test |
 | --- | --- |
@@ -79,7 +79,7 @@ Fixtures only: no server, no network, no live data, no offline bed run. `test/wh
 * **`G.whimsyChoose` has no caller.** Today the choice is always the deterministic rule. The hook is tested with a fake chooser; nothing yet lets the bot (or a driving agent) deliberate through it.
 * **Questions are not routed.** `asks()` becomes a `G.note`. It does not reach chat, the outbox or Walter, and a yes does not unlock anything. That is deliberate, and is also a gap: a lookout idea can wait forever.
 * **Cost not measured.** A scan is 24 columns with up to 52 block reads each and 24 line walks, at most once every 8 seconds on a trip; no timing was taken on a real client.
-* **Revisit safety is the walker's.** The revisit goes through `S.goto` with its own safety (lava, mobs, drops). Nothing here checks that the place is still safe or that dusk is near; the slot's start gate is the only clock, and a 90 s walk can end after it.
+* **Revisit safety is the walker's.** The revisit goes through `S.goto` with its own safety (lava, mobs, drops). The menu and commit both check privacy and dimension. Daylight and health are checked again after choosing. Conditions can still change during the walk. Opt-in outings disable navigation escalation.
 * **Taste cannot be optimized away by data, not by code.** A reader of the repository can still edit `interests.js`. The guard is that nothing in the loop has a reason or a door to do so, and tests that would notice.
 * **Brief interplay changed slightly with the switch on.** With no brief the slot now runs (it did not before). A brief with `none` still closes it. With the switch off nothing changed.
 * **Not wired to** the dawn brief request, the phone dashboard (#459), the experience memory's promises (#450) beyond the existing `whimsy` journal line, the project graph (#456) or the offline runner. Those need their own issues.

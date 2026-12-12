@@ -245,7 +245,7 @@ test('proposals are not permissions: an idea that needs building is only ever a 
   assert.strictEqual(e.x().commit({ pick: 'idea:' + lookout.id, day: 6, menu: m }).code, 'notOffered')
   e.G.whimsyChoose = async () => ({ pick: 'idea:' + lookout.id, why: 'let us build' })
   for (const d of [6, 7, 8, 9, 10]) { e.day(d); e.at(0, 64, 0); await e.slot() }
-  assert.ok(e.gotos.every(g => g.opts.dig === false), 'every free-time walk is dig:false'); assert.strictEqual(e.x().data.ideas[lookout.id].state, 'idea', 'never chosen')
+  assert.ok(e.gotos.every(g => g.opts.dig === false && g.opts.escalate === false), 'every free-time walk is dig:false'); assert.strictEqual(e.x().data.ideas[lookout.id].state, 'idea', 'never chosen')
   // a question, once, in words with no coordinates
   const q = e.x().asks(); assert.ok(e.notes.some(n => /I would like to ask Walter: May I put a bench or a small shelter/.test(n)) || q.length === 0)
   assert.strictEqual(e.x().asks().length, 0, 'each question is asked once'); assert.doesNotMatch(e.notes.join('\n'), /-?\d{2,},\s*-?\d+/)
@@ -308,4 +308,25 @@ test('hot reload: a second copy of the step on the same bot takes over, and the 
   const again = require('../brain/autopilot/whimsy')(a.G, a.S, {}, a.api, () => {})
   assert.strictEqual(bot.listenerCount('move'), 1, 'one listener, the new one'); again.stop(); assert.strictEqual(bot.listenerCount('move'), 0)
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'brain', 'autopilot', 'plan.js'), 'utf8'), /\['\.\/whimsy', '\.\/interests', '\.\/vista'\]\)\s*delete require\.cache/, 'plan.js reloads all three files together')
+})
+
+test('recheck privacy, dimension and daylight after an asynchronous choice', async () => {
+  for (const change of ['private', 'dimension', 'night']) {
+    const zones = []
+    const e = makeEnv({ day: 3, privateZones: () => zones })
+    e.x().observe({ pos: HILL, day: 3, tags: ['height'], score: 0.9, away: 100 })
+    e.day(6)
+    let offered
+    e.G.whimsyChoose = async m => {
+      offered = m.options.find(o => o.kind === 'revisit')
+      if (change === 'private') zones.push(HILL)
+      if (change === 'dimension') e.bot.game.dimension = 'minecraft:the_nether'
+      if (change === 'night') e.env.night = true
+      return { pick: offered.id }
+    }
+    assert.equal((await e.slot()).entry.did, 'rest', change)
+    assert.ok(offered)
+    assert.equal(e.gotos.length, 0)
+    if (change !== 'night') assert.ok(!e.x().menu({ day: 7 }).options.some(o => o.kind === 'revisit'))
+  }
 })

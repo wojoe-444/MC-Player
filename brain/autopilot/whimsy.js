@@ -83,15 +83,16 @@ module.exports = function whimsy(G, S, M, api, log) {
   // places the bot must not describe, from the world memory when it is running: its own and Walter's containers and anything told to be private. A caller may supply api.privateZones.
   function privateZones() {
     const zones = []
-    try { if (typeof api.privateZones === 'function') zones.push(...api.privateZones()) } catch { /* none */ }
-    try {
+    // Let the store decline the visit if privacy information is unavailable.
+    if (typeof api.privateZones === 'function') zones.push(...api.privateZones())
+    {
       const w = bot._memory && bot._memory.world && bot._memory.world.data, I = require('../memory/world/ids')
       const PRIV = new Set(['self', 'walter', 'reserved'])
       if (w) {
         for (const [k, c] of Object.entries(w.containers || {})) if (c && PRIV.has(c.o)) { const p = I.parseCell(k); if (I.isPos(p)) zones.push({ x: p.x, y: p.y, z: p.z, r: 16 }) }
         for (const p of Object.values(w.places || {})) if (p && (PRIV.has(p.o) || /private|room|vault/.test(p.kind || '')) && I.isPos(p)) zones.push({ x: p.x, y: p.y, z: p.z, r: 16 })
       }
-    } catch { /* the world memory is a nicety */ }
+    }
     return zones
   }
   function interests() {
@@ -99,7 +100,7 @@ module.exports = function whimsy(G, S, M, api, log) {
     if (X) return X
     const id = identity(); if (!id) return null
     try {
-      X = require('./interests').open({ dir: path.dirname(api.statePath('memory/x')), world: id.world, player: id.player, now: () => (api.now ? api.now() : Date.now()), log: (m) => log('WHIMSY', m), privateZones })
+      X = require('./interests').open({ dir: path.dirname(api.statePath('memory/x')), world: id.world, player: id.player, now: () => (api.now ? api.now() : Date.now()), log: (m) => log('WHIMSY', m), privateZones, dimension: () => bot.game && bot.game.dimension })
     } catch (e) { log('WHIMSY', 'interests not opened: ' + e.message); X = null }
     return X
   }
@@ -128,7 +129,7 @@ module.exports = function whimsy(G, S, M, api, log) {
   if (typeof bot.on === 'function') { bot.on('move', onMove); bot._whimsyStop = stop }
 
   // ---------------------------------------------------------------- the old outings (also what a "vantage", "wander" or "home" pick from the menu does)
-  async function outing(kind, c) {
+  async function outing(kind, c, walkOnly = false) {
     let what = kind, where = null
     if (kind === 'vantage') {
       const h = v(st.home[0], st.home[1], st.home[2])
@@ -146,10 +147,10 @@ module.exports = function whimsy(G, S, M, api, log) {
         } else note('free time: could not reach the high ground (' + (r.err || r.why || 'stopped') + ')')
       }
     }
-    if (what === 'wander') { await G.explore(24); const me = bot.entity.position.floored(); where = [me.x, me.y, me.z] }
+    if (what === 'wander') { await G.explore(24, { walkOnly }); const me = bot.entity.position.floored(); where = [me.x, me.y, me.z] }
     if (what === 'home') {
       const h = v(st.home[0], st.home[1], st.home[2])
-      if (S.dist(h) > 6) await S.goto(new goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, ms: 60000 })
+      if (S.dist(h) > 6) await S.goto(new goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, escalate: !walkOnly, ms: 60000 })
       await lookAround(20000)
     }
     return { what, where }
@@ -169,6 +170,9 @@ module.exports = function whimsy(G, S, M, api, log) {
       try { const r = await G.whimsyChoose(JSON.parse(JSON.stringify(m)), feel); if (r && typeof r.pick === 'string' && m.options.some(o => o.id === r.pick)) { pick = r.pick; why = String(r.why || ''); own = true } } catch { /* fall back to taste */ }
     }
     if (!pick) { const r = x.choose(m, feel); pick = r.pick; why = r.why }
+    if (S.isNight() || tod() > 9000 || dayNow() !== day || bot.health < 16 || bot.food < 14 || !interestsOn()) {
+      pick = 'rest'; why = 'conditions changed'
+    }
     let done = x.commit({ pick, why, day, menu: m })
     if (!done.ok) { pick = 'rest'; why = 'what I picked could not be kept'; done = x.commit({ pick, why, day, menu: m }) }
     const opt = m.options.find(o => o.id === pick) || { kind: 'rest', id: 'rest' }
@@ -190,7 +194,7 @@ module.exports = function whimsy(G, S, M, api, log) {
         note('free time: could not get to the place I remembered (' + (r.err || r.why || 'stopped') + ')')
       }
     } else if (opt.kind === 'outing') {
-      const r = await outing(pick, { note: (c && c.note) || '' }); did = r.what; where = r.where
+      const r = await outing(pick, { note: (c && c.note) || '' }, true); did = r.what; where = r.where
     } else if (opt.kind === 'rest') {
       for (let i = 0; i < 4; i++) { S.check(); await S.wait(2500) }                                // staying put is the act
     } else if (opt.kind === 'decline') note('free time: nothing on offer appeals today, and that is fine')

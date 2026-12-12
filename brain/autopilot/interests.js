@@ -69,7 +69,7 @@ const blank = (world, player, t) => ({
 })
 
 // ---------------------------------------------------------------- the module
-function open({ dir, world, player, now = Date.now, log = () => {}, privateZones = () => [] }) {
+function open({ dir, world, player, now = Date.now, log = () => {}, privateZones = () => [], dimension = null }) {
   if (!dir) throw new Error('interests need a folder')
   if (!world || !I.validId(world.id)) throw new Error('interests need a real world id (never "unknown")')
   if (!I.validId(player)) throw new Error('interests need a real player id')
@@ -147,7 +147,7 @@ function open({ dir, world, player, now = Date.now, log = () => {}, privateZones
   }
 
   // ---------------------------------------------------------------- observations: only what the bot saw, away from anything private
-  const priv = (pos) => { try { return (privateZones() || []).some(z => I.isPos(z) && Math.hypot(z.x - pos.x, z.z - pos.z) <= (num(z.r) ? z.r : 16)) } catch { return false } }
+  const priv = (pos) => { try { return (privateZones() || []).some(z => I.isPos(z) && Math.hypot(z.x - pos.x, z.z - pos.z) <= (num(z.r) ? z.r : 16)) } catch { return true } }
   function observe({ pos, dim = 'overworld', day, via = 'sight', tags = [], score = 0, rise = 0, away = 0, during = null, note = '' }) {
     if (R.UNFAIR_VIA.test(String(via))) return reject('unfair', `via ${via}`)
     if (!I.isPos(pos) || !num(day)) return reject('invalid', 'observation needs a position and a day')
@@ -199,7 +199,13 @@ function open({ dir, world, player, now = Date.now, log = () => {}, privateZones
     return out
   }
   // the one place that answers "may it?". There is no grant to give: an idea only ever allows a visit.
-  const may = (idea, action) => ({ ok: action === 'visit' && !!idea && executable(idea) && !idea.blocked, why: action === 'visit' ? (idea && idea.blocked) || 'ok' : 'a proposal never grants building, taking or revealing' })
+  function may(idea, action) {
+    if (action !== 'visit' || !idea || !executable(idea) || idea.blocked) return { ok: false, why: 'needs-permission' }
+    const o = D.obs[idea.obs]
+    if (!o || !I.isPos(o.pos) || priv(o.pos)) return { ok: false, why: 'private or unknown' }
+    if (dimension && I.normDim(dimension()) !== o.dim) return { ok: false, why: 'different dimension' }
+    return { ok: true, why: 'ok' }
+  }
 
   // ---------------------------------------------------------------- the slot's menu and the bot's pick
   function menu({ day, briefChoice = null, outings = true } = {}) {
@@ -209,6 +215,8 @@ function open({ dir, world, player, now = Date.now, log = () => {}, privateZones
       const o = D.obs[i.obs]
       if (i.blocked || !executable(i)) { blocked.push({ id: i.id, why: 'needs-permission' }); continue }
       if (!o || o.status === 'faded') { blocked.push({ id: i.id, why: 'memory faded' }); continue }
+      const permission = may(i, 'visit')
+      if (!permission.ok) { blocked.push({ id: i.id, why: permission.why }); continue }
       if (i.state === 'idea' && num(i.snoozeUntil) && day < i.snoozeUntil) { blocked.push({ id: i.id, why: `put aside until day ${i.snoozeUntil}` }); continue }
       if (o.away > t.temper.reach) { blocked.push({ id: i.id, why: 'too far for me' }); continue }
       options.push({ id: 'idea:' + i.id, kind: 'revisit', label: i.title, obs: o.id, aff: affinity(o.tags, o.score), chosenBefore: i.state === 'chosen' })
