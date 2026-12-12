@@ -118,30 +118,40 @@ function armSpec(plan, pair, arm, fork, forkDir) {
 // a fork's folders for one arm are the only place an arm may read or write; an executor receives these paths and no others
 function armEnv(spec, base = process.env) {
   const env = {}
-  for (const [k, v] of Object.entries(base)) if (!/TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|^ANTHROPIC|^CLAUDE|^GH_|^GITHUB_|^AWS_|^AZURE_|MC_EMAIL|MC_FRESH_MCA/i.test(k) && typeof v === 'string') env[k] = v
+  for (const [k, v] of Object.entries(base)) if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|LANG|TZ|JAVA_HOME)$/i.test(k) && typeof v === 'string') env[k] = v
   Object.assign(env, { EXPERIENCE_ARM_SPEC: path.join(spec.dir, 'arm.json'), EXPERIENCE_ARM_RESULT: spec.resultPath, BOT_STATE_DIR: spec.stateDir, EXPERIENCE_ARM_DIR: spec.dir, EXPERIENCE_SCRATCH: spec.scratchDir })
   for (const k of ['EXPERIENCE_ARM_SPEC', 'EXPERIENCE_ARM_RESULT', 'BOT_STATE_DIR', 'EXPERIENCE_SCRATCH']) if (!F.isInside(spec.dir, env[k])) throw new Error(`${k} would point outside the arm's folder`)
   return env
 }
 
-function externalExecutor({ cmd, args = [], timeoutMs = 20 * 60 * 1000, spawn = cp.spawn }) {
+function externalExecutor({ cmd, args = [], timeoutMs = 20 * 60 * 1000, spawn = cp.spawn, guardMs = 30000 }) {
   return {
     name: 'external', needsGuard: true,
-    run(spec) {
+    run(spec, { worldUp } = {}) {
       return new Promise((resolve) => {
         fs.mkdirSync(spec.scratchDir, { recursive: true })
         const out = fs.openSync(path.join(spec.dir, 'executor.log'), 'a')
-        let child, done = false, timer
-        const finish = (r) => { if (done) return; done = true; clearTimeout(timer); try { fs.closeSync(out) } catch { /* closed */ } resolve(r) }
-        try { child = spawn(cmd, args, { cwd: spec.dir, env: armEnv(spec), stdio: ['ignore', out, out], windowsHide: true, shell: false }) } catch (e) { return finish({ status: 'error', reason: 'could not start the executor: ' + e.message }) }
-        const stop = () => {                 // only the child this call started, by its own handle, and only while it has not exited
-          if (child.exitCode !== null || child.signalCode) return
-          try { child.kill() } catch { /* gone */ }
-          setTimeout(() => { if (child.exitCode === null && !child.signalCode && child.pid) { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else try { child.kill('SIGKILL') } catch { /* gone */ } } }, 5000).unref()
+        let child, done = false, timer, guard, force, aborted
+        const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearInterval(guard); clearTimeout(force); try { fs.closeSync(out) } catch { /* closed */ } resolve(r) }
+        try { const env = armEnv(spec); fs.rmSync(spec.resultPath, { force: true }); child = spawn(cmd, args, { cwd: spec.dir, env, stdio: ['ignore', out, out], windowsHide: true, shell: false }) } catch (e) { return finish({ status: 'error', reason: 'could not start the executor: ' + e.message }) }
+        // Retain the bed lock until the child has actually closed.
+        const stop = reason => {
+          if (aborted || done || child.exitCode !== null || child.signalCode) return
+          aborted = reason
+          try { child.kill() } catch { /* wait for close */ }
+          force = setTimeout(() => { if (!done && child.exitCode === null && !child.signalCode) try { child.kill('SIGKILL') } catch {} }, 5000)
         }
-        timer = setTimeout(() => { stop(); finish({ status: 'aborted', reason: `executor still running after ${Math.round(timeoutMs / 1000)} s; stopped` }) }, timeoutMs)
-        child.on('error', (e) => finish({ status: 'error', reason: 'executor failed: ' + e.message }))
-        child.on('close', (code) => { const r = readJson(spec.resultPath); finish(r || { status: 'error', reason: `executor exited ${code} and wrote no result` }) })
+        timer = setTimeout(() => stop('executor timed out and was stopped'), timeoutMs)
+        if (worldUp) guard = setInterval(() => {
+          try { if (worldUp().up) stop('game detected during arm') } catch { stop('could not check game status') }
+        }, guardMs)
+        child.on('error', (e) => { if (!child.pid) finish({ status: 'error', reason: 'executor failed: ' + e.message }) })
+        child.on('close', code => {
+          if (aborted) return finish({ status: 'aborted', reason: aborted })
+          const r = readJson(spec.resultPath)
+          if (code !== 0 || !r) return finish({ status: 'error', reason: 'executor exited ' + code + (r ? ' with an untrusted result' : ' and wrote no result') })
+          finish(r)
+        })
       })
     }
   }
@@ -199,9 +209,12 @@ async function runLocked(expDir, { executor, log = () => {}, worldUp, lock, free
         if (!release) { rec.suspended = 'another offline bed run is going (the bed lock is taken); the experiment yields to it'; break }
       }
       const t0 = now()
-      const hashBefore = Fk.treeHash(spec.stateDir).hash, worldBefore = spec.worldDir ? Fk.treeHash(spec.worldDir).hash : null
-      let result
-      try { result = hashBefore === spec.expected.stateTreeHash && (!spec.worldDir || worldBefore === spec.expected.worldTreeHash) ? await executor.run(spec, { log }) : { status: 'error', reason: 'the arm folder changed between the fork and the launch' } } catch (e) { result = { status: 'error', reason: e && e.message || String(e) } } finally { if (release) release() }
+      let result, hashBefore, worldBefore
+      try {
+        hashBefore = Fk.treeHash(spec.stateDir).hash
+        worldBefore = spec.worldDir ? Fk.treeHash(spec.worldDir).hash : null
+        result = hashBefore === spec.expected.stateTreeHash && (!spec.worldDir || worldBefore === spec.expected.worldTreeHash) ? await executor.run(spec, { log, worldUp: worldUp || (() => require('./guard').worldUp({ bedDir: require('./store').defaultDir() })) }) : { status: 'error', reason: 'the arm folder changed between the fork and the launch' }
+      } catch (e) { result = { status: 'error', reason: e && e.message || String(e) } } finally { if (release) release() }
       let buildAfter = null; try { buildAfter = Fk.buildDigest(plan.build.dir).digest } catch { /* recorded as null */ }
       const out = { schema: D.SCHEMA, pairId: pair.pairId, arm, probe: pair.probe, limitSeconds: spec.limitSeconds, ...result, harness: { startedAt: iso(() => t0), endedAt: iso(now), stateTreeHashBeforeRun: hashBefore, worldTreeHashBeforeRun: worldBefore, buildDigestAfterRun: buildAfter, executor: executor.name } }
       F.atomicWriteJson(resultFile(expDir, pair.pairId, arm), out)
@@ -240,6 +253,7 @@ function evaluatePair(expDir, plan, pair) {
   const res = {}, missing = []
   for (const a of arms) { const r = readJson(resultFile(expDir, pair.pairId, a)); if (!r) missing.push(a); else res[a] = r }
   if (missing.length) { row.excluded = `arm-missing: ${missing.join(', ')}`; return row }
+  row.executors = arms.map(a => res[a].harness?.executor || 'unknown')
   const bad = arms.filter(a => res[a].status !== 'completed')
   if (bad.length) { row.excluded = 'arm-' + bad.map(a => `${a} ${res[a].status}${res[a].reason ? ' (' + res[a].reason + ')' : ''}`).join(', '); return row }
   const specs = {}
@@ -290,7 +304,9 @@ function analyze(expDir) {
   const plan = loadPlan(expDir), rows = plan.pairs.map(p => evaluatePair(expDir, plan, p))
   const log = readIntegrity(expDir), lastBefore = [...log].reverse().find(x => x.phase === 'before-run'), lastAfter = [...log].reverse().find(x => x.phase === 'after-run')
   const live = integrity(expDir, plan)
+  const executors = [...new Set(rows.flatMap(row => row.executors || []))]
   const validity = {
+    executors,
     planIntact: plan.planIntact,
     frozenBuild: { ok: live.build.ok && (!lastAfter || lastAfter.build.ok), digest: plan.build.digest.slice(0, 16), commit: plan.build.commit },
     sourcesUnmodified: { ok: live.sources.every(s => s.ok) && (!lastAfter || lastAfter.sources.every(s => s.ok)), per: live.sources.map(s => ({ name: s.name, ok: s.ok, changes: s.changes })) },
@@ -335,7 +351,7 @@ function analyze(expDir) {
     if (m.role === 'primary' && m.holmP != null && m.verdict !== 'inconclusive') m.why += ' (Holm-adjusted over ' + probes.length + ' primary tests)'
   }
   for (const p of probes) {                                   // an invalid probe has no verdict at all, whatever its numbers say
-    if (p.invalid.length || !validity.planIntact || !validity.frozenBuild.ok || !validity.sourcesUnmodified.ok) for (const m of p.measures) { m.verdict = 'invalid'; m.why = p.invalid.length ? 'validity failure: ' + p.invalid[0] : 'a global integrity check failed (plan, frozen build or source campaign)' }
+    if (executors.length > 1 || executors.includes('unknown') || p.invalid.length || !validity.planIntact || !validity.frozenBuild.ok || !validity.sourcesUnmodified.ok) for (const m of p.measures) { m.verdict = 'invalid'; m.why = executors.length > 1 || executors.includes('unknown') ? 'mixed or unknown executors' : p.invalid.length ? 'validity failure: ' + p.invalid[0] : 'a global integrity check failed (plan, frozen build or source campaign)' }
   }
   const incomplete = rows.filter(r => r.excluded || r.invalidates.length).map(r => ({ pairId: r.pairId, probe: r.probe, kind: r.kind, reason: r.excluded || r.invalidates.join('; '), invalidates: r.invalidates.length > 0 }))
   return { schema: D.SCHEMA, design: plan.design, name: plan.name, plan: { planHash: plan.planHash, seed: plan.seed, alpha: plan.alpha, minClusters: plan.minClusters, repeats: plan.repeats, placebo: plan.placebo, build: plan.build, pairs: plan.pairs.length,
@@ -346,6 +362,8 @@ function analyze(expDir) {
 const f = (x) => x == null ? 'n/a' : S.fmt(x)
 function renderMarkdown(rep) {
   const L = [], p = rep.plan
+  L.push('Executors: ' + (rep.validity.executors.join(', ') || 'none'), '')
+  if (rep.validity.executors.some(x => /synthetic/i.test(x))) L.push('**SYNTHETIC data. No gameplay conclusions.**', '')
   L.push(`# Matched experience experiment: ${rep.name}`, '', `Design ${rep.design}, issue #453. Plan ${p.planHash.slice(0, 12)}, seed ${p.seed}, ${p.sources.length} source campaign(s), ${p.pairs} planned pairs (${p.repeats} repeat(s) per cluster, ${p.placebo} placebo per probe and source).`,
     `Frozen build ${p.build.commit.slice(0, 12)}, digest ${p.build.digest.slice(0, 12)}. Positive differences mean **retained memory helped**; every difference is retained against reset on the same checkpoint, world and bag.`, '')
   const v = rep.validity, mark = (ok) => ok ? 'pass' : '**FAIL**'

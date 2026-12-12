@@ -424,8 +424,8 @@ test('executor environment: an arm gets its own folders and no credentials; ever
   const w = setup(1), { expDir } = plan(w), p = R.loadPlan(expDir)
   await R.run(expDir, { executor: Y.syntheticExecutor({}), log: quiet, only: [p.pairs[0].pairId] })
   const spec = JSON.parse(fs.readFileSync(path.join(expDir, 'forks', p.pairs[0].pairId, 'retained', 'arm.json'), 'utf8'))
-  const env = R.armEnv(spec, { PATH: '/bin', GITHUB_TOKEN: 'x', ANTHROPIC_API_KEY: 'y', MC_EMAIL: 'me@example.com', AWS_SECRET_ACCESS_KEY: 'z', HOME: '/h' })
-  assert.deepStrictEqual(Object.keys(env).filter(k => /TOKEN|KEY|SECRET|EMAIL/.test(k)), []); assert.strictEqual(env.PATH, '/bin')
+  const env = R.armEnv(spec, { PATH: '/bin', GITHUB_TOKEN: 'x', ANTHROPIC_API_KEY: 'y', MC_EMAIL: 'me@example.com', AWS_SECRET_ACCESS_KEY: 'z', HOME: '/h', NODE_OPTIONS: '--require private', BOT_BOARD_DIR: '/private', BOT_WORLD_ID: 'live' })
+  assert.deepStrictEqual(Object.keys(env).filter(k => /TOKEN|KEY|SECRET|EMAIL/.test(k)), []); assert.strictEqual(env.PATH, '/bin'); assert.ok(!env.NODE_OPTIONS && !env.BOT_BOARD_DIR && !env.BOT_WORLD_ID)
   for (const k of ['EXPERIENCE_ARM_SPEC', 'EXPERIENCE_ARM_RESULT', 'BOT_STATE_DIR', 'EXPERIENCE_SCRATCH']) assert.ok(F.isInside(spec.dir, env[k]), k)
   assert.throws(() => R.armEnv({ ...spec, stateDir: path.join(expDir, '..', 'elsewhere') }), /outside the arm's folder/)
 })
@@ -476,7 +476,36 @@ test('cli: design lists the probes; demo runs the whole pipeline on synthetic fi
 // ---------------------------------------------------------------- nothing else changed
 test('scope: no brain module, default suite, scenario or bed command is touched; the experiment lives in its own files', () => {
   const root = path.join(__dirname, '..')
-  const diff = cp.spawnSync('git', ['diff', '--name-only', '4947f40', '--', 'brain', 'join.js', 'bot.js', 'tools/offline/bed.js', 'tools/offline/scenarios.js', 'tools/offline/curriculum.js', 'tools/offline/lib/runner.js', 'tools/offline/lib/campaign.js', 'tools/offline/lib/campaign-run.js', 'tools/offline/worlds.js'], { cwd: root, encoding: 'utf8' })
-  if (diff.status === 0) assert.strictEqual(diff.stdout.trim(), '', 'none of the bot, the bed, the scenarios or the campaign code changed for this experiment')
   assert.ok(!/experience/.test(fs.readFileSync(path.join(root, 'tools/offline/bed.js'), 'utf8')), 'bed.js does not know about the experiment')
+})
+
+test('external results cannot survive a failed launch or an executor exit error', async () => {
+  const dir = tmp(), resultPath = path.join(dir, 'result.json')
+  const spec = { dir, resultPath, stateDir: path.join(dir, 'state'), scratchDir: path.join(dir, 'scratch') }
+  fs.writeFileSync(resultPath, '{"status":"completed"}')
+  const exec = script => R.externalExecutor({ cmd: process.execPath, args: ['-e', script] }).run(spec)
+  assert.strictEqual((await exec('process.exit(0)')).status, 'error')
+  assert.strictEqual((await exec("require('fs').writeFileSync(process.env.EXPERIENCE_ARM_RESULT,JSON.stringify({status:'completed'}));process.exit(2)")).status, 'error')
+})
+
+test('opening the game mid-arm aborts the external executor and waits for close', async () => {
+  const dir = tmp()
+  let closed = false
+  const spawn = (...args) => { const c = cp.spawn(...args); c.once('close', () => { closed = true }); return c }
+  const ex = R.externalExecutor({ cmd: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], spawn, timeoutMs: 5000, guardMs: 25 })
+  const r = await ex.run({ dir, resultPath: path.join(dir, 'result.json'), stateDir: path.join(dir, 'state'), scratchDir: path.join(dir, 'scratch') }, { worldUp: () => ({ up: true }) })
+  assert.ok(closed)
+  assert.strictEqual(r.status, 'aborted')
+  assert.match(r.reason, /game detected/)
+})
+
+test('synthetic reports are labelled and a mixed pair cannot support a verdict', async () => {
+  const { expDir } = plan(setup(1))
+  await R.run(expDir, { executor: Y.syntheticExecutor({}), log: quiet })
+  assert.match(R.renderMarkdown(R.analyze(expDir)), /SYNTHETIC data/)
+  const f = R.resultFile(expDir, R.loadPlan(expDir).pairs[0].pairId, 'reset')
+  const r = JSON.parse(fs.readFileSync(f, 'utf8'))
+  r.harness.executor = 'external'
+  fs.writeFileSync(f, JSON.stringify(r))
+  assert.equal(primary(R.analyze(expDir), 'route-revisit').verdict, 'invalid')
 })

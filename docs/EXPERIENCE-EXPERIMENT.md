@@ -16,7 +16,7 @@ node tools/offline/experience.js audit --out DIR             re-check every fork
 node tools/offline/experience.js run   --out DIR --executor synthetic[:positive|null|negative] | external --exec CMD [--exec-arg A]... [--timeout-min 20] [--rerun] [--only PAIRID,...]
 node tools/offline/experience.js report --out DIR [--json FILE] [--md FILE]
 node tools/offline/experience.js demo  [--effect positive|null|negative] [--sources 8] [--repeats 2] [--placebo 1] [--keep DIR]     everything above on SYNTHETIC temp fixtures
-node --test test/offline.experience.test.js                  37 tests, about 40 s, synthetic fixtures only
+node --test test/offline.experience.test.js                  40 tests, about 40 s, synthetic fixtures only
 ```
 
 Opt-in and standalone: `bed.js`, the scenarios, the curriculum file, the run cache and the deployer's verdict history do not know it exists (a test pins that `bed.js` and the files the bot and the bed run from are
@@ -76,7 +76,7 @@ never from the arm's own summary. A goal not reached costs the whole limit (cens
 ## The executor contract (what a real arm must do)
 
 An executor is `{ name, needsGuard, run(spec) -> result }`. `external` runs a command with `EXPERIENCE_ARM_SPEC` (path to `arm.json`) and `EXPERIENCE_ARM_RESULT` (where to write), working directory the arm's folder, no credentials in its environment, a timeout, and the bed's guard and lock around every arm: a Minecraft
-client or live bot, or a bed run in progress, **suspends** the experiment (nothing is played and no result is written; the fork and the arm's spec stay for the next run) instead of competing. A child that outlives the timeout is stopped by the handle this run started, then the tree under that pid on Windows; nothing is stopped by name.
+client or live bot, or a bed run in progress, **suspends** the experiment (nothing is played and no result is written; the fork and the arm's spec stay for the next run) instead of competing. While the external command runs, the harness checks for live play every 30 seconds. Detection or timeout aborts the arm. The harness stops only its own child by handle and waits for closure before releasing the lock. A custom command must manage its own descendants. Use trusted executors only. The environment passes through selected system settings and the arm paths. A failed exit discards any result. Reports identify synthetic data and reject mixed executors.
 
 `spec`: `pairId, arm, probe, stage, limitSeconds, botRandom, build { commit, digest, dir }, stateDir, worldDir | null, newWorld | null, scratchDir, expected { inventory, worldKey, stateTreeHash, blocks, worldTreeHash }`. The executor must install `stateDir` as the bot's `brain/state` **verbatim** (no seed files on top, no extra file),
 play the frozen build for the limit, and write `{ schema: 1, pairId, arm, probe, status, limitSeconds, seconds, build { commit, digest, digestAfter }, start { inventory, worldKey, stateTreeHash, blocks? }, events: [{ t, kind, ... }] }`. The harness adds what only it can know (`harness.*`) and decides what counts.
@@ -84,7 +84,7 @@ play the frozen build for the limit, and write `{ schema: 1, pairId, arm, probe,
 ## Reproduction
 
 ```
-cd <repo> && node --test test/offline.experience.test.js          # 37 tests
+cd <repo> && node --test test/offline.experience.test.js          # 40 tests
 node tools/offline/experience.js demo --effect positive            # synthetic: a mix of helped, hurt and null, by construction
 node tools/offline/experience.js demo --effect null                # synthetic: nothing helped; the report must say so
 node tools/offline/experience.js demo --effect negative --keep C:/tmp/exp-demo     # keep the folder to read forks/, results/, report.md
@@ -95,7 +95,7 @@ A real run, once the gaps below are closed (each step is a separate command and 
 
 ## Tested (synthetic only)
 
-37 tests: sign test values and Holm; every reading's rule; each measure from hand-made events (censoring, repeated failures, correction time); events and results validated; the frozen-build digest (code changes it, docs and `node_modules` do not); the source read-only (a live lock, a doctored manifest, a damaged file and a foreign folder are refused; nothing written); first-life state; a fork's two arms
+40 tests: sign test values and Holm; every reading's rule; each measure from hand-made events (censoring, repeated failures, correction time); events and results validated; the frozen-build digest (code changes it, docs and `node_modules` do not); the source read-only (a live lock, a doctored manifest, a damaged file and a foreign folder are refused; nothing written); first-life state; a fork's two arms
 (same world bytes, same bag from the player file, retained = checkpoint, reset = first life); the audit catching a copied file, a renamed copy, an edited first-life file, a one-byte world difference, a link between arms; a same-size corrupted checkpoint byte (refused, no leftover); disk and size limits; a new-world probe; the placebo pair; the plan (unsafe folders, duplicates, mismatched commit, determinism,
 tamper detection, training-build flags); the end-to-end run with a positive, null and negative model (verdicts `helped / null / hurt` exactly as built, nothing promoted, nothing hidden); inconclusive with 3 clusters; retained-only measures; **injected defects** (learned state in the reset arm, a memory from nowhere, a different bag, a different world, a different block count,
 a build that changes mid-arm, an aborted arm, a corrupt event log, missing results, no exposure, an unexpected training build); a source edited before or during the run, an edited plan; no write into the sources across all of it; the guard and the lock; the environment; an external child process, a timeout, a failing child; resume; the CLI; scope.

@@ -46,7 +46,10 @@ function pickExecutor() {
 }
 
 function printReport(rep) {
-  const bad = !rep.validity.planIntact || !rep.validity.frozenBuild.ok || !rep.validity.sourcesUnmodified.ok || !rep.validity.forkAudits.ok || rep.probes.some(p => p.invalid.length)
+  const executors = rep.validity.executors
+  log('Executors: ' + (executors.join(', ') || 'none'))
+  if (executors.some(x => /synthetic/i.test(x))) log('SYNTHETIC data. No gameplay conclusions.')
+  const bad = executors.length > 1 || executors.includes('unknown') || !rep.validity.planIntact || !rep.validity.frozenBuild.ok || !rep.validity.sourcesUnmodified.ok || !rep.validity.forkAudits.ok || rep.probes.some(p => p.invalid.length)
   for (const p of rep.probes) {
     const m = p.measures.find(x => x.role === 'primary')
     log(`${p.id}: ${p.complete}/${p.planned} pairs, ${p.usableClusters}/${p.clusters} clusters; primary ${m.name}: ${m.verdict} (${m.why})`)
