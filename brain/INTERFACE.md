@@ -413,8 +413,8 @@ and the recorder's 120 records a minute is shared; at most 12 skill chains a min
 - **Learning (#451)**: filter `outcome` records on `verified: 'checked'` and `evidence.ran !== false`; `skillV` is bumped whenever a spec's behaviour changes.
 - **The planner's menu**: `S.contract.describe()` returns each spec as the contract's `SkillSpec` (`{ v, id, version, requires, predicts: { text }, verifies, owner }`). The shared schema (`contracts/schema.js`) is **not** changed by this work; `predicts` is free text there,
   the machine-readable prediction travels in each run's `expect`.
-- **Permissions** are preconditions here, not scores: the work zone (`forbidden`), "ask first" for a shared chest (`fetch` refuses anything but crop food unless the caller holds a permission and passes `allowed: true`), and never a private chest
-  (optional `brain/state/private-chests.json`, `[[x, y, z], ...]`; absent = none known). Profiles are not read or changed.
+- **Permissions** are preconditions here, not scores: the work zone (`forbidden`), "ask first" for a shared chest (`fetch` requires `shared: true` for common crop food or explicit permission via `allowed: true`), and never a private chest
+  (optional `brain/state/private-chests.json`, `[[x, y, z], ...]`; absent = none known). Both new storage operations refuse to run when contracts are off or their checks throw. Profiles are not read or changed.
 
 ### Rollback, reload, limits
 

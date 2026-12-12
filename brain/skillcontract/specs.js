@@ -21,7 +21,7 @@ const TIER = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5
 const tierOf = (n) => TIER[String(n).split('_')[0]] || 9
 const CONTAINER = /(^|_)(chest|barrel|shulker_box)$|^trapped_chest$/
 // "Taking from shared chests is fine for common crop food; for anything else ask first" (CLAUDE.md, rules of the shared world)
-const CROP_FOOD = /^(wheat|bread|carrot|potato|baked_potato|beetroot|beetroot_soup|apple|melon_slice|sweet_berries|pumpkin_pie|cookie)$/
+const { CROP_FOOD } = require('../memory/world/rules')
 const clamp01 = (x) => Math.max(0, Math.min(1, x))
 const sum = (o) => Object.values(o || {}).reduce((s, x) => s + x, 0)
 
@@ -221,12 +221,13 @@ function makeSpecs(env = {}) {
     requires: ['container:reachable', 'permission:take'],
     predicts: 'the bag gains the items and the container loses them',
     verifies: ['world', 'inventory'],
-    check({ pos, items, allowed }) {
+    check({ pos, items, allowed, shared }) {
       const names = (items || []).map(i => i && i.name).filter(Boolean)
       if (!names.length) return { ok: true, skip: true }
       // never a private chest; and only common crop food from a shared one unless the caller holds a permission (Walter's rule 4 and "ask first")
       if (env.isPrivate && env.isPrivate(pos)) return reject('forbidden', { why: 'a private chest is never taken from', note: 'private chest: never' })
-      if (!allowed && !names.every(n => CROP_FOOD.test(n))) return reject('forbidden', { why: 'only common crop food may be taken from a shared chest unasked', note: `ask before taking ${names.filter(n => !CROP_FOOD.test(n)).slice(0, 3).join(', ')}` })
+      if (allowed !== true && !names.every(n => CROP_FOOD.test(n))) return reject('forbidden', { why: 'only common crop food may be taken from a shared chest unasked', note: `ask before taking ${names.filter(n => !CROP_FOOD.test(n)).slice(0, 3).join(', ')}` })
+      if (allowed !== true && shared !== true) return reject('forbidden', { why: 'confirm the chest is shared before taking food' })
       const bad = boxCheck(pos, 'fetch'); if (bad) return bad
       const want = {}
       for (const it of items) if (it && it.name) want[it.name] = it.count > 0 ? it.count : 1

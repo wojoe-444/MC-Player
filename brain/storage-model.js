@@ -157,12 +157,12 @@ function reservedKeys(rooms) {
   return s
 }
 // From the registry file (all worlds: coordinates of two worlds never meet in practice). Cached for `ttl` ms by the caller's closure.
-function reservedFromFile(file) {
+function reservedFromFile(file, { strict = false } = {}) {
   try {
     const reg = JSON.parse(fs.readFileSync(file, 'utf8')), rooms = []
     for (const w of Object.values(reg.worlds || {})) for (const r of w.rooms || []) rooms.push(r)
     return reservedKeys(rooms)
-  } catch { return new Set() }
+  } catch (err) { if (strict && err.code !== 'ENOENT') throw err; return new Set() }
 }
 function makeReserved(file, ttl = 15000, now = Date.now) {
   let at = -Infinity, set = new Set()

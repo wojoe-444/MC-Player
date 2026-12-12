@@ -165,7 +165,7 @@ test('S.store / S.fetch: unreachable chest, ask-first items, crop food, private 
   t.S.canSee = () => true
   assert.strictEqual(await t.S.fetch([2, 64, 0], [{ name: 'diamond', count: 3 }]), 0); assert.strictEqual(t.S.contract.last('fetch').code, 'forbidden')
   assert.strictEqual(t.bag.diamond, undefined)
-  assert.strictEqual(await t.S.fetch([2, 64, 0], [{ name: 'bread', count: 4 }]), 4); assert.strictEqual(t.bag.bread, 4)
+  assert.strictEqual(await t.S.fetch([2, 64, 0], [{ name: 'bread', count: 4 }], { shared: true }), 4); assert.strictEqual(t.bag.bread, 4)
   assert.strictEqual(t.S.contract.last('fetch').status, 'success'); assert.deepStrictEqual(t.S.contract.last('fetch').evidence.box, { bread: -4 })
   const p = storeRig({}, {}, { bread: 4 })
   fs.writeFileSync(path.join(p.dir, 'private-chests.json'), JSON.stringify([[2, 64, 0]]))
@@ -185,4 +185,16 @@ test('the menu: S.contract.describe() lists the six skills as SkillSpecs', () =>
   const d = S.contract.describe()
   assert.deepStrictEqual(d.map(x => x.id), ['goto', 'gather', 'craft', 'smelt', 'store', 'fetch'])
   assert.ok(d.every(x => x.v === 1 && x.requires.length && x.verifies.length))
+})
+
+test('fetch fails closed on unknown ownership, bad policy data and rollback', async () => {
+  const t = storeRig({}, {}, { bread: 5 })
+  const take = opts => t.S.fetch([2, 64, 0], [{ name: 'bread', count: 1 }], opts)
+  assert.strictEqual(await take({}), 0)
+  assert.strictEqual(await take({ allowed: 'false' }), 0)
+  fs.writeFileSync(path.join(t.dir, 'private-chests.json'), '{')
+  assert.strictEqual(await take({ allowed: true }), 0)
+  t.S.contract.off = true
+  assert.strictEqual(await take({ allowed: true }), 0)
+  assert.strictEqual(t.box.contents.bread, 5)
 })

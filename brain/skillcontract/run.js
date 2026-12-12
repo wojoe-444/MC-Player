@@ -87,13 +87,17 @@ function createContract({ specs, view, trace = () => null, enabled = () => true,
    */
   async function run(id, args, exec, { caller } = {}) {
     const spec = specs[id]
-    if (!spec || !enabled()) return { value: await exec({ note() {} }), result: null }
+    const storage = id === 'fetch' || id === 'store'
+    if (!spec || !enabled()) return { value: storage ? 0 : await exec({ note() {} }), result: null }
     counts.runs++
     const key = scopeNow()
     // ---- preflight ----
     let pre
-    try { pre = spec.check(args) } catch (e) { counts.failOpen++; log('SKILLCONTRACT', `${id}.check failed open: ${e && e.message}`); pre = { ok: true } }
-    if (pre && pre.skip) return { value: await exec({ note() {} }), result: null }
+    try { pre = spec.check(args) } catch (e) {
+      if (storage) pre = { ok: false, code: 'forbidden', why: 'storage checks unavailable', recover: { kind: 'ask' } }
+      else { counts.failOpen++; log('SKILLCONTRACT', id + '.check failed open: ' + e.message); pre = { ok: true } }
+    }
+    if (pre && pre.skip) return { value: storage ? 0 : await exec({ note() {} }), result: null }
     if (pre && pre.ok === false) {
       counts.rejected++
       const res = { v: 1, skill: id, skillV: spec.version, stage: 'preflight', ok: false, ran: false, status: 'failure', verified: 'none', code: pre.code, why: pre.why, need: pre.need, have: pre.have, missing: pre.missing, recover: pre.recover, ms: 0, at: now(), caller }

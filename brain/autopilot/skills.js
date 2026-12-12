@@ -960,9 +960,14 @@ module.exports = function makeSkills({ bot, api, log }) {
     const blockMemo = new Map()
     const blocksMatching = (what) => { const k = String(what); if (!blockMemo.has(k)) blockMemo.set(k, mcData.blocksArray.filter(b => (what instanceof RegExp ? what.test(b.name) : Array.isArray(what) ? what.includes(b.name) : false))); return blockMemo.get(k) }
     const asVec = (p) => !p ? null : Array.isArray(p) ? v(p[0], p[1], p[2]) : (p.position ? p.position : p.x != null ? v(p.x, p.y, p.z) : null)
-    let privAt = 0, privCache = []
-    // brain/state/private-chests.json: [[x, y, z], ...] (optional): chests that are the bot's own private store; S.fetch never takes from them
-    S.privateChests = () => { if (Date.now() - privAt > 10000) { privAt = Date.now(); try { privCache = JSON.parse(fs.readFileSync(api.statePath('private-chests.json'), 'utf8')) } catch { privCache = [] } } return Array.isArray(privCache) ? privCache : [] }
+    const registryFile = process.env.BOT_REGISTRY || require('path').join(__dirname, '..', '..', '..', 'bot-shared', 'registry.json')
+    S.privateChests = () => {
+      const file = api.statePath('private-chests.json')
+      if (!fs.existsSync(file)) return []
+      const list = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!Array.isArray(list) || !list.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger))) throw new Error('invalid private chest list')
+      return list
+    }
     const env = {
       mc: mcData, inv: invCounts, freeSlots: () => bot.inventory.emptySlotCount(),
       pos: () => { const p = bot.entity && bot.entity.position; return p ? [p.x, p.y, p.z] : null },
@@ -978,7 +983,20 @@ module.exports = function makeSkills({ bot, api, log }) {
       zoneRefuses: (tg) => S.zoneRefuses(tg),
       arrived: (g) => { try { if (g && g.constructor && g.constructor.name === 'GoalLookAtBlock' && g.pos) return bot.entity.position.distanceTo(v(g.pos.x + 0.5, g.pos.y + 0.5, g.pos.z + 0.5)) <= 4.6; if (g && typeof g.isEnd === 'function') return !!g.isEnd(S.flo(bot.entity.position)) } catch {} return null },
       container: (p) => { const pv = asVec(p); if (!pv) return null; const b = S.block(pv); if (!b) return null; return { name: b.name, inReach: reachOk(b), canSee: S.canSee(b), dist: S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) } },
-      isPrivate: (p) => { const pv = asVec(p); return !!pv && S.privateChests().some(q => q && q[0] === pv.x && q[1] === pv.y && q[2] === pv.z) }
+      isPrivate: (p) => {
+        const pv = asVec(p)
+        if (!pv) return true
+        const reserved = require('../storage-model').reservedFromFile(registryFile, { strict: true })
+        const privateKeys = new Set(S.privateChests().map(q => q.join(',')))
+        const blocked = q => reserved.has([q.x, q.y, q.z].join(',')) || privateKeys.has([q.x, q.y, q.z].join(','))
+        if (blocked(pv)) return true
+        const b = S.block(pv)
+        // A double chest exposes both halves in one window.
+        if (b && /^(trapped_)?chest$/.test(b.name) && b.getProperties?.().type !== 'single') {
+          return [[1,0],[-1,0],[0,1],[0,-1]].some(([x,z]) => blocked(v(pv.x+x,pv.y,pv.z+z)))
+        }
+        return false
+      }
     }
     const specs = SC.makeSpecs(env)
     specs.smelt.fuelNames = () => FUEL
@@ -1028,7 +1046,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     })
     // take the listed items out of a chest in reach and in view. Refused before the walk unless it is common crop food from a shared chest, or the caller holds a permission
     // ({ allowed: true }); never from a private chest (brain/state/private-chests.json). -> how many items came out.
-    S.fetch = (where, items, { allowed = false } = {}) => via('fetch', { pos: where, items, allowed }, async (ctl) => {
+    S.fetch = (where, items, { allowed = false, shared = false } = {}) => via('fetch', { pos: where, items, allowed, shared }, async (ctl) => {
       const b = S.block(asVec(where)); if (!b) return 0
       S.closeWindows()
       let box; try { box = await openBox(b) } catch (e) { log('FETCH_OPEN_FAIL', e.message); return 0 }
