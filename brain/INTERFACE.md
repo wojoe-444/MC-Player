@@ -434,3 +434,28 @@ After a step the runtime reads `S.contract.history()` for the results stamped du
 (an item it named, a route of 16+ blocks, the terrain at the same place) or its time limit passes (5 to 60 minutes, escalating once). Survival steps, free time and synthetic steps are never held.
 Opt-in and reversible: `AUTOPILOT_RETRY=on|shadow|off` or `brain/state/retry-on|retry-shadow|retry-off` (off wins; default off = nothing read, held or written); `G.retry.status()` / `setMode` / `release` from the eval channel.
 Checkpoint `brain/state/autopilot-retry.json`. Not changed: `skillcontract/`, `skills.js`, `brain/memory`, the step bodies. See `docs/RETRY.md` for the rules, bounds, evidence and what is not proven.
+
+## 18. Skill learning: cost, reliability and yield from verified attempts (v1; issue #451, roadmap #439)
+
+`brain/skilllearn/` is a **library** like `brain/skillcontract/` (no scheduler task, no `meta.json`). It watches the contract of section 16 through one read-only hook and keeps, per skill and context, what the bot's own measured attempts say about
+success, time and yield. Full description, evidence and limits: **docs/SKILL-LEARNING.md**.
+
+```
+skill contract run()  --observe.start / observe.end-->  learner  -->  model (skill > subject > context > site)  -->  S.learn.estimate / S.learn.recommend   (advisory data; nothing in play reads it)
+```
+
+| piece | what |
+|---|---|
+| `createContract({ observe })` (skillcontract/run.js) | optional `{ start(info) -> token, end(token, info) }`; `end` also runs for a rejection (token null) and for a cancelled run (before the rethrow). Never awaited; a throw is swallowed; absent = no change |
+| `gather`'s check context (specs.js) | adds `seen` (matching blocks in view) and `anchor` (the nearest, floored) so the learner knows how rich the site is and where it is |
+| `S.learn` (autopilot/skills.js) | `estimate(q)`, `recommend(candidates)`, `status()`, `reset({ skill?, subject? })`, `siteChanged(id)`, `off`, `handle` |
+| files | `api.statePath('skilllearn')/<world>/<player>.json`, only with a real world and player id (api.worldId / BOT_WORLD_ID / level.dat; profile or account name); otherwise memory only, nothing written |
+
+**What may teach it:** `verified: 'checked'`, `ran: true`, status `success` / `partial` / `failure`, not blocked by a precondition that stopped holding (`no-room`, `missing-tool`, ...). Rejections, `self` outcomes, `unknown`, blocked calls and trivial walks are counted, not learned from.
+Interrupted attempts (`aborted`, restarts, lost calls) are never a success or a failure; their measured gain feeds `yieldPerMin`. This is the "learner must not count `ran: false`" rule of section 16.
+
+**What it must never do:** decide, rank past a rule, or touch permissions. `recommend` removes every candidate that fails the immutable rules (flags `forbidden`, `private`, `ask` unless `permission: 'granted'`, `freeTime`, `unsafe`, `unfair`, `placesOrBreaks`) or the skill's own
+side-effect-free preflight BEFORE it scores anything; with sparse evidence or a close call the advice is `no-preference` and the caller's order stands.
+
+**Rollback (no restart):** `BRAIN_SKILLLEARN=off`, an empty `brain/state/skilllearn-off`, or `S.learn.off = true`. **Hot reload:** `skills.js` drops `brain/skilllearn/` from `require.cache` at every build and disposes the previous learner (which flushes its file).
+**Not proven:** fixtures only (no isolated-bed run yet); the estimates are not used by any step, goal or mission.

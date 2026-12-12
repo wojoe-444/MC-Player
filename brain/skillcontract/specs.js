@@ -80,9 +80,11 @@ function makeSpecs(env = {}) {
       const blocks = env.blocksMatching ? env.blocksMatching(what) : null
       const have = inv()
       const free = env.freeSlots ? env.freeSlots() : null
+      let seenN, anchor      // context for the learner (brain/skilllearn, #451): how many matching blocks are in view, and where the nearest one is
       if (free != null && free <= 1) return reject('no-room', { have: { freeSlots: free }, need: { freeSlots: 2 } })
       if (env.visibleTargets) {
         const seen = env.visibleTargets(what, opts || {})
+        if (seen) { seenN = seen.length; const p = seen[0] && seen[0].position; if (p && [p.x, p.y, p.z].every(Number.isFinite)) anchor = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)] }
         if (seen && !seen.length) return reject('no-target', { why: 'none of the matching blocks is in view' })
         // tool: the rule S.mine applies to each block (a block with a harvest list drops nothing without one of those tools), applied to what is actually in view before the walk, not after it
         if (seen && seen.length) {
@@ -95,7 +97,7 @@ function makeSpecs(env = {}) {
           }
         }
       }
-      return { ok: true, ctx: { drops: dropsOf(blocks || []) } }
+      return { ok: true, ctx: { drops: dropsOf(blocks || []), seen: seenN, anchor } }
     },
     predict({ count }, before, ctx) { const d = ctx && ctx.drops || []; return d.length ? { gain: { [d.slice(0, 3).join('|')]: count } } : { gain: 'drops unknown' } },
     claim: (value) => ({ ok: value > 0, amount: Number(value) || 0 }),
