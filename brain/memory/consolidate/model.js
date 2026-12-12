@@ -114,23 +114,25 @@ function createExperience({ store, world, player, now = Date.now, log = () => {}
 
   // ---------- promises: kept across restarts and caps ----------
   const promiseId = (to, text) => 'pm-' + T.h(`${to}|${T.reasonKey(text)}`)
-  function promiseMake({ text, to = 'walter', due = null, vis = 'private', at = nowT(), ev = null, src = 'self' }) {
+  function promiseMake({ text, to = 'walter', due = null, vis = 'private', at = nowT(), ev = null, src = 'self', need = null }) {
     const body = T.redact(text, 200), who = String(to == null ? '' : to).toLowerCase().trim()
     if (body.length < 4) return reject('a promise needs words')
     if (!OWNERS.test(who)) return reject('a promise needs a plain name of who it is made to')
     const id = promiseId(who, body), e = ev || evidence({ src: 'direct', k: 'promise', at, text: body })
+    // need (optional, issue #463): the units this promise commits, { item, n }, so whoever offers that item can see what is already spoken for. A malformed one is dropped, never guessed.
+    const nd = need && typeof need === 'object' && /^[a-z0-9_]{1,48}$/.test(String(need.item)) && Number.isSafeInteger(need.n) && need.n > 0 && need.n <= 100000 ? { item: String(need.item), n: need.n } : null
     let p = D.promises[id]
     if (p) {
       if (p.status === 'open') { p.n++; pushEv(p, e); if (Number.isFinite(due) && (!p.due || due > p.due)) p.due = due; touch(); return { ok: true, id, again: true } }
       p.hist.unshift({ status: p.status, closed: p.closed, why: p.why }); p.hist.length = Math.min(p.hist.length, caps.hist)
-      Object.assign(p, { status: 'open', made: at, closed: null, why: null, due: Number.isFinite(due) ? due : null, n: p.n + 1 }); pushEv(p, e); touch(); return { ok: true, id, reopened: true }
+      Object.assign(p, { text: body, status: 'open', made: at, closed: null, why: null, due: Number.isFinite(due) ? due : null, n: p.n + 1 }); if (nd) p.need = nd; else delete p.need; pushEv(p, e); touch(); return { ok: true, id, reopened: true }
     }
     if (Object.keys(D.promises).length >= caps.promises) {
       const closed = Object.values(D.promises).filter(x => x.status !== 'open').sort((a, b) => (a.closed || 0) - (b.closed || 0))
       if (!closed.length) return reject('every promise slot holds an open promise: keep, break or release one first', 'promiseCap')       // an open promise is never dropped to make room
       delete D.promises[closed[0].id]
     }
-    D.promises[id] = { id, text: body, to: who, made: at, due: Number.isFinite(due) ? due : null, status: 'open', closed: null, why: null, src, vis: vis === 'shared' ? 'shared' : 'private', n: 1, ev: [e], hist: [] }
+    D.promises[id] = { id, text: body, to: who, made: at, due: Number.isFinite(due) ? due : null, status: 'open', closed: null, why: null, src, vis: vis === 'shared' ? 'shared' : 'private', n: 1, ev: [e], hist: [], ...(nd ? { need: nd } : {}) }
     touch(); return { ok: true, id }
   }
   function promiseClose(ref, status, why, at = nowT(), ev = null) {
@@ -148,7 +150,7 @@ function createExperience({ store, world, player, now = Date.now, log = () => {}
     const open = Object.values(D.promises).filter(p => p.status === 'open'), k = T.reasonKey(s)
     return open.find(p => T.reasonKey(p.text) === k) || open.find(p => p.text.toLowerCase().includes(s.toLowerCase().trim())) || Object.values(D.promises).find(p => T.reasonKey(p.text) === k) || null
   }
-  const promiseView = (p, t = nowT()) => ({ id: p.id, text: p.text, to: p.to, made: p.made, due: p.due, status: p.status, overdue: p.status === 'open' && p.due != null && t > p.due, closed: p.closed, why: p.why, vis: p.vis, n: p.n, ev: p.ev.slice(), hist: p.hist.slice() })
+  const promiseView = (p, t = nowT()) => ({ id: p.id, text: p.text, to: p.to, made: p.made, due: p.due, status: p.status, overdue: p.status === 'open' && p.due != null && t > p.due, closed: p.closed, why: p.why, vis: p.vis, n: p.n, ev: p.ev.slice(), hist: p.hist.slice(), ...(p.need ? { need: { ...p.need } } : {}) })
   function promises(q = {}) {
     const t = nowT(), want = q.status || null
     return Object.values(D.promises).filter(p => (!want || p.status === want) && (!q.to || p.to === String(q.to).toLowerCase())).sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || (a.due ?? Infinity) - (b.due ?? Infinity) || b.made - a.made).map(p => promiseView(p, t))

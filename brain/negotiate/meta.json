@@ -1,0 +1,9 @@
+{
+  "name": "negotiate",
+  "version": 1,
+  "kind": "interface",
+  "summary": "Opt-in teammate trading over the shared board (issue #463): requests, full or partial counteroffers from what is really spare, acceptance, refusal, cancellation and a hand-over verified by both bags, each side keeping its own promise in its own memory. Off unless BOT_NEGOTIATE=1 and the board (BOT_BOARD_*) is on; then bot._negotiate is the door, the commands 'trade status', 'ask <mate> for <n> <item>', 'offer <n> <item> to <mate>', 'cancel trade' and 'trade handover' exist, and the pilot gets two options (trade-ask, trade-handover). Speaks only about its own acts, under a chat budget. It never moves, digs or places; the hand-over only tosses the agreed number at a teammate already within reach and in sight.",
+  "requires": ["board", "memory"],
+  "provides": ["negotiate"],
+  "claims": []
+}

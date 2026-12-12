@@ -32,20 +32,22 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 // bot: one profile id (the shape every campaign had: its fingerprint is unchanged), or bots: two or more (issue #461: Ozo and Smeo in one world)
 // board (issue #462): true only for a campaign created with --board, and then part of the config, so a campaign's board setting cannot change silently; absent otherwise (earlier fingerprints are unchanged)
-function configOf({ sc, world, plan, bot, bots, board }) {
+// negotiate (issue #463): true only for a campaign created with --board --negotiate: both bots then load brain/negotiate (BOT_NEGOTIATE=1); recorded in the config for the same reason as the board
+function configOf({ sc, world, plan, bot, bots, board, negotiate }) {
   const w = { id: world.id, seed: world.seed, terrain: world.terrain }
   if (world.ores) w.ores = world.ores
   const many = Array.isArray(bots) && bots.length > 1
-  return { kind: 'offline-bed-campaign', scenario: sc.name, fixture: plan.fixtureHash, world: w, ...(many ? { bots: [...bots] } : { bot: Array.isArray(bots) && bots.length === 1 ? bots[0] : bot }), ...(board ? { board: true } : {}) }
+  return { kind: 'offline-bed-campaign', scenario: sc.name, fixture: plan.fixtureHash, world: w, ...(many ? { bots: [...bots] } : { bot: Array.isArray(bots) && bots.length === 1 ? bots[0] : bot }), ...(board ? { board: true } : {}), ...(board && negotiate ? { negotiate: true } : {}) }
 }
 // the profile ids a campaign's config names, in the order it names them
 const botsOf = (config) => config && Array.isArray(config.bots) && config.bots.length ? [...config.bots] : config && config.bot ? [config.bot] : []
 
 // agents: [{ id, username }] (lib/agents.js roster). Legacy shape: bot + username.
-function create(store, name, { sc, world, plan, bot, bots, username, agents, board }) {
+function create(store, name, { sc, world, plan, bot, bots, username, agents, board, negotiate }) {
   const list = agents || [{ id: bot, username }]
   if (board && list.length < 2) return fail('invalid', 'a shared board needs two agents (--bot ozo,smeo)')
-  return store.create(name, { world: { seed: world.seed, gameVersion: GAME_VERSION, levelName: LEVEL_NAME, terrain: world.terrain }, agents: list.map(a => ({ id: a.id, username: a.username })), config: configOf({ sc, world, plan, bot: list[0].id, bots: bots || (list.length > 1 ? list.map(a => a.id) : undefined), board }) })
+  if (negotiate && !board) return fail('invalid', 'negotiating needs the shared board (--board --negotiate)')
+  return store.create(name, { world: { seed: world.seed, gameVersion: GAME_VERSION, levelName: LEVEL_NAME, terrain: world.terrain }, agents: list.map(a => ({ id: a.id, username: a.username })), config: configOf({ sc, world, plan, bot: list[0].id, bots: bots || (list.length > 1 ? list.map(a => a.id) : undefined), board, negotiate }) })
 }
 
 const pathsOf = (store, name) => { const dir = path.join(store.root, name); return { dir, lock: path.join(dir, 'segment.lock'), open: path.join(dir, 'segment-open.json'), stop: path.join(dir, 'stop-request.json'), restart: path.join(dir, 'restart-request.json'), log: path.join(dir, 'segments.jsonl') } }
