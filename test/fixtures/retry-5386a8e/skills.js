@@ -1,0 +1,1104 @@
+// brain/autopilot/skills.js: the body skills of the self-playing bot (walk, dig, craft, smelt, hunt, tunnel).
+// Survival-legit: blocks are only chosen when a player standing here could see them (clear ray from the eye); nothing is found "through" stone.
+// Digging/placing is allowed here (Walter started a fresh world and asked the bot to play on its own).
+const { Vec3 } = require('vec3')
+const { Movements, goals } = require('mineflayer-pathfinder')
+const los = require('../los')
+const { holderOf, markPlacing } = require('../reflexes')
+const { isSoil } = require('../treefarm/trees')
+
+const AIR = /^(air|cave_air|void_air)$/
+const LOG_RE = /_(log|stem|hyphae|wood)$/
+const PLANK_RE = /_planks$/
+const ORE_RE = /_ore$/
+const CANT_BREAK = /planks|brick|glass|_door|fence|slab|stairs|chest|barrel|furnace|_bed$|crafting_table|_wall$|lantern|banner|sign|bookshelf|rail|obsidian|bedrock|spawner|torch|ladder|scaffolding|sea_lantern|beacon|shulker|anvil|enchanting|brewing|cauldron|campfire|hopper|piston|lever|button|pressure_plate|trapdoor|concrete|terracotta|carpet|wool/
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+const HORIZ = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+const FOOD_VALUE = { dried_kelp: 1, cooked_beef: 8, cooked_porkchop: 8, cooked_mutton: 6, cooked_chicken: 6, cooked_rabbit: 5, cooked_cod: 5, cooked_salmon: 6, bread: 5, baked_potato: 5, apple: 4, carrot: 3, golden_carrot: 6, melon_slice: 2, sweet_berries: 2, beetroot: 1, cookie: 2, pumpkin_pie: 8, mushroom_stew: 6, rabbit_stew: 10, beef: 3, porkchop: 3, mutton: 2, chicken: 2, rabbit: 3, cod: 2, salmon: 2, potato: 1 }
+const RAW_MEAT = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cod', 'salmon', 'potato']
+const SMELT_OF = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', potato: 'baked_potato', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone', sand: 'glass', oak_log: 'charcoal', spruce_log: 'charcoal', birch_log: 'charcoal', jungle_log: 'charcoal', acacia_log: 'charcoal', dark_oak_log: 'charcoal', mangrove_log: 'charcoal', cherry_log: 'charcoal' }
+const FUEL = ['coal', 'charcoal', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks', 'bamboo_planks', 'oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log', 'stick']
+const FUEL_ITEMS = { coal: 8, charcoal: 8, stick: 0.5 }  // items smelted per fuel item (planks/logs 1.5/1.5)
+const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|creeper|spider|cave_spider|enderman|witch|pillager|vindicator|slime|phantom|silverfish|blaze|ghast|piglin_brute|hoglin|zoglin|wither_skeleton|magma_cube|evoker|ravager|vex|warden|bogged|breeze)$/
+const PASSIVE_FOOD = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit' }
+
+module.exports = function makeSkills({ bot, api, log }) {
+  // brain/skillcontract is a plain library, not a module folder: drop it from the require cache with each rebuild so `ap.reload()` also picks up edits there
+  { const sep = require('path').sep; for (const name of ['skillcontract', 'skilllearn']) { const tag = `${sep}brain${sep}${name}${sep}`; for (const k of Object.keys(require.cache)) if (k.includes(tag)) delete require.cache[k] } }     // skilllearn (#451) is a library too
+  const mcData = require('minecraft-data')(bot.version)
+  const { Recipe } = require('prismarine-recipe')(bot.version)
+  const { withPlankVariants } = require('./plankvariants')
+  const S = { bot, ctx: null, mcData, consts: { LOG_RE, PLANK_RE, ORE_RE, FOOD_VALUE, HOSTILE, PASSIVE_FOOD, RAW_MEAT, SMELT_OF }, blacklist: new Map(), stats: { dug: 0, crafted: 0, killed: 0, goto: 0, gotoFail: 0 } }
+  const sleepRaw = (ms) => new Promise(r => setTimeout(r, ms))
+  const now = () => Date.now()
+  const v = (x, y, z) => new Vec3(x, y, z)
+  const flo = (p) => v(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  S.v = v; S.flo = flo; S.key = key; S.goals = goals; S.sleepRaw = sleepRaw
+
+  // ---------- abort plumbing ----------
+  // time box: G.step sets S.stepDeadline; any skill that calls S.check() past it throws StepTimeout, so no single step can hold the bot for long
+  S.check = () => { if (S.ctx) S.ctx.checkpoint(); if (S.stepDeadline && Date.now() > S.stepDeadline) { S.stepDeadline = 0; try { S.stopMoving() } catch {} const e = new Error('step time budget used up'); e.name = 'StepTimeout'; throw e } }
+  // S.ctx is the task context of the autopilot's run loop. A skill called from ANOTHER scheduler task (the husbandry pens crafting fences) used to check the autopilot's
+  // context, which that task had preempted: checkpoint() threw AbortError on the first S.check(), craft swallowed it and returned false, so the craft never ran.
+  // S.withCtx(ctx, fn) runs fn under the caller's own context (null = no task context: plain timers, no checkpoints) and puts the previous one back after.
+  S.withCtx = async (ctx, fn) => { const prev = S.ctx; S.ctx = ctx || null; try { return await fn() } finally { S.ctx = prev } }
+  S.aborted = () => !!(S.ctx && S.ctx.aborted)
+  S.wait = async (ms) => { if (S.ctx) await S.ctx.sleep(ms); else await sleepRaw(ms) }
+  S.isAbort = (e) => !!e && (e.name === 'AbortError' || (S.ctx && S.ctx.aborted))
+  S.progress = (t) => { try { S.ctx && S.ctx.progress && S.ctx.progress(t) } catch {} }
+  S.say = (t) => { try { api.say(t) } catch {} }
+
+  // ---------- blacklist (positions or ids that failed recently) ----------
+  S.ban = (k, ms = 5 * 60000) => S.blacklist.set(String(k), now() + ms)
+  S.banned = (k) => { const t = S.blacklist.get(String(k)); if (!t) return false; if (t < now()) { S.blacklist.delete(String(k)); return false } return true }
+
+  // ---------- inventory ----------
+  S.items = () => bot.inventory.items()
+  S.count = (what) => {
+    let n = 0
+    for (const it of bot.inventory.items()) {
+      if (what instanceof RegExp ? what.test(it.name) : it.name === what) n += it.count
+    }
+    return n
+  }
+  S.has = (name, n = 1) => S.count(name) >= n
+  S.logs = () => S.count(LOG_RE)
+  S.planks = () => S.count(PLANK_RE)
+  S.freeSlots = () => bot.inventory.emptySlotCount()
+  S.foodPoints = () => { let n = 0; for (const it of bot.inventory.items()) { const f = FOOD_VALUE[it.name]; if (f && !RAW_MEAT.includes(it.name)) n += f * it.count } return n }
+  S.rawFood = () => { let n = 0; for (const it of bot.inventory.items()) if (RAW_MEAT.includes(it.name)) n += it.count; return n }
+  S.toolTier = (kind) => { // best tier of a tool kind: 0 none, 1 wooden/golden, 2 stone, 3 iron, 4 diamond, 5 netherite
+    const order = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 }
+    let best = 0
+    for (const it of bot.inventory.items()) { const m = new RegExp(`^(\\w+)_${kind}$`).exec(it.name); if (m && order[m[1]] > best) best = order[m[1]] }
+    return best
+  }
+
+  // ---------- world queries ----------
+  S.block = (p) => { try { return bot.blockAt(p instanceof Vec3 ? p : v(p.x, p.y, p.z)) } catch { return null } }
+  S.name = (p) => { const b = S.block(p); return b ? b.name : null }
+  S.isAir = (b) => !b || AIR.test(b.name)
+  S.isLiquid = (b) => !!b && (b.name === 'water' || b.name === 'lava' || b.name === 'bubble_column')
+  S.passable = (b) => !!b && b.boundingBox === 'empty' && !S.isLiquid(b)
+  S.solid = (b) => !!b && b.boundingBox === 'block' && !S.isLiquid(b)
+  S.eye = () => los.eyeOf(bot)
+  S.canSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
+  S.exposed = (p) => { // a face of this block touches open space (air-like, not liquid)
+    for (const [dx, dy, dz] of SIX) { const b = S.block(v(p.x + dx, p.y + dy, p.z + dz)); if (b && b.boundingBox === 'empty' && !S.isLiquid(b)) return true }
+    return false
+  }
+  // water a tunnel must not open into: the liquid, bubble columns, underwater plants (always water-filled) and any waterlogged block
+  S.isWaterish = (b) => !!b && (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name) || (typeof b.getProperties === 'function' && b.getProperties().waterlogged === true))
+  S.hazardNear = (p, r = 1) => { // lava (or water for tunnels) next to a cell
+    let lava = false, water = false, sculk = false
+    for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+      const b = S.block(v(p.x + dx, p.y + dy, p.z + dz)); if (!b) continue
+      if (b.name === 'lava') lava = true
+      else if (S.isWaterish(b)) water = true
+      else if (/^sculk|^reinforced_deepslate/.test(b.name)) sculk = true
+    }
+    return { lava, water, sculk }
+  }
+  S.blockIds = (re) => mcData.blocksArray.filter(b => (re instanceof RegExp ? re.test(b.name) : re.includes(b.name))).map(b => b.id)
+
+  // Blocks of a kind that the bot can actually SEE from where it stands (exposed face + clear ray). Never an x-ray list.
+  // spawners the bot has actually seen (an exposed face in line of sight, the same rule as ores: never through rock). Kept for good in
+  // G.state.spawners as [x, y, z, firstSeenAt]; mine planning and tunnels keep away from them. Walter 2026-11-06: knowing a spawner is
+  // there is survival-critical (a zombie spawner under home, 184,28,-283, was guessed from 24 zombies behind the rock).
+  S.noteSpawners = (st) => { try {
+    const seen = S.seen(/^spawner$/, { radius: 24, max: 6, needSight: true }); if (!seen.length) return 0
+    st.spawners = st.spawners || []; let n = 0
+    for (const b of seen) { const p = b.position; if (st.spawners.some(q => q[0] === p.x && q[1] === p.y && q[2] === p.z)) continue
+      st.spawners.push([p.x, p.y, p.z, Date.now()]); n++; log('SPAWNER', `spawner seen at ${p}: kept as a hazard`) }
+    return n } catch { return 0 } }
+  S.nearSpawner = (st, p, r = 12) => (st.spawners || []).some(q => Math.hypot(p.x - q[0], p.y - q[1], p.z - q[2]) <= r)
+  S.seen = (what, { radius = 40, max = 60, needSight = true } = {}) => {
+    const ids = S.blockIds(what)
+    if (!ids.length) return []
+    let ps = []
+    // bounded work: big radii and 200 line-of-sight raycasts stalled the event loop for 2-3 s (lag module, wood-stock)
+    try { ps = bot.findBlocks({ matching: ids, maxDistance: Math.min(radius, 40), count: Math.min(120, max * 4) }) } catch { return [] }
+    const me = bot.entity.position
+    const out = []; let losChecks = 0
+    ps.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    for (const p of ps) {
+      if (out.length >= max) break
+      if (S.banned('b' + key(p))) continue
+      if (!S.exposed(p)) continue
+      const b = S.block(p); if (!b) continue
+      if (needSight && ++losChecks > 40) break
+      if (needSight && !S.canSee(b)) continue
+      out.push(b)
+    }
+    return out
+  }
+
+  // ---------- movement ----------
+  function makeMoves(dig) {
+    const mv = new Movements(bot)
+    mv.canDig = !!dig
+    mv.allow1by1towers = !!dig
+    mv.allowParkour = true
+    mv.allowSprinting = true
+    mv.canOpenDoors = true
+    mv.maxDropDown = 4
+    mv.infiniteLiquidDropdownDistance = false
+    mv.liquidCost = 25                      // drowning is the top killer in this world: wade only when there is no other way
+    for (const b of mcData.blocksArray) if (CANT_BREAK.test(b.name)) mv.blocksCantBreak.add(b.id)
+    for (const n of ['cactus', 'sweet_berry_bush', 'magma_block', 'campfire', 'soul_campfire', 'soul_fire', 'powder_snow', 'wither_rose', 'pointed_dripstone', 'fire', 'lava']) {
+      const b = mcData.blocksByName[n]; if (b) mv.blocksToAvoid.add(b.id)
+    }
+    return mv
+  }
+  const moveCache = {}
+  S.setMoves = (dig) => { const k = dig ? 'dig' : 'walk'; if (!moveCache[k]) moveCache[k] = makeMoves(dig); bot.pathfinder.setMovements(moveCache[k]) }
+  S.dropMoveCache = () => { for (const k of Object.keys(moveCache)) delete moveCache[k] }
+
+  S.stopMoving = () => { try { bot.pathfinder.setGoal(null) } catch {} try { bot.clearControlStates() } catch {} }
+
+  // goto: resolves {ok, err}. Never throws except on task abort.
+  // With the nav module loaded this is nav's escalating go-to (brain/nav/reach.js): when the plain path fails it digs, bridges, pillars and
+  // tears walls down (and rebuilds base walls behind it) until it arrives. `ms` is the plain attempt; `maxMs` caps the whole thing;
+  // `escalate: false` keeps it to one plain attempt (item pickup, chasing); `dig: true` skips the plain attempt.
+  S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null } = {}) => {
+    S.check()
+    // always give timers a turn: a caller looping on goals that are already satisfied (nav returns without awaiting a tick) starved the
+    // event loop for two minutes at 14:23 and again at 14:51 (no evals, no reflex timers)
+    await new Promise(r => setImmediate(r))
+    // the breath reflex owns the movement keys while the bot is out of air (a dig under water drowned it at 14:50): wait for it
+    for (let i = 0; i < 40 && (bot._reflexes ? holderOf(bot, 'body') === 'breath' : (bot._breathBusyUntil || 0) > Date.now()); i++) await new Promise(r => setTimeout(r, 500))
+    try { await api.safehand.ensureSafeForMove() } catch {}
+    S.stats.goto++
+    const nav = api.nav && api.nav.goto && api.nav.reach ? api.nav : null        // old nav (no reach.js loaded yet): the legacy path below
+    let r
+    if (nav) {
+      let offAbort = null
+      if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { try { nav.nav.stop('aborted') } catch {} })
+      try {
+        const res = await nav.goto(goal, { label: 'autopilot', ms, escalate, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted: () => S.aborted() })
+        r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
+      } finally { if (offAbort) try { offAbort() } catch {} }
+    } else {
+      S.setMoves(dig)
+      let timer, offAbort = null
+      const guard = new Promise((res) => {
+        timer = setTimeout(() => { S.stopMoving(); res({ ok: false, err: 'timeout' }) }, ms)
+        if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { S.stopMoving(); res({ ok: false, err: 'aborted' }) })
+      })
+      const run = bot.pathfinder.goto(goal).then(() => ({ ok: true }), (e) => ({ ok: false, err: e && e.name || String(e) }))
+      r = await Promise.race([run, guard])
+      clearTimeout(timer); if (offAbort) try { offAbort() } catch {}
+    }
+    if (r.ok) { // the library resolves on an empty path (noPath/timeout) too: check that we really arrived
+      let end = true
+      try { end = !goal.isEnd ? true : nav && nav.nav && nav.nav.satisfied ? nav.nav.satisfied(goal) : !!goal.isEnd(S.flo(bot.entity.position)) } catch {}     // one definition of "arrived": the navigator's
+      if (!end) { r.ok = false; r.err = 'nopath' }
+    }
+    if (!r.ok) { S.stats.gotoFail++; S.stopMoving() }
+    S.check()
+    return r
+  }
+  // The combat reflex (brain/combat) takes the controls when something can hurt us: a walk it interrupted is retried once the fight is over.
+  // Work zone (Walter 2026-11-02, brain/state/zone.json): goals outside the zone are refused unless they bring us closer to it; no digging inside noDig circles.
+  let zoneCache = null, zoneAt = 0
+  S.zone = () => { if (Date.now() - zoneAt > 10000) { zoneAt = Date.now(); try { zoneCache = JSON.parse(require('fs').readFileSync(api.statePath('zone.json'), 'utf8')) } catch { zoneCache = null } } return zoneCache }
+  const goalXZ = (g) => { if (!g) return null; if (g.pos && g.pos.x != null) return { x: g.pos.x, z: g.pos.z }; if (g.x != null && g.z != null) return { x: g.x, z: g.z }; return null }
+  S.inZone = (p) => { const z = S.zone(); if (!z || !z.workZone) return true; const w = z.workZone; return Math.hypot(p.x - w.x, p.z - w.z) <= w.r }
+  // the zone refuses a goal outside it that is not closer to its centre than we are (S.goto below); callers that pick a goal ask here first
+  S.zoneRefuses = (tg) => { const z = S.zone(); if (!z || !z.workZone || S.inZone(tg)) return false; const w = z.workZone, me = bot.entity.position; return Math.hypot(tg.x - w.x, tg.z - w.z) >= Math.hypot(me.x - w.x, me.z - w.z) }
+  // zone.json allow: [{ x0, x1, y0, y1, z0, z1, blocks: 'regex' }]: a job site inside a no-dig area where only those blocks may be broken
+  // (Walter 2026-11-04: Smeo444 harvests his birch farm, logs and leaves only)
+  // mobs inside one of Walter's mob farms (zone.json ignoreMobs boxes) are contained: not a threat for the reflexes unless one is
+  // right next to the bot. Walter 2026-11-06 built a mob farm beside the birch farm; Smeo444 must not panic about the mobs in it.
+  bot._mobIgnored = (e) => { try { const z = S.zone(); if (!z || !z.ignoreMobs || !e || !e.position) return false
+    // while the mob-farm routine works the kill spot, the shaft's mobs are its job alone (it stands within 2.5 of them on purpose)
+    if (!bot._mobFarmWork && bot.entity && e.position.distanceTo(bot.entity.position) < 2.5) return false
+    const p = e.position; return z.ignoreMobs.some(b => p.x >= b.x0 && p.x <= b.x1 + 1 && p.y >= b.y0 && p.y <= b.y1 + 1 && p.z >= b.z0 && p.z <= b.z1 + 1) } catch { return false } }
+  // the bot is at or next to one of Walter's mob farms: no walling in, no torches, no blocks set down there at all
+  bot._nearMobFarm = (m = 6) => { try { const z = S.zone(); if (!z || !z.ignoreMobs || !bot.entity) return false; const p = bot.entity.position
+    return z.ignoreMobs.some(b => p.x >= b.x0 - m && p.x <= b.x1 + 1 + m && p.z >= b.z0 - m && p.z <= b.z1 + 1 + m && p.y >= b.y0 - m && p.y <= b.y1 + 1 + m) } catch { return false } }
+  S.noDigAt = (p, name) => { const z = S.zone(); if (!z || !z.noDig) return false
+    if (name && (z.allow || []).some(a => p.x >= a.x0 && p.x <= a.x1 && p.y >= a.y0 && p.y <= a.y1 && p.z >= a.z0 && p.z <= a.z1 && new RegExp(a.blocks).test(name))) return false
+    return z.noDig.some(c => Math.hypot(p.x - c.x, p.z - c.z) <= c.r) }
+  const gotoBase = S.goto
+  S.goto = async (goal, o = {}) => {
+    const tg = goalXZ(goal)
+    if (tg && S.zoneRefuses(tg)) { log('ZONE', 'refused goto outside the work zone ' + Math.round(tg.x) + ',' + Math.round(tg.z)); return { ok: false, why: 'outside work zone' } }
+    // out of the hillclimber's shelter through a doorway first, and never an escalating go-to from inside it: at 00:45 a no-path to the mine
+    // escalated and dug through the north wall (plan.js defines S.inShelter / S.shelterOut)
+    if (S.inShelter && !o._leaving && S.inShelter(bot.entity.position)) {
+      if (tg && !S.inShelter({ x: tg.x, y: bot.entity.position.y, z: tg.z })) { const out = S.shelterOut && S.shelterOut(); if (out) await S.goto(new goals.GoalNear(out.x, out.y, out.z, 1), { dig: false, ms: 30000, escalate: false, _leaving: true }) }
+      if (S.inShelter(bot.entity.position)) o = { ...o, escalate: false, dig: false }
+    }
+    if (o.dig && S.noDigAt(bot.entity.position)) o = { ...o, dig: false }
+    // the navigator's escalation digs, pillars and towers whatever dig says: never inside a no-dig area (Walter's bases)
+    if (S.noDigAt(bot.entity.position) || (tg && S.noDigAt({ x: tg.x, y: 64, z: tg.z }))) o = { ...o, escalate: false }
+    let r = await gotoBase(goal, o)
+    // like a player: when the exact path fails, get roughly close first (the new view often shows the way: a door, a gap), then try the exact goal once more
+    // the hop keeps the bot's own height: GoalNearXZ is met at any height, so it rode a shaft down to a tunnel under the goal, and the retry climbed back (finding-smeo-light-walk-nopath)
+    // not after a walk the stuck monitor gave up on ('stuck'): that is a stall at this very spot, and a hop along the same line pushes at the same wall again.
+    // A bot 5 to 7 blocks from the goal is already within reach of the hop point, so the hop reports ok without moving and the exact goal is walked again
+    // from there (flag-stuck: two stalls of about 18 s, 36 s with no movement)
+    if (!r.ok && tg && !o._closer && r.err !== 'stuck') {
+      const d = Math.hypot(tg.x - bot.entity.position.x, tg.z - bot.entity.position.z)
+      if (d > 5 && d < 200) {
+        const me = bot.entity.position, f = Math.max(0, (d - 4) / d)
+        const mid = { x: Math.round(me.x + (tg.x - me.x) * f), z: Math.round(me.z + (tg.z - me.z) * f) }
+        const r1 = await gotoBase(new goals.GoalNear(mid.x, Math.floor(me.y), mid.z, 3), { ...o, ms: Math.min(o.ms || 45000, 45000) })
+        if (r1.ok || Math.hypot(tg.x - bot.entity.position.x, tg.z - bot.entity.position.z) < d - 2) r = await gotoBase(goal, { ...o, _closer: true })
+      }
+    }
+    // a look-at goal raycasts every candidate cell and timed out among bushes and clutter (the berries starved the bot): standing within
+    // 2 blocks is within reach, so fall back to that
+    if (!r.ok && goal && goal.constructor && goal.constructor.name === 'GoalLookAtBlock' && goal.pos && !o._near) {
+      const gp = goal.pos
+      if (bot.entity.position.distanceTo(gp.offset(0.5, 0.5, 0.5)) > 4.2) { const r2 = await gotoBase(new goals.GoalNear(gp.x, gp.y, gp.z, 2), { ...o, _near: true }); if (r2.ok) r = r2 }
+      else r = { ok: true }
+    }
+    for (let i = 0; i < 3 && !r.ok; i++) {
+      const c = bot._combat
+      if (!(c && c.engaged())) break
+      const t0 = Date.now()
+      while (c.engaged() && Date.now() - t0 < 20000) { S.check(); await sleepRaw(300) }
+      r = await gotoBase(goal, o)
+    }
+    return r
+  }
+  S.gotoNear = (p, r = 2, o = {}) => S.goto(new goals.GoalNear(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z), r), o)
+
+  // ---------- tools & digging ----------
+  S.canHarvest = (block) => {
+    if (!block.harvestTools) return true
+    for (const it of bot.inventory.items()) if (block.harvestTools[it.type]) return true
+    return false
+  }
+  // The minimum tool that does the job (Walter 2026-11-10, Act 2): of the tools that can harvest the block and beat the bare hand, the lowest
+  // tier wins, stone first; wood and gold only when nothing else will do; never a sword on blocks. Until diamond gear with Mending is in hand
+  // this keeps iron and diamond for the ores that need them (S.equipFor picked the fastest tool: 23 tool_tier flags in 5 minutes).
+  S.toolFor = (block) => {
+    let hand = Infinity
+    try { hand = block.digTime(null, false, false, false, [], []) } catch {}
+    const best = require('../motor/tooltier').minimumTool(block, bot.inventory.items())      // the one definition of "minimum tool" (brain/motor/tooltier.js)
+    let bt = Infinity
+    if (best) { try { bt = block.digTime(best.type, false, false, false, [], []) } catch {} }
+    return { best, bt, hand }
+  }
+  // the pathfinder's own digging picks its tool here too
+  try { if (bot.pathfinder && !bot.pathfinder._minTier) { bot.pathfinder._minTier = true; bot.pathfinder.bestHarvestTool = (b) => { try { return S.toolFor(b).best } catch { return null } } } } catch {}
+  S.equipFor = async (block) => {
+    const { best, bt, hand } = S.toolFor(block)
+    if (block.harvestTools && !best) return false
+    if (best && bt < hand) { if (!bot.heldItem || bot.heldItem.type !== best.type) await bot.equip(best, 'hand').catch(() => {}) }
+    else if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
+    return true
+  }
+  const reachOk = (b) => S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) <= 4.6
+
+  // First solid block on the ray from the eye to the centre of target (what the crosshair would hit).
+  S.firstHit = (target) => {
+    const eye = S.eye(), c = v(target.x + 0.5, target.y + 0.5, target.z + 0.5)
+    const d = c.minus(eye), dist = d.norm()
+    if (dist < 1e-6) return null
+    try { return bot.world.raycast(eye, d.scaled(1 / dist), dist + 0.5) || null } catch { return null }
+  }
+
+  // Dig a block that is in reach and in view. Returns true when it is gone.
+  S.digBlock = async (b, { force = false } = {}) => {
+    S.check()
+    if (!b || S.isAir(b)) return true
+    if (S.noDigAt && S.noDigAt(b.position, b.name)) { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
+    // established things (the house, chests, beds, farmland, torches...) are not mined in passing; ripe wheat is harvest, not damage
+    if (!force && b.name !== 'wheat' && S.isEstablished && S.isEstablished(b)) { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
+    if (!force && CANT_BREAK.test(b.name) && !/^(crafting_table)$/.test(b.name)) return false
+    if (!(await S.equipFor(b))) return false
+    try { await bot.lookAt(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5), true) } catch {}
+    if (!S.canSee(b)) return false
+    let timer = setTimeout(() => { try { bot.stopDigging() } catch {} }, 25000)
+    try { await bot.dig(b, true); S.stats.dug++ } catch (e) { return false } finally { clearTimeout(timer) }
+    S.check()
+    const after = S.block(b.position)
+    return S.isAir(after) || (after && after.type !== b.type)
+  }
+
+  // Get within reach with a clear view of a block. If leaves/dirt are in the way, dig the thing the crosshair hits (a player would).
+  S.approach = async (b, { dig = true, tries = 3, escalate = true, digTerrain = true } = {}) => {
+    for (let i = 0; i < tries; i++) {
+      S.check()
+      if (reachOk(b) && S.canSee(b)) return true
+      if (reachOk(b)) { // close but blocked: clear what is in the way if it is natural/soft
+        const hit = S.firstHit(b.position)
+        // digTerrain false (the wood step, with no pickaxe): ground in the way is not dug by hand (it drops nothing); the walk goes round it
+        if (hit && hit.position && !hit.position.equals(b.position) && /leaves|dirt|grass|stone|sand|gravel|snow|vine|bush|fern|flower|tuff|andesite|diorite|granite|deepslate/.test(hit.name) && (digTerrain || !/dirt|grass|stone|sand|gravel|tuff|andesite|diorite|granite|deepslate/.test(hit.name)) && !S.hazardNear(hit.position).lava) {
+          await S.digBlock(hit)
+          continue
+        }
+      }
+      const r = await S.goto(new goals.GoalLookAtBlock(b.position, bot.world, { reach: 4.2 }), { dig, ms: escalate ? 30000 : 12000, escalate })
+      if (!r.ok && !reachOk(b)) {
+        const r2 = await S.goto(new goals.GoalNear(b.position.x, b.position.y, b.position.z, 3), { dig, ms: escalate ? 25000 : 12000, escalate })
+        if (!r2.ok) { S.ban('b' + key(b.position), 3 * 60000); return false }
+      }
+    }
+    return reachOk(b) && S.canSee(b)
+  }
+
+  // Pick up item drops nearby.
+  S.itemEntities = (radius = 12) => {
+    const me = bot.entity.position, out = []
+    for (const e of Object.values(bot.entities)) {
+      if (!e || e === bot.entity || !e.position) continue
+      if (e.name !== 'item' && e.displayName !== 'Item') continue
+      const d = e.position.distanceTo(me); if (d <= radius) out.push({ e, d })
+    }
+    return out.sort((a, b) => a.d - b.d).map(o => o.e)
+  }
+  S.pickup = async (radius = 10, ms = 9000) => {
+    const t0 = now()
+    let n = 0
+    while (now() - t0 < ms) {
+      S.check()
+      // drops lying inside a berry bush stay there (Walter: losing some berries beats walking into the thorns)
+      const its = S.itemEntities(radius).filter(e => !S.banned('i' + e.id) && !/sweet_berry_bush|cactus/.test((S.block(e.position.floored()) || {}).name || ''))
+      if (!its.length) break
+      if (S.freeSlots() === 0) break
+      const e = its[0]
+      const r = await S.goto(new goals.GoalNear(e.position.x, e.position.y, e.position.z, 0.6), { dig: false, ms: 6000, escalate: false })
+      n++
+      if (!r.ok) S.ban('i' + e.id, 60000)
+      await S.wait(120)
+    }
+    return n
+  }
+
+  // Dig a block as a player would: get a view, dig, collect the drop.
+  S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true } = {}) => {
+    // no tool in the bag drops this block (S.equipFor refuses it below): no walk to it either. An approach with dig on runs the navigator's dig mode,
+    // which breaks the stone and snow on the route by hand before that refusal (flag-no-tool: stone and snow dug bare-handed with no pickaxe in the bag)
+    if (b.harvestTools && !S.toolFor(b).best) return false
+    if (!(await S.approach(b, { dig, escalate, digTerrain }))) return false
+    const h = S.hazardNear(b.position, 1)
+    if (h.lava) { S.ban('b' + key(b.position), 30 * 60000); return false }
+    const ok = await S.digBlock(b, { force })
+    if (!ok) { S.ban('b' + key(b.position), 2 * 60000); return false }
+    if (pick) await S.pickup(6, 4000)
+    return true
+  }
+
+  // Mine up to `count` of the visible blocks matching `what` (regex or name list). Returns how many were mined.
+  // escalate (default on, as before): a visible block no plain walk reaches may be walked to by nav's digging go-to. The coal step passes false (goals.js coal)
+  S.gather = async (what, count, { radius = 40, dig = true, filter = null, needSight = true, ms = 240000, stopWhen = null, escalate = true } = {}) => {
+    let got = 0, fails = 0
+    const t0 = now(), re = what, skip = new Set()
+    while (got < count && now() - t0 < ms) {
+      S.check()
+      if (stopWhen && stopWhen()) break
+      if (S.freeSlots() <= 1) { S.progress('inventory full'); break }
+      // established blocks (home, paths) and blocks that already failed are not candidates: picking the same refused stone again and again
+      // was a tight loop that starved the event loop for two minutes
+      let cands = S.seen(re, { radius, needSight }).filter(b => !skip.has(key(b.position)) && !(S.isEstablished && S.isEstablished(b)))
+      if (filter) cands = cands.filter(filter)
+      if (!cands.length) break
+      const ok = await S.mine(cands[0], { dig, escalate })
+      if (ok) { got++; fails = 0 } else { skip.add(key(cands[0].position)); if (++fails >= 8) break }
+      await new Promise(r => setImmediate(r))
+    }
+    return got
+  }
+
+  // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
+  // escalate (default on, as before): a trunk no plain walk reaches may be walked to by nav's digging go-to. The wood step passes false (goals.js ensureWoodForTools)
+  S.chopTree = async (want = 6, { ms = 180000, escalate = true, digTerrain = true } = {}) => {
+    // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
+    // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
+    // S.chopWhy: why a run cut no log (the wood step passes it on as its stepWhy, goals.js ensureWoodForTools; work order step-wood)
+    S.chopWhy = null
+    try {
+      const pol = api.treefarm && api.treefarm.naturalPolicy ? api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }) : null
+      if (pol && !pol.natural) { S.treeRefusal = pol.why; S.chopWhy = `tree farm keeps natural trees: ${pol.why}`; return 0 }
+    } catch {}
+    const t0 = now(); let got = 0, late = null
+    const tally = { starts: 0, high: 0, banned: 0, walks: 0, left: 0, finish: null }
+    while (got < want && now() - t0 < ms) {
+      S.check()
+      if (S.freeSlots() <= 1) { S.chopWhy = 'no free slot for a log'; break }
+      const logs = S.seen(LOG_RE, { radius: 48, needSight: true })
+      if (!logs.length) break
+      tally.starts++
+      // pick the log closest to the ground within the nearest few
+      const start = logs[0]
+      const tree = []
+      const seen = new Set([key(start.position)]), q = [start.position]
+      while (q.length && tree.length < 40) {
+        const p = q.shift(); const b = S.block(p)
+        if (b && LOG_RE.test(b.name)) tree.push(b)
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+          const np = v(p.x + dx, p.y + dy, p.z + dz), k = key(np)
+          if (seen.has(k)) continue
+          seen.add(k)
+          const nb = S.block(np); if (nb && LOG_RE.test(nb.name)) q.push(np)
+        }
+      }
+      tree.sort((a, b) => a.position.y - b.position.y)
+      let cut = 0
+      try {
+        for (const lg of tree) {
+          if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
+          const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
+          if (lg.position.y - Math.floor(bot.entity.position.y) > 6) { tally.high++; continue }   // too high without a tower
+          if (S.banned('b' + key(lg.position))) { tally.banned++; continue }                     // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
+          // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
+          tally.walks++
+          if (await S.mine(cur, { dig: false, escalate, digTerrain })) { got++; cut++ }
+        }
+      } catch (e) {
+        // the step's time box ran out in the middle of this tree (S.check throws StepTimeout inside S.mine): the logs already cut are finished below, then the timeout ends the step
+        if (!e || e.name !== 'StepTimeout') throw e
+        late = e
+      }
+      if (!cut && !late) S.ban('b' + key(start.position), 5 * 60000)
+      // Finish what was started (Walter 2026-11-11: half-cut trees, their remaining logs keeping whole canopies alive). Logs more than 6 above the bot, or hidden, are
+      // skipped above; once the trunk is cut they stand on nothing, and the treefarm engine takes them the rest of the way down (pillar, leaves, canopy, descent) before
+      // anything is replanted in the trunk column. A tree an earlier run left half-felled is finished too: its logs stand on nothing and a later run
+      // starts on them (before this, their upper logs hung in the air for good: the run banned them and failed). The finisher refuses a living tree.
+      // After a time box that ran out before any log was cut, the step ends as it is (the finisher is not started on the way out).
+      if (cut || !late) {
+        const left = tree.filter(lg => { const c = S.block(lg.position); return c && LOG_RE.test(c.name) })
+        const tf = api.treefarm && api.treefarm.engine
+        if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx) {
+          // the finisher refuses a group with a log on soil (a living trunk's stump, which the ground pass may have skipped): it is handed the lowest log
+          // that does not stand on soil, so the logs above a cut are taken down rather than left hanging (work order flag-leftover-trees)
+          const onSoil = (lg) => isSoil(S.block(lg.position.offset(0, -1, 0)))
+          const low = left.slice().sort((a, b) => (onSoil(a) - onSoil(b)) || (a.position.y - b.position.y))[0]
+          let r = null
+          try { r = await tf.finishRemnant(S.ctx, low.position) } catch (e) { if (S.isAbort && S.isAbort(e)) throw e; log('CHOP', 'finishing the tree failed: ' + e.message) }
+          if (r) { got += r.logs || 0; log('CHOP', `tree at ${key(low.position)}: ${left.length} log(s) stood after the ground pass, finishing: ${r.status}, cut ${r.logs || 0}, left ${r.left || 0}`) }
+          tally.left = left.length; tally.finish = r ? r.status : 'error'
+        }
+      }
+      // a felled tree is replanted where it stood (with a sapling of the same wood if we carry one)
+      if (cut && tree.length) {
+        const base = tree[0].position, g = S.block(base.offset(0, -1, 0)), c = S.block(base)
+        const kind = tree[0].name.replace(/_log$/, '')
+        const sap = S.items().find(i => i.name === kind + '_sapling') || S.items().find(i => /_sapling$/.test(i.name))
+        if (sap && g && /^(grass_block|dirt|podzol|coarse_dirt)$/.test(g.name) && c && S.isAir(c)) { try { await S.placeAgainst(g, v(0, 1, 0), sap.name) } catch {} }
+      }
+      if (late) break                                                       // the time box is spent: no further tree is started
+    }
+    if (!got && !S.chopWhy) {
+      const parts = [`${tally.high} log(s) above six blocks`, `${tally.banned} banned`, `${tally.walks} walk(s) to a log`]
+      if (tally.left) parts.push(`${tally.left} left standing (finisher ${tally.finish})`)
+      S.chopWhy = tally.starts ? `no log cut: ${tally.starts} tree(s) tried, ${parts.join(', ')}` : 'no log in sight'
+    }
+    await S.pickup(10, 5000)
+    if (late) throw late                                                    // the step still ends on its time budget, after the tree was finished
+    return got
+  }
+
+  // ---------- placing ----------
+  // torches: at least two blocks between any two (Walter 2026-11-10: torch-air-air-torch is the closest allowed spacing). Read cell by cell: findBlocks
+  // returns the first `count` matches in its own search order, not the nearest, so a count cut can leave out the torch two blocks away.
+  S.torchCrowded = (p) => { try {
+    for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++) {
+      if (!dx && !dy && !dz) continue
+      const b = bot.blockAt(v(p.x + dx, p.y + dy, p.z + dz))
+      if (b && /^(torch|wall_torch)$/.test(b.name)) return true
+    }
+    return false
+  } catch { return false } }
+  S.placeAgainst = async (ref, face, itemName, opts = {}) => {
+    if (/^torch$/.test(itemName || '') && ref && ref.position && face && S.torchCrowded(ref.position.plus(face))) return false
+    if (/^torch$/.test(itemName || '') && ref && ref.position && face && S.isShaftCell && S.isShaftCell(ref.position.plus(face))) return false
+    // never a torch on the mob farm's spawning platform: one torch lights the whole 17-wide room and nothing spawns there (see S.noTorchAt)
+    if (/^torch$/.test(itemName || '') && ref && ref.position && face && S.noTorchAt && S.noTorchAt(ref.position.plus(face))) return false
+    const it = bot.inventory.items().find(i => i.name === itemName)
+    if (!it) return false
+    if (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500) return false   // a mob in reach: no placing while combat holds the sword
+    markPlacing(bot, 2500)
+    await bot.equip(it, 'hand').catch(() => {})
+    // only ever place what was asked for: an equip that failed under lag (or a food swap by another layer) left sweet berries in the hand
+    // and Smeo planted a berry bush on a birch spot (Walter, 03:05)
+    if (!bot.heldItem || bot.heldItem.name !== itemName) { await S.wait(200); const it2 = bot.inventory.items().find(i => i.name === itemName); if (it2) await bot.equip(it2, 'hand').catch(() => {}) }
+    if (!bot.heldItem || bot.heldItem.name !== itemName) { log('PLACE_FAIL', `${itemName}: not in hand (holding ${bot.heldItem ? bot.heldItem.name : 'nothing'})`); return false }
+    try { await bot.lookAt(v(ref.position.x + 0.5 + face.x * 0.5, ref.position.y + 0.5 + face.y * 0.5, ref.position.z + 0.5 + face.z * 0.5), true) } catch {}
+    if (!bot.heldItem || bot.heldItem.name !== itemName) return false
+    // forced look (placeBlock's default turns the head over several ticks)
+    try { if (typeof bot._placeBlockWithOptions === 'function') await bot._placeBlockWithOptions(ref, face, { forceLook: true, swingArm: 'right', ...(opts.half ? { half: opts.half } : {}) }); else await bot.placeBlock(ref, face); return true } catch (e) { log('PLACE_FAIL', `${itemName}: ${e.message}`); return false }
+  }
+  // Find an open floor cell next to the bot and place `itemName` there. Returns the placed block or null.
+  S.placeNear = async (itemName) => {
+    const me = flo(bot.entity.position)
+    const spots = []
+    for (let dy = 0; dy >= -1; dy--) for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      if (!dx && !dz) continue
+      const cell = v(me.x + dx, me.y + dy, me.z + dz), floor = S.block(cell.offset(0, -1, 0)), here = S.block(cell), above = S.block(cell.offset(0, 1, 0))
+      if (!floor || !here || !above) continue
+      if (!S.solid(floor) || !S.isAir(here) || !S.passable(above)) continue
+      // cells a plan keeps walkable (the shelter's floor and doorway: a table set down inside the door locked the bot out at night, 2026-11-05)
+      if (typeof S.keepClear === 'function' && S.keepClear(cell)) continue
+      spots.push({ cell, floor, d: Math.abs(dx) + Math.abs(dz) + Math.abs(dy) })
+    }
+    spots.sort((a, b) => a.d - b.d)
+    for (const s of spots.slice(0, 6)) {
+      if (!(await S.placeAgainst(s.floor, v(0, 1, 0), itemName))) continue
+      await S.wait(250)
+      const placed = S.block(s.cell)
+      if (placed && placed.name === itemName) return placed
+    }
+    return null
+  }
+
+  // Underground (tunnels): never plug the corridor. Dig a niche into a side wall and put the block in there.
+  S.placeInNiche = async (itemName) => {
+    const me = flo(bot.entity.position)
+    for (const [dx, dz] of HORIZ) {
+      const cell = v(me.x + dx, me.y, me.z + dz), b = S.block(cell)
+      if (!b || !S.solid(b) || CANT_BREAK.test(b.name)) continue
+      if (S.hazardNear(cell, 1).lava || S.hazardNear(cell, 1).water) continue
+      const head = S.block(cell.offset(0, 1, 0)); if (!head || !S.solid(head)) continue
+      const floor = S.block(cell.offset(0, -1, 0)); if (!floor || !S.solid(floor)) continue
+      if (!(await S.digBlock(b))) continue
+      await S.pickup(3, 1500)
+      if (await S.placeAgainst(floor, v(0, 1, 0), itemName)) { await S.wait(250); const pl = S.block(cell); if (pl && pl.name === itemName) return pl }
+    }
+    return null
+  }
+  S.placed = []
+  S.placeWork = async (itemName) => {
+    const b = (S.skyVisible() ? await S.placeNear(itemName) : await S.placeInNiche(itemName)) || (await S.placeNear(itemName))
+    if (b) S.placed.push({ name: itemName, pos: b.position.clone() })
+    return b
+  }
+  // Pick our portable table/furnace up again (they are reusable and must not wall in a corridor).
+  S.reclaim = async () => {
+    const keep = []
+    for (const pl of S.placed) {
+      const b = S.block(pl.pos)
+      if (!b || b.name !== pl.name) continue
+      if (S.dist(pl.pos) > 6) { keep.push(pl); continue }
+      if (await S.approach(b, { dig: false, tries: 2 })) { await S.digBlock(b, { force: true }); await S.pickup(4, 2500) } else keep.push(pl)
+    }
+    S.placed = keep
+  }
+
+  // ---------- crafting ----------
+  S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
+  S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
+  S.ensureTable = async () => {
+    let t = S.tableNear(4)
+    if (t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)) return t
+    t = S.knownTable(48)
+    if (t) { const r = await S.goto(new goals.GoalLookAtBlock(t.position, bot.world, { reach: 3.5 }), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
+    if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
+    const placed = await S.placeWork('crafting_table')
+    return placed
+  }
+
+  // craft(name, count): make sure the bag has at least `count` of the item, crafting intermediates (planks, sticks, ...) as needed.
+  S.craft = async (name, count = 1, { noTable = false, depth = 0 } = {}) => {
+    const item = mcData.itemsByName[name]
+    if (!item) return false
+    if (S.count(name) >= count) return true
+    if (depth > 4) return false
+    const need = count - S.count(name)
+    const recipes = withPlankVariants(bot.recipesAll(item.id, null, !noTable), item, mcData, Recipe)   // stripped logs and woods make planks too (plankvariants.js)
+    if (!recipes.length) return false
+    const have = (id) => bot.inventory.count(id, null)
+    const scored = recipes.map(r => {
+      const times = Math.ceil(need / r.result.count)
+      let missing = 0
+      for (const d of r.delta) if (d.count < 0) missing += Math.max(0, -d.count * times - have(d.id))
+      return { r, times, missing }
+    }).sort((a, b) => a.missing - b.missing)
+    for (let { r, times } of scored.slice(0, 24)) {
+      // satisfy ingredients
+      let okAll = true
+      for (const d of r.delta) {
+        if (d.count >= 0) continue
+        const want = -d.count * times
+        const ing = mcData.items[d.id]
+        if (have(d.id) >= want) continue
+        if (!(await S.craft(ing.name, want, { noTable, depth: depth + 1 }))) { okAll = false; break }
+      }
+      if (!okAll) continue
+      let table = null
+      if (r.requiresTable) {
+        if (noTable) continue
+        table = await S.ensureTable()
+        if (!table) continue
+        if (!reachOk(table)) { await S.goto(new goals.GoalLookAtBlock(table.position, bot.world, { reach: 3.5 }), { ms: 20000 }) }
+      }
+      try {
+        const useTable = table || S.tableNear(4.5) || undefined
+        // the planned recipe may name a different plank/log variant than the bag now holds ("missing ingredient"): re-resolve against the real inventory
+        const live = bot.recipesFor(item.id, null, 1, useTable || null)
+        if (live.length) { const lr = live[0]; const per = lr.result.count || 1; r = lr; times = Math.ceil((count - S.count(name)) / per) }
+        try { await bot.craft(r, times, useTable) } catch (e0) {
+          // the inventory view lags a moment after the previous craft ("missing ingredient" with the items in the bag): wait, re-resolve, craft one batch at a time
+          let e = e0
+          if (/missing ingredient/i.test(String(e0.message))) {
+            let made = 0
+            for (let k = 0; k < times; k++) {
+              await S.wait(600)
+              const lv = bot.recipesFor(item.id, null, 1, useTable || null)
+              if (!lv.length) break
+              try { await bot.craft(lv[0], 1, useTable); made++ } catch (e2) { e = e2; break }
+            }
+            if (made) e = null
+          }
+          if (e) {
+          // inventory (2x2) crafts can time out on this server: retry at a crafting table
+          if (!useTable && /updateSlot/.test(String(e.message)) && !noTable) {
+            const tb = await S.ensureTable()
+            if (!tb) throw e
+            if (!reachOk(tb)) await S.goto(new goals.GoalLookAtBlock(tb.position, bot.world, { reach: 3.5 }), { ms: 20000 })
+            await bot.craft(r, times, tb)
+          } else throw e
+          }
+        }
+        S.stats.crafted++
+        S.check()
+        if (S.count(name) >= count) return true
+      } catch (e) { log('CRAFT_FAIL', `${name}: ${e.message}`) }
+    }
+    return S.count(name) >= count
+  }
+  // Inventory (2x2) crafting is unreliable on this server (updateSlot:0 timeouts, then "missing ingredient"), crafting at a table is not.
+  // So with a table in the bag every craft happens at a table: put it down, craft, pick it back up.
+  // An interrupted craft can leave the crafting-table window open; every later craft or chest then fails ("Non-container window used as a container").
+  S.closeWindows = () => { try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow) } catch {} }
+  const craftInner = S.craft
+  // the client's view of the bag drifts from the server's on Walter's 1.21.6 worlds (2026-11-09, Earth map: logs the server had put in the
+  // 2x2 grid were invisible to the bot, every craft timed out on 'updateSlot:0', and both bots made no planks in 20 minutes). A click
+  // with a stale state id makes the server resend the whole inventory; whatever sits in the 2x2 grid then goes back into the bag.
+  S.resyncInventory = async () => {
+    try {
+      (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null)
+      await new Promise(r => setTimeout(r, 500))
+      for (const sl of [1, 2, 3, 4]) { if (bot.inventory.slots[sl]) { try { await bot.clickWindow(sl, 0, 1) } catch {} await new Promise(r => setTimeout(r, 150)) } }
+      if (bot.inventory.selectedItem) { const free = bot.inventory.firstEmptyInventorySlot(); if (free != null) { try { await bot.clickWindow(free, 0, 0) } catch {} } }
+    } catch {}
+  }
+  S.craft = async (name, count = 1, o = {}) => {
+    if (!(o.depth > 0)) S.closeWindows()
+    if (!(o.depth > 0)) await S.resyncInventory()
+    if (S.count(name) >= count) return true
+    let placed = null
+    if (!o.noTable && !(o.depth > 0) && name !== 'crafting_table' && !S.tableNear(4.5) && S.has('crafting_table')) { try { placed = await S.placeWork('crafting_table') } catch {} }
+    try {
+      let ok = await craftInner(name, count, o).catch(() => false)
+      // a craft at the table that did not come through (the table window drifts like the bag: 'updateSlot:0 did not fire' crafting
+      // ladders, 03:18): close it, resync, and try once more
+      if (!ok && !(o.depth > 0) && S.count(name) < count) { S.closeWindows(); await S.resyncInventory(); ok = await craftInner(name, count, o).catch(() => false) }
+      return ok
+    } finally { if (placed) { try { await S.reclaim() } catch {} } }
+  }
+
+  // ---------- furnace ----------
+  S.furnaceNear = (r = 4.5) => bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: r }) || null
+  S.ensureFurnace = async () => {
+    let f = S.furnaceNear(4)
+    if (f && S.canSee(f)) return f
+    f = bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })
+    if (f) { const r = await S.goto(new goals.GoalLookAtBlock(f.position, bot.world, { reach: 3.5 }), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff) return ff }
+    if (!S.has('furnace')) { if (!(await S.craft('furnace', 1))) return null }
+    return await S.placeWork('furnace')
+  }
+  S.fuelPlan = (n = 1, { keepLogs = 0 } = {}) => { // what to burn: junk wooden tools when they cover the job (that uses them up), then coal/charcoal, planks, logs
+    const inv = {}; for (const it of bot.inventory.items()) inv[it.name] = (inv[it.name] || 0) + it.count
+    try { const j = (S.junk ? S.junk() : []).filter(i => /^wooden_/.test(i.name)); if (j.length && j.length >= n) return { name: j[0].name, per: 1, have: j.filter(i => i.name === j[0].name).length } } catch {}
+    for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
+    for (const n of Object.keys(inv)) if (PLANK_RE.test(n)) return { name: n, per: 1.5, have: inv[n] }
+    for (const n of Object.keys(inv)) if (LOG_RE.test(n) && !/stripped/.test(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
+    return null
+  }
+  // Smelt `n` of `input` (item name). Blocks until done (abortable). Returns number produced.
+  S.smelt = async (input, n, { keepFuelLogs = 0 } = {}) => {
+    const have = S.count(input); n = Math.min(n, have)
+    if (n <= 0) return 0
+    const fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
+    const furnaceBlock = await S.ensureFurnace(); if (!furnaceBlock) return 0
+    S.closeWindows()
+    let f
+    try { f = await bot.openFurnace(furnaceBlock) } catch (e) { log('FURNACE_OPEN_FAIL', e.message); return 0 }
+    const inItem = mcData.itemsByName[input]
+    let produced = 0
+    try {
+      // a furnace left with output or another input in it refused the new load ('destination full', torches failed x5): empty it first
+      try { if (f.outputItem()) await f.takeOutput() } catch {}
+      try { const li = f.inputItem(); if (li && li.name !== input) await f.takeInput() } catch {}
+      try { const fi = f.fuelItem(); if (fi && fi.name !== fuel.name) await f.takeFuel() } catch {}
+      const need = Math.ceil(n / fuel.per)
+      const fuelItem = mcData.itemsByName[fuel.name]
+      await f.putFuel(fuelItem.id, null, Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have))
+      await f.putInput(inItem.id, null, n)
+      // the nominal time (10 s an item) and on while the output keeps growing: on a lagging server 8 raw iron gave 1 ingot in the
+      // nominal 99 s and the rest went back to the bag (17:04); give up only after 30 s with no new item, or three times the nominal time
+      const t0 = now(), limit = n * 10500 + 15000
+      let lastCount = 0, lastGain = now()
+      while (now() - t0 < limit * 3) {
+        await S.wait(1000)
+        const out = f.outputItem(), c = out ? out.count : 0
+        if (c >= n) break
+        if (c > lastCount) { lastCount = c; lastGain = now() }
+        if (now() - t0 > limit && now() - lastGain > 30000) break
+        S.progress(`smelting ${input} ${c}/${n}`)
+      }
+      const out = f.outputItem()
+      if (out) { produced = out.count; await f.takeOutput() }
+      try { const left = f.inputItem(); if (left) await f.takeInput() } catch {}
+      try { const fl = f.fuelItem(); if (fl) await f.takeFuel() } catch {}
+    } catch (e) { if (S.isAbort(e)) { try { f.close() } catch {} ; throw e } log('SMELT_ERR', e.message) }
+    try { f.close() } catch {}
+    return produced
+  }
+
+  // ---------- eating ----------
+  S.eat = async () => {
+    if (bot.food >= 18) return false
+    // never bread in the hand with a mob in reach: fight first (today's cave deaths had food out while mobs hit point-blank)
+    if (S.hostilesNear(5).length || (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500)) return false
+    let best = null
+    for (const it of bot.inventory.items()) {
+      const f = FOOD_VALUE[it.name]; if (!f || RAW_MEAT.includes(it.name)) continue
+      if (['golden_carrot'].includes(it.name)) continue
+      if (!best || f > FOOD_VALUE[best.name]) best = it
+    }
+    if (!best) return false
+    try { await bot.equip(best, 'hand'); await bot.consume(); return true } catch (e) { return false }
+  }
+
+  // ---------- hunting ----------
+  // animals standing inside one of our built pens are livestock (brain/husbandry decides which of them are culled): the hunting skills leave them alone
+  S.penned = (e) => {
+    try {
+      const H = bot._husbandry; if (!H || !H.state || !H.state.pens.length) return false
+      const { inBox } = require('../husbandry/herd'), { boxOf } = require('../husbandry/blueprint')
+      return H.state.pens.some(p => p.built && inBox(e.position, boxOf(p)))
+    } catch { return false }
+  }
+  S.animals = (kinds = Object.keys(PASSIVE_FOOD), radius = 40) => {
+    const me = bot.entity.position, out = []
+    for (const e of Object.values(bot.entities)) {
+      if (!e || !e.position || e === bot.entity) continue
+      if (!kinds.includes(e.name)) continue
+      const d = e.position.distanceTo(me); if (d > radius) continue
+      if (S.penned(e)) continue
+      if (!S.canSee(e)) continue
+      out.push({ e, d })
+    }
+    return out.sort((a, b) => a.d - b.d).map(o => o.e)
+  }
+  S.bestWeapon = async () => {
+    const order = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'golden_sword', 'wooden_sword', 'netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe']
+    for (const n of order) { const it = bot.inventory.items().find(i => i.name === n); if (it) { await bot.equip(it, 'hand').catch(() => {}); return it } }
+    return null
+  }
+  S.kill = async (e, { ms = 25000 } = {}) => {
+    const t0 = now()
+    await S.bestWeapon()
+    try { await api.safehand.ensureSafeForMove() } catch {}
+    S.setMoves(false)
+    while (now() - t0 < ms) {
+      S.check()
+      if (!bot.entities[e.id] || e.isValid === false) { S.stats.killed++; break }
+      const d = e.position.distanceTo(bot.entity.position)
+      if (d > 3.2) {
+        bot.pathfinder.setGoal(new goals.GoalFollow(e, 2), true)
+        await S.wait(300)
+      } else {
+        bot.pathfinder.setGoal(null)
+        if (S.canSee(e)) { try { await bot.lookAt(e.position.offset(0, e.height * 0.6, 0), true); bot.attack(e) } catch {} }
+        await S.wait(550)
+      }
+    }
+    S.stopMoving()
+    await S.wait(400)
+    await S.pickup(10, 6000)
+  }
+
+  // ---------- safe tunnelling ----------
+  // Clear one cell of a tunnel safely. Returns 'ok' | 'lava' | 'water' | 'fail'.
+  S.clearCell = async (p) => {
+    const b = S.block(p)
+    if (!b) return 'fail'
+    if (S.passable(b)) return 'ok'
+    // a ladder is a way through, not an obstacle: tunnels started at the shaft bottom cleared its two bottom rungs again and again (05:04)
+    if (b.name === 'ladder') return 'ok'
+    if (b.name === 'lava') return 'lava'
+    if (S.isWaterish(b)) return 'water'
+    const h = S.hazardNear(p, 1)
+    if (h.lava) return 'lava'
+    // water comes in through faces only: a diagonal neighbour stays put when this cell opens
+    if (h.water && SIX.some(([dx, dy, dz]) => S.isWaterish(S.block(v(p.x + dx, p.y + dy, p.z + dz))))) return 'water'
+    if (!(await S.approach(b, { dig: false, tries: 2 }))) return 'fail'
+    if (!(await S.digBlock(b, { force: !CANT_BREAK.test(b.name) }))) return 'fail'
+    // a gravel/sand column above refills the cell as it falls: keep digging until the cell stays open (walking into falling gravel suffocated the bot 4 times)
+    for (let i = 0; i < 12; i++) {
+      await S.wait(350)
+      const nb = S.block(p)
+      if (!nb || S.passable(nb)) return 'ok'
+      if (!/gravel|sand|concrete_powder|suspicious/.test(nb.name)) return 'ok'
+      if (!(await S.digBlock(nb, { force: true }))) return 'fail'
+    }
+    return S.passable(S.block(p)) ? 'ok' : 'fail'
+  }
+
+  // Nearby dangerous things
+  S.hostilesNear = (r = 16) => {
+    const me = bot.entity.position, out = []
+    for (const e of Object.values(bot.entities)) {
+      if (!e || !e.position || e === bot.entity) continue
+      if (!HOSTILE.test(e.name || '')) continue
+      if (bot._mobIgnored && bot._mobIgnored(e)) continue
+      // a calm enderman is no threat (metadata 17/18: angry/staring); counting it held the cave reflex on for 14 minutes (03:49)
+      if (e.name === 'enderman') { const md = e.metadata || []; if (md[17] !== true && md[18] !== true) continue }
+      if (e.position.distanceTo(me) <= r) out.push(e)
+    }
+    return out
+  }
+  S.isNight = () => require('./daylight').darkOutside(bot)       // the night clock or a thunderstorm (daylight.js)
+  S.underground = () => { const p = bot.entity.position; const top = bot.world.getColumn ? null : null; return p.y < 55 || !S.skyVisible() }
+  S.skyVisible = () => {
+    const p = flo(bot.entity.position)
+    // the whole column up to the build limit: 38 blocks made a tall cavern look like the surface and goSurface answered "already up"
+    const top = bot.game && bot.game.height ? bot.game.height + (bot.game.minY || 0) : 320
+    for (let y = p.y + 2; y < top; y++) { const b = S.block(v(p.x, y, p.z)); if (b && b.boundingBox === 'block') return false }
+    return true
+  }
+  S.dist = (p) => bot.entity.position.distanceTo(p)
+
+  // the held item drifts the same way as the bag (Walter 2026-11-09 watched OzoGo444 chop a tree with a sword and its fist and then jump in
+  // place: the nav pillar's 'Server refused to place dirt' - the bot thought it held dirt). A light resync every 12 s while nothing is being
+  // clicked, dug or opened keeps the bot's view of its bag and hand close to the server's; equip asks for one first when the last is old.
+  if (!bot._resyncTimer || bot._equipWrapped !== 3) {
+    if (bot._resyncTimer) clearInterval(bot._resyncTimer)
+    bot._lastClickAt = 0
+    if (!bot._clickStamped) { const oc = bot.clickWindow.bind(bot); bot.clickWindow = (...a) => { bot._lastClickAt = Date.now(); return oc(...a) }; bot._clickStamped = true }
+    const light = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
+    S.resyncLight = light
+    bot._resyncTimer = setInterval(() => { try { if (!bot.entity || bot.currentWindow || bot.targetDigBlock || Date.now() - (bot._lastClickAt || 0) < 3000) return; light() } catch {} }, 12000)
+    if (bot._equipWrapped !== 3) {
+      const oe = (bot._equipOrig = bot._equipOrig || bot.equip.bind(bot))
+      bot.equip = async (item, dest) => {
+        if (Date.now() - (bot._lastResyncAt || 0) > 4000 && !bot.currentWindow) {
+          light(); await new Promise(r => setTimeout(r, 350))
+          if (item && item.type != null) {
+            const fresh = bot.inventory.items().find(i => i.type === item.type)
+            // gone once the server's view is in: the bot was about to pillar with dirt it no longer had and jumped in place holding a
+            // sword (Smeo444, 03:14). Say so instead of going on with a phantom item
+            if (!fresh) throw new Error('no ' + (item.name || 'item') + ' in the bag')
+            item = fresh
+          }
+        }
+        if ((dest === 'hand' || dest == null) && item && typeof item.slot === 'number' && (item.slot < 36 || item.slot > 44) && typeof bot.clickWindow === 'function' && !bot.currentWindow) {
+          try { await bot.clickWindow(item.slot, 8, 2); if (bot.quickBarSlot !== 8) bot.setQuickBarSlot(8); await new Promise(r => setTimeout(r, 60)) } catch {}
+          if (!bot.heldItem || bot.heldItem.type !== item.type) await oe(bot.inventory.items().find(i => i.type === item.type) || item, dest)
+        } else await oe(item, dest)
+        // the hand: check it took (one more resync and one retry when it did not)
+        if (dest === 'hand' || dest == null) {
+          if (!bot.heldItem || bot.heldItem.type !== item.type) { light(); await new Promise(r => setTimeout(r, 350)); const f2 = bot.inventory.items().find(i => i.type === item.type); if (!f2) throw new Error('no ' + (item.name || 'item') + ' in the bag'); if (!bot.heldItem || bot.heldItem.type !== item.type) await oe(f2, dest) }
+        }
+      }
+      bot._equipWrapped = 3
+    }
+  }
+  // ---- a fixed hotbar (Walter 2026-11-10: "if I have a sword, it's always in slot 1"): 1 sword, 2 pickaxe, 3 axe, 4 shovel, 5 building
+  // block, 6 torches, 7 food, 8 ladders (else a bow), 9 free. Sorted every 30 s while nothing else is going on, one hotbar-swap click per
+  // slot that is wrong, then a resync. It also makes a wrong tool in hand easy to spot. ----
+  const TIER = (n) => /netherite/.test(n) ? 6 : /diamond/.test(n) ? 5 : /iron/.test(n) ? 4 : /stone/.test(n) ? 3 : /golden/.test(n) ? 2 : /wooden/.test(n) ? 1 : 0
+  const bestOf = (re) => bot.inventory.items().filter(i => re.test(i.name)).sort((a, b) => TIER(b.name) - TIER(a.name) || b.count - a.count)[0]
+  const FOOD = /^(bread|cooked_[a-z_]+|baked_potato|apple|golden_carrot|carrot|sweet_berries|pumpkin_pie|cookie|melon_slice|dried_kelp)$/
+  const LAYOUT = [
+    () => bestOf(/_sword$/), () => bestOf(/_pickaxe$/), () => bestOf(/_axe$/), () => bestOf(/_shovel$/),
+    () => bestOf(/^(cobblestone|cobbled_deepslate|dirt|stone|andesite|diorite|granite|tuff)$/), () => bestOf(/^torch$/),
+    () => bestOf(FOOD), () => bestOf(/^ladder$/) || bestOf(/^bow$/), () => null]
+  S.sortHotbar = async () => {
+    // never while a job holds the hands (a pillar or a placement in progress: a slot swap mid-jump changes the held block)
+    if (!bot.entity || bot.currentWindow || bot.targetDigBlock || bot.usingHeldItem || Date.now() < (bot._placingUntil || 0) || (bot._reflexes && bot._reflexes.heldByOther && bot._reflexes.heldByOther('hands', 'hotbar'))) return 0
+    if (bot._combat && bot._combat.engaged && bot._combat.engaged()) return 0
+    let moved = 0
+    for (let k = 0; k < 8; k++) {
+      if (k === bot.quickBarSlot) continue
+      const want = LAYOUT[k](); if (!want) continue
+      if (want.slot === 36 + bot.quickBarSlot) continue
+      const target = 36 + k, cur = bot.inventory.slots[target]
+      if (cur && cur.type === want.type && cur.name === want.name) continue
+      // already elsewhere in the hotbar at a slot the layout fills with something else: still swap it in
+      if (want.slot === target) continue
+      try { await bot.clickWindow(want.slot, k, 2); moved++ } catch {}
+      await new Promise(r => setTimeout(r, 120))
+    }
+    if (moved) { try { S.resyncLight && S.resyncLight() } catch {} }
+    return moved
+  }
+  if (bot._hotbarTimer) clearInterval(bot._hotbarTimer)
+  bot._hotbarTimer = setInterval(() => { if (Date.now() - (bot._lastClickAt || 0) < 5000) return; S.sortHotbar().catch(() => {}) }, 30000)
+  if (!S.resyncLight) S.resyncLight = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
+  // ---------- skill contract (issue #443, roadmap #439): prerequisites, predictions and verified outcomes for the iron-trip skills ----------
+  // goto, gather, craft and smelt keep their signatures and return values; each call is now checked BEFORE the expensive work (a missing tool, ingredient, fuel, station, target or
+  // permission is a structured rejection with a recovery option and the legacy "no": 0 / false / { ok: false }) and read from the world AFTER (bag, position, chest), so a false
+  // success, a partial result or a cancellation is told apart and recorded (bot._runInfo.trace, `verified: 'checked'` only when measured). S.store and S.fetch are the storage skills.
+  // Library: brain/skillcontract (pure, tested with fixtures). Interface, rollback and limits: brain/INTERFACE.md section 16.
+  // Rollback with no restart: BRAIN_SKILLCONTRACT=off, an empty brain/state/skillcontract-off, or S.contract.off = true: every wrapper then just calls the original.
+  {
+    const SC = require('../skillcontract')
+    const fs = require('fs')
+    const invCounts = () => { const o = {}; for (const it of bot.inventory.items()) o[it.name] = (o[it.name] || 0) + it.count; return o }
+    const recipeMemo = new Map()
+    // every recipe for an item, in the shape the plan wants: the SAME list S.craft searches (bot.recipesAll with a table, plus the stripped-log planks variants); null = cannot read recipes
+    const recipesOf = (name) => {
+      if (recipeMemo.has(name)) return recipeMemo.get(name)
+      let out = null
+      try {
+        const item = mcData.itemsByName[name]
+        if (!item) out = []
+        else if (typeof bot.recipesAll === 'function') out = withPlankVariants(bot.recipesAll(item.id, null, true), item, mcData, Recipe).map(r => ({ result: { count: r.result.count }, requiresTable: !!r.requiresTable, ingredients: r.delta.filter(d => d.count < 0).map(d => ({ name: mcData.items[d.id].name, count: -d.count })) }))
+      } catch { out = null }
+      recipeMemo.set(name, out); return out
+    }
+    const blockMemo = new Map()
+    const blocksMatching = (what) => { const k = String(what); if (!blockMemo.has(k)) blockMemo.set(k, mcData.blocksArray.filter(b => (what instanceof RegExp ? what.test(b.name) : Array.isArray(what) ? what.includes(b.name) : false))); return blockMemo.get(k) }
+    const asVec = (p) => !p ? null : Array.isArray(p) ? v(p[0], p[1], p[2]) : (p.position ? p.position : p.x != null ? v(p.x, p.y, p.z) : null)
+    const registryFile = process.env.BOT_REGISTRY || require('path').join(__dirname, '..', '..', '..', 'bot-shared', 'registry.json')
+    S.privateChests = () => {
+      const file = api.statePath('private-chests.json')
+      if (!fs.existsSync(file)) return []
+      const list = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!Array.isArray(list) || !list.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger))) throw new Error('invalid private chest list')
+      return list
+    }
+    const env = {
+      mc: mcData, inv: invCounts, freeSlots: () => bot.inventory.emptySlotCount(),
+      pos: () => { const p = bot.entity && bot.entity.position; return p ? [p.x, p.y, p.z] : null },
+      recipesOf,
+      tableOk: () => !!(S.has('crafting_table') || S.tableNear(4.5) || S.knownTable(40)),
+      furnaceOk: () => !!(S.has('furnace') || S.furnaceNear(4.5) || bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })),
+      fuelPlan: (n, o) => S.fuelPlan(n, { keepLogs: (o && o.keepFuelLogs) || 0 }), smeltOf: SMELT_OF,
+      blocksMatching,
+      // the first thing the gather loop would do: the matching blocks in view (same radius, same line-of-sight rule, established blocks and the caller's filter left out)
+      visibleTargets: (what, o = {}) => { let c = S.seen(what, { radius: o.radius || 40, needSight: o.needSight !== false }).filter(b => !(S.isEstablished && S.isEstablished(b))); if (typeof o.filter === 'function') c = c.filter(o.filter); return c },
+      goalTarget: (g) => { if (!g) return null; if (g.pos && g.pos.x != null) return { x: g.pos.x, y: g.pos.y, z: g.pos.z }; if (g.x != null && g.z != null) return { x: g.x, y: g.y != null ? g.y : undefined, z: g.z }; return null },
+      canMine: (b) => !(b.harvestTools && !S.toolFor(b).best),          // S.mine's own rule: a block with a harvest list and no tool in the bag for it is not walked to
+      zoneRefuses: (tg) => S.zoneRefuses(tg),
+      arrived: (g) => { try { if (g && g.constructor && g.constructor.name === 'GoalLookAtBlock' && g.pos) return bot.entity.position.distanceTo(v(g.pos.x + 0.5, g.pos.y + 0.5, g.pos.z + 0.5)) <= 4.6; if (g && typeof g.isEnd === 'function') return !!g.isEnd(S.flo(bot.entity.position)) } catch {} return null },
+      container: (p) => { const pv = asVec(p); if (!pv) return null; const b = S.block(pv); if (!b) return null; return { name: b.name, inReach: reachOk(b), canSee: S.canSee(b), dist: S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) } },
+      isPrivate: (p) => {
+        const pv = asVec(p)
+        if (!pv) return true
+        const reserved = require('../storage-model').reservedFromFile(registryFile, { strict: true })
+        const privateKeys = new Set(S.privateChests().map(q => q.join(',')))
+        const blocked = q => reserved.has([q.x, q.y, q.z].join(',')) || privateKeys.has([q.x, q.y, q.z].join(','))
+        if (blocked(pv)) return true
+        const b = S.block(pv)
+        // A double chest exposes both halves in one window.
+        if (b && /^(trapped_)?chest$/.test(b.name) && b.getProperties?.().type !== 'single') {
+          return [[1,0],[-1,0],[0,1],[0,-1]].some(([x,z]) => blocked(v(pv.x+x,pv.y,pv.z+z)))
+        }
+        return false
+      }
+    }
+    const specs = SC.makeSpecs(env)
+    specs.smelt.fuelNames = () => FUEL
+    let offAt = 0, offVal = false
+    const enabled = () => {
+      if (S.contract && S.contract.off) return false
+      if (Date.now() - offAt > 5000) { offAt = Date.now(); offVal = SC.switchedOff({ env: process.env, exists: () => fs.existsSync(api.statePath('skillcontract-off')) }) }
+      return !offVal
+    }
+    // ---- skill learning (issue #451, roadmap #439): cost, reliability and yield learned from the measured attempts above. ADVISORY: nothing in play reads it; it only observes the contract. ----
+    // Library: brain/skilllearn. One file per world and player (api.worldId / BOT_WORLD_ID, and the profile or account name) under brain/state/skilllearn/; with no identity it learns in memory and writes nothing.
+    // Rollback with no restart: BRAIN_SKILLLEARN=off, an empty brain/state/skilllearn-off, or S.learn.off = true (recording stops; skills and the contract run exactly as before). Interface and limits: brain/INTERFACE.md section 17.
+    const SL = require('../skilllearn')
+    let learnOffAt = 0, learnOffVal = false
+    const learnOn = () => {
+      if (S.learn && S.learn.off) return false
+      if (Date.now() - learnOffAt > 5000) { learnOffAt = Date.now(); learnOffVal = SL.switchedOff({ env: process.env, exists: () => fs.existsSync(api.statePath('skilllearn-off')) }) }
+      return !learnOffVal
+    }
+    // the ground around the bot: the height range of the standable floors in a 5 x 5 patch (null when too little of it is loaded)
+    const relief = () => {
+      const p = bot.entity && bot.entity.position; if (!p || typeof bot.blockAt !== 'function') return null
+      const solid = (b) => !!b && b.boundingBox === 'block'
+      const x0 = Math.floor(p.x), y0 = Math.floor(p.y), z0 = Math.floor(p.z)
+      let lo = Infinity, hi = -Infinity, cols = 0
+      for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+        for (let y = y0 + 2; y >= y0 - 5; y--) {
+          const b = bot.blockAt(v(x0 + dx, y, z0 + dz)); if (!b) break
+          if (solid(b) && !solid(bot.blockAt(v(x0 + dx, y + 1, z0 + dz))) && !solid(bot.blockAt(v(x0 + dx, y + 2, z0 + dz)))) { lo = Math.min(lo, y); hi = Math.max(hi, y); cols++; break }
+        }
+      }
+      return cols >= 12 ? hi - lo : null
+    }
+    if (bot._skillLearn) { try { bot._skillLearn.dispose() } catch {} }
+    // a host with no statePath (a bare test api) or an identity that fails to resolve gets a memory-only learner: skills must build either way
+    const learner = (() => { try { return SL.attach({ bot, api, dir: typeof api.statePath === 'function' ? api.statePath('skilllearn') : null, enabled: learnOn, log: (m) => log('SKILLLEARN', m) }) } catch { return SL.createLearner({ enabled: learnOn }) } })()
+    bot._skillLearn = learner
+    if (!bot._skillLearnHooked && typeof bot.on === 'function') { bot._skillLearnHooked = true; bot.on('end', () => { try { bot._skillLearn && bot._skillLearn.dispose() } catch {} }) }
+    const traceOf = () => (bot._runInfo && bot._runInfo.trace) || null
+    const contract = SC.createContract({
+      observe: learner.observer({ relief, dim: () => require('../memory/world/ids').normDim(bot.game && bot.game.dimension) }),
+      specs, enabled, scope: () => S.ctx, log: (t, m) => log(t, m), isCancel: (e) => !!e && (S.isAbort(e) || e.name === 'StepTimeout'),
+      view: { inv: invCounts, pos: env.pos, free: env.freeSlots },
+      trace: traceOf, parent: () => { const tr = traceOf(); return tr && tr.findOpen ? tr.findOpen({ by: 'runlog' }) : null },
+      settle: () => S.resyncInventory()
+    })
+    S.contract = Object.assign(contract, { env, off: false, VERSION: SC.VERSION, describe: () => Object.values(specs).map(s => SC.toSkillSpec(s)) })
+    // estimate({ skill, subject?, terrain?, richness?, siteId?, units? }) and recommend(candidates) are advisory data; recommend runs every candidate through the immutable rules and the skill's own preflight
+    // (work zone, private chest, "ask first", tool, room ...) BEFORE scoring, so a good estimate can never admit what a rule refused.
+    S.learn = { off: false, VERSION: SL.VERSION, handle: learner, estimate: (q) => learner.estimate(q), status: () => learner.status(), reset: (o) => learner.reset(o), siteChanged: (id, o) => learner.siteChanged(id, o),
+      recommend: (candidates) => learner.recommend(candidates, { check: (c) => (c.args && Object.hasOwn(specs, c.skill) ? specs[c.skill].check(c.args) : { ok: false, code: 'missing-preflight' }) }) }
+    const caller = () => { try { return (bot._ap && bot._ap.G && bot._ap.G.lastStep) || undefined } catch { return undefined } }
+    const via = async (id, args, exec) => (await contract.run(id, args, exec, { caller: caller() })).value
+
+    const orig = { goto: S.goto, gather: S.gather, craft: S.craft, smelt: S.smelt }
+    S.goto = (goal, o = {}) => via('goto', { goal, opts: o }, () => orig.goto(goal, o))
+    S.gather = (what, count, o = {}) => via('gather', { what, count, opts: o }, () => orig.gather(what, count, o))
+    S.craft = (name, count = 1, o = {}) => (o.depth > 0 ? orig.craft(name, count, o) : via('craft', { name, count, opts: o }, () => orig.craft(name, count, o)))     // depth > 0: an ingredient of an outer craft, already planned
+    S.smelt = (input, n, o = {}) => via('smelt', { input, n, opts: o }, () => orig.smelt(input, n, o))
+
+    // ---- storage: new skills (nothing called them before). where = the chest's position (Vec3, {x,y,z} or [x,y,z]); items = [{ name, count? }] (no count = all of it) ----
+    const openBox = async (b) => { let t; try { return await Promise.race([bot.openContainer(b), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+    const boxCounts = (box) => { const o = {}; for (const it of box.containerItems()) o[it.name] = (o[it.name] || 0) + it.count; return o }
+    // put the listed items into a chest in reach and in view. -> how many items the chest took. Verified against the chest's own contents before and after.
+    S.store = (where, items) => via('store', { pos: where, items }, async (ctl) => {
+      const b = S.block(asVec(where)); if (!b) return 0
+      S.closeWindows()
+      let box; try { box = await openBox(b) } catch (e) { log('STORE_OPEN_FAIL', e.message); return 0 }
+      let moved = 0
+      try {
+        const before = boxCounts(box)
+        for (const want of items || []) {
+          const have = bot.inventory.items().filter(i => i.name === want.name)
+          let left = want.count > 0 ? want.count : Infinity
+          for (const it of have) { if (left <= 0) break; const n = Math.min(it.count, left); try { await box.deposit(it.type, null, n); moved += n; left -= n } catch { break } S.check() }
+        }
+        await S.wait(250)
+        ctl.note('box', { before, after: boxCounts(box) })
+      } finally { try { box.close() } catch {} }
+      return moved
+    })
+    // take the listed items out of a chest in reach and in view. Refused before the walk unless it is common crop food from a shared chest, or the caller holds a permission
+    // ({ allowed: true }); never from a private chest (brain/state/private-chests.json). -> how many items came out.
+    S.fetch = (where, items, { allowed = false, shared = false } = {}) => via('fetch', { pos: where, items, allowed, shared }, async (ctl) => {
+      const b = S.block(asVec(where)); if (!b) return 0
+      S.closeWindows()
+      let box; try { box = await openBox(b) } catch (e) { log('FETCH_OPEN_FAIL', e.message); return 0 }
+      let moved = 0
+      try {
+        const before = boxCounts(box)
+        for (const want of items || []) {
+          let left = want.count > 0 ? want.count : 1
+          for (const it of box.containerItems().filter(i => i.name === want.name)) { if (left <= 0) break; const n = Math.min(it.count, left); try { await box.withdraw(it.type, null, n); moved += n; left -= n } catch { break } S.check() }
+        }
+        await S.wait(250)
+        ctl.note('box', { before, after: boxCounts(box) })
+      } finally { try { box.close() } catch {} }
+      return moved
+    })
+  }
+
+  return S
+}
+
+module.exports.consts = { AIR, LOG_RE, PLANK_RE, ORE_RE, CANT_BREAK, SIX, HORIZ, FOOD_VALUE, RAW_MEAT, HOSTILE, PASSIVE_FOOD, SMELT_OF }

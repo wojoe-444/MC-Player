@@ -30,7 +30,7 @@ const WHO = /^[A-Za-z0-9][A-Za-z0-9._ -]{1,39}$/
 const ROOT = path.join(__dirname, '..', '..', '..')
 // the production files a calibration runs (the picker and the layers it consults) plus the harness: their hash says which code a calibration speaks for
 const CODE_FILES = ['brain/autopilot/goals.js', 'brain/autopilot/retries.js', 'brain/autopilot/retry.js', 'brain/autopilot/commit.js', 'brain/autopilot/missions.js', 'brain/autopilot/mission.js',
-  'brain/autopilot/skills.js', 'brain/autopilot/timber.js', 'brain/memory/brief.js', 'tools/offline/lib/replay-sim.js', 'tools/offline/lib/replay-oracle.js', 'tools/offline/lib/blindspot-challenge.js']
+  'brain/autopilot/skills.js', 'brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js', 'brain/memory/brief.js', 'tools/offline/lib/replay-sim.js', 'tools/offline/lib/replay-oracle.js', 'tools/offline/lib/blindspot-challenge.js']
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex')
 const canon = (o) => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((x) => [x, v[x]])) : v))

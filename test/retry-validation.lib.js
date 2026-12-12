@@ -14,7 +14,7 @@ const SEEDS = require(path.join(ROOT, 'tools/offline/worlds')).DEV.slice(0, 6).m
 
 // ------------------------------------------------------------------ policies
 const COPY = ['brain/autopilot/goals.js', 'brain/autopilot/retries.js', 'brain/autopilot/retry.js', 'brain/autopilot/commit.js', 'brain/autopilot/missions.js', 'brain/autopilot/mission.js',
-  'brain/autopilot/skills.js', 'brain/autopilot/timber.js', 'brain/memory/brief.js', 'brain/los.js', 'brain/reflexes.js', 'brain/meta.js', 'brain/taxonomy.json', 'brain/treefarm/trees.js',
+  'brain/autopilot/skills.js', 'brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js', 'brain/memory/brief.js', 'brain/los.js', 'brain/reflexes.js', 'brain/meta.js', 'brain/taxonomy.json', 'brain/treefarm/trees.js',
   'brain/memory/world/identity.js', 'brain/memory/world/ids.js', 'tools/offline/lib/replay-sim.js']
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '\n')
 const PARENT = { 'brain/autopilot/retry.js': () => read('test/fixtures/retry-5386a8e/retry.js'), 'brain/autopilot/retries.js': () => read('test/fixtures/retry-5386a8e/retries.js') }

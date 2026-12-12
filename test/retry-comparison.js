@@ -23,21 +23,13 @@ async function historical(fn) {
       ...['blindspot-demo', 'blindspot-scan', 'campaign-fs', 'campaign-lock', 'replay-scenario'].map(n => 'tools/offline/lib/' + n + '.js'),
     ]
     for (const file of files) {
-      if (file === 'brain/autopilot/timber.js') continue
+      if (['brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js'].includes(file)) continue
       const dest = path.join(dir, file)
-      const src = file === 'tools/offline/lib/replay-sim.js' || /^brain\/autopilot\/retr(y|ies)\.js$/.test(file)
+      const src = file === 'tools/offline/lib/replay-sim.js' || /^brain\/autopilot\/(retr(y|ies)|goals|skills)\.js$/.test(file)
         ? path.join(__dirname, 'fixtures/retry-5386a8e', path.basename(file)) : path.join(root, file)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
-      // Undo the matcher and wood observation edits only in the disposable control.
-      if (file === 'brain/autopilot/skills.js') {
-        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8')
-          .replace(/\r\n/g, '\n')
-          .replace('  S.inReach = reachOk\n\n', '')
-          .replace('    S.chopNatural = false\n', '')
-          .replace('      S.chopNatural = !pol || !!pol.natural\n', '')
-          .replace("const { LOG_RE } = require('./timber')", 'const LOG_RE = /_(log|stem|hyphae|wood)$/'))
-      } else if (file === 'tools/offline/lib/blindspot-challenge.js') {
-        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace(" 'brain/autopilot/timber.js',", ''))
+      if (file === 'tools/offline/lib/blindspot-challenge.js') {
+        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace(" 'brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js',", ''))
       } else fs.copyFileSync(src, dest)
     }
     const control = policy(dir)
