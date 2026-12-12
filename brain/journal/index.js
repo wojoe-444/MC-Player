@@ -83,7 +83,7 @@ module.exports = function register(api) {
   const seenItems = new Set(st.items), seenSteps = new Set(st.steps)
   const src = (id) => (st.src[id] = st.src[id] || { pos: 0, lastT: 0 })
   const dirty = new Set()
-  const counts = { written: 0, dropped: 0 }
+  const counts = { written: 0, dropped: 0, traceSkipped: {} }
   let stateDirty = false, lastRollupAt = 0, lastCollectAt = 0
 
   function saveState() {
@@ -131,6 +131,9 @@ module.exports = function register(api) {
     jsonl('steps', 'runlog/steps.jsonl', r => r.t, rows => { for (const r of rows) { const e = P.stepEvent(r); if (!e) continue; const f = firsts(seenSteps, 'step', e.step, e.at); if (f) out.push(f); out.push(e) } })
     jsonl('commits', 'runlog/commits.jsonl', r => r.t, rows => {
       for (const r of rows) { const e = P.commitEvent(r); if (!e) continue; if (e.commit === st.lastCommit) e.same = true; else { st.lastCommit = e.commit; stateDirty = true } out.push(e) }   // same = a restart on the same code
+    })
+    jsonl('trace', 'runlog/trace.jsonl', r => Date.parse(r && r.at), rows => {      // contract records (brain/contracts): readable ones become 'trace' events, the rest are only counted
+      for (const r of rows) { const x = P.traceEvent(r); if (x.event) out.push(x.event); else counts.traceSkipped[x.skipped] = (counts.traceSkipped[x.skipped] || 0) + 1 }
     })
     jsonl('flags', 'telemetry/flags.jsonl', r => Date.parse(r.at), rows => {
       for (const r of rows) {
@@ -190,7 +193,14 @@ module.exports = function register(api) {
   // ---- what the journal hears itself ----
   const add = (k, fields = {}, { sal = false } = {}) => { const e = { at: P.iso(now()), k, ...fields }; if (sal) e.sal = 1; write([e]); return e }
   const onChat = (user, text) => { try { if (!user || user === bot.username) return; add('chat', { from: String(user), text: P.cut(text, 200) }, { sal: !bots.has(user) }) } catch { /* observer */ } }
-  const onStepEnd = (r) => { if (r && r.step) add('result', { step: String(r.step), out: String(r.out || 'ok'), ms: Math.round(r.ms || 0), ...(r.why ? { why: P.cut(String(r.why), 300) } : {}) }) }
+  const onStepEnd = (r) => { if (r && r.step) traceEnd(r); if (r && r.step) add('result', { step: String(r.step), out: String(r.out || 'ok'), ms: Math.round(r.ms || 0), ...(r.why ? { why: P.cut(String(r.why), 300) } : {}) }) }
+  // A step that ends closes the chain brain/runlog opened for it (bot._runInfo.trace). Looked up each time: either module may be reloaded alone. The outcome is only self-reported here.
+  function traceEnd(r) {
+    try {
+      const tr = bot._runInfo && bot._runInfo.trace, o = tr && require('../contracts').adapters.fromStepEnd(r)
+      if (tr && o) tr.outcome(tr.findOpen({ action: o.action, by: 'runlog' }), o)
+    } catch { /* observer */ }
+  }
   let hookedG = null, prevHook = null, mine = null
   function hook() {
     const G = bot._ap && bot._ap.G
@@ -232,7 +242,7 @@ module.exports = function register(api) {
       saveState()
       if (bot._journal && bot._journal.v === 1) delete bot._journal
     },
-    status() { return { dir, written: counts.written, dropped: counts.dropped, lastCollectAt, lastRollupAt, day: st.lastDay, sources: Object.fromEntries(Object.entries(st.src).map(([k, v]) => [k, v.pos])) } },
+    status() { return { dir, written: counts.written, dropped: counts.dropped, traceSkipped: counts.traceSkipped, lastCollectAt, lastRollupAt, day: st.lastDay, sources: Object.fromEntries(Object.entries(st.src).map(([k, v]) => [k, v.pos])) } },
     _tick: { collect, rollDirty, rollDate, hook, dawn, prune, onChat, onStepEnd, state: st }
   }
 }

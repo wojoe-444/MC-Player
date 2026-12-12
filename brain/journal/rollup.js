@@ -21,6 +21,7 @@ function salientLine(e) {
   else if (e.k === 'chat') o.what = `${e.from}: ${e.text}`
   else if (e.k === 'first') o.what = `first ${e.what}: ${e.id}`
   else if (e.k === 'registry') o.what = [e.added && e.added.length ? `added ${e.added.join(', ')}` : '', e.removed && e.removed.length ? `removed ${e.removed.join(', ')}` : ''].filter(Boolean).join('; ')
+  else if (e.k === 'trace') o.what = `${e.ev} ${e.cid}${e.action ? ' ' + e.action : ''}${e.status ? ': ' + e.status : ''}${e.why ? ' (' + e.why + ')' : ''}`
   else if (e.k === 'outcome') o.what = `${e.build} (${e.kindOf || 'build'}) is ${e.state}${e.why ? ': ' + e.why : ''}`
   else if (e.k === 'schematic') o.what = e.ev === 'state' ? `${e.id} (${e.kindOf || 'build'}) is ${e.state} at ${e.pct}%${e.off != null ? `, ${e.off} cells off` : ''}${e.wrong && e.wrong.length ? `; first off: ${e.wrong.slice(0, 2).join(' | ')}` : ''}` : e.ev === 'start' ? `started following ${e.id} at ${(e.at || []).join(',')}: ${e.reason || ''}` : `saved the schematic ${e.id}`
   else o.what = e.text || e.msg || ''
@@ -33,7 +34,8 @@ function rollup(events, { date = null } = {}) {
   const out = {
     v: 1, date, from: evs.length ? evs[0].at : null, to: evs.length ? evs[evs.length - 1].at : null, events: evs.length,
     steps: {}, alarms: { raised: 0, cleared: 0, stalledMin: 0, maxLevel: 0, byType: {} }, flags: {}, flagsHigh: 0,
-    deaths: [], trampled: { n: 0, byHow: {}, bySpace: {}, byStep: {}, last: null }, leftovers: { scaffold: { ids: {}, last: null }, trees: { ids: {}, last: null } }, items: {}, firsts: [], gate: {}, commits: [], starts: 0, chat: 0, reflexes: 0, notes: 0, salient: [], salientDropped: 0, gameDays: {}
+    deaths: [], trampled: { n: 0, byHow: {}, bySpace: {}, byStep: {}, last: null }, leftovers: { scaffold: { ids: {}, last: null }, trees: { ids: {}, last: null } }, items: {}, firsts: [], gate: {}, commits: [], starts: 0, chat: 0, reflexes: 0, notes: 0, salient: [], salientDropped: 0, gameDays: {},
+    trace: { records: 0, chains: 0, outcomes: {}, verified: {}, failed: [], interruptions: {}, episodes: { started: 0, ended: {} }, candidates: 0, excluded: {} }
   }
   const step = (id) => (out.steps[id] = out.steps[id] || newStep())
   const days = out.gameDays
@@ -96,6 +98,19 @@ function rollup(events, { date = null } = {}) {
         const bucket = out.leftovers[e.what === 'tree' ? 'trees' : 'scaffold']
         bucket.ids[e.id] = { at: e.at, kind: e.kind || null, pos: e.pos || null, n: e.n || 0, h: e.h || 0, leaves: e.leaves || 0, species: e.species || null, block: e.block || null, by: e.by || null, via: e.via || null, standingMin: e.standingMin || 0 }
         bucket.last = { at: e.at, id: e.id, pos: e.pos || null }
+        break
+      }
+      case 'trace': {                                                                  // contract records: per chain one outcome, and which of them were only self-reported
+        const tr = out.trace; tr.records++
+        if (e.ev === 'decision') tr.chains++
+        else if (e.ev === 'outcome') {
+          tr.outcomes[e.status] = (tr.outcomes[e.status] || 0) + 1; tr.verified[e.verified || 'none'] = (tr.verified[e.verified || 'none'] || 0) + 1
+          if (e.status === 'failure' && tr.failed.length < 10) tr.failed.push({ cid: e.cid, at: e.at, action: e.action || null, why: e.why || null })
+        }
+        else if (e.ev === 'interruption') tr.interruptions[e.reason] = (tr.interruptions[e.reason] || 0) + 1
+        else if (e.ev === 'episode') { if (e.phase === 'start') tr.episodes.started++; else tr.episodes.ended[e.status || 'unknown'] = (tr.episodes.ended[e.status || 'unknown'] || 0) + 1 }
+        else if (e.ev === 'candidate') tr.candidates++
+        else if (e.ev === 'exclusion') tr.excluded[e.rule] = (tr.excluded[e.rule] || 0) + 1
         break
       }
       case 'chat': out.chat++; break
