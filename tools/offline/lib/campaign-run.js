@@ -158,6 +158,8 @@ function requestStop(store, name, why = 'stop requested by `bed.js campaign stop
 
 // run a campaign operation that must not overlap a segment (reset, destroy, cleanup)
 function exclusive(store, name, fn) {
+  const info = store.info(name)
+  if (!info.ok) return info
   const p = pathsOf(store, name), lk = L.acquire(p.lock, { purpose: 'maintenance' })
   if (!lk.ok) return fail('locked', `campaign ${name} has a segment running${lk.holder ? ` (pid ${lk.holder.pid})` : ''}`, { holder: lk.holder })
   try { return fn() } finally { lk.release() }

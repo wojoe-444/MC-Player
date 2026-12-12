@@ -26,13 +26,13 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 
 // sharedDir (a campaign only): where the brain's shared files live. A disposable run keeps them in the run folder and drops them with it; a campaign puts them inside the bot's own state
 // folder, so they are checkpointed and restored with the bot's memory (placed blocks, ledgers) instead of starting empty on every resume.
-function botEnv(runDir, port, { botRandom = null, sharedDir = null } = {}) {
+function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
-  return { ...env, BOT_WORLD_ID: `offline:${path.basename(runDir)}`, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+  return { ...env, BOT_WORLD_ID: campaign ? `campaign:${campaign.id}:${campaign.epoch}` : `offline:${path.basename(runDir)}`, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
     // brain/survival's harness resets a night-start life to day with "/time set 1000" (Walter's exception, join.js). The bed's bot is not op, so the server refuses
     // it anyway; switching it off keeps a night scenario a night and the bot's log free of refused commands.
     SURVIVAL_TIME_RESET: '0',
@@ -133,7 +133,7 @@ async function runScenario(o) {
 
     C.prepareBot(botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: o.bot || undefined })
     if (resumed) { const a = camp.applyState(path.join(botDir, 'brain', 'state')); log(`  ${sc.name}: campaign ${camp.name}: the bot's saved state is back (${a.files} files, checkpoint ${resumed.seq})`) }
-    const env = botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, ...(camp ? { sharedDir: path.join(botDir, 'brain', 'state', 'campaign-shared') } : {}) })
+    const env = botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, ...(camp ? { campaign: camp, sharedDir: path.join(botDir, 'brain', 'state', 'campaign-shared') } : {}) })
     bot = startBot(botDir, env)
     let s = null
     for (let i = 0; i < 90 && !s; i++) { await sleep(2000); s = await sampleOnce(rc); if (bot.exitCode != null) throw new Error('the bot exited before it joined (see join.log in ' + runDir + ')') }
@@ -144,6 +144,10 @@ async function runScenario(o) {
       await c('save-all flush')
       resumeCheck = camp.verifyResume({ inventory: s.inv, gameTime: gt ? +gt[1] : null, blocks: T.blockCounts(world, ...box) })
       log(`  ${sc.name}: resume check from checkpoint ${resumed.seq}: ${resumeCheck.ok ? 'bag, clock and terrain are the saved ones' : 'MISMATCH ' + JSON.stringify(resumeCheck.checks.filter(x => !x.ok))}`)
+      if (!resumeCheck.ok) {
+        base.campaign.resume = resumeCheck
+        throw new Error('resume verification failed before unfreeze, previous checkpoint preserved')
+      }
       await c('tick unfreeze')
     } else {
     await c(`clear ${NAME}`); await c(`effect clear ${NAME}`)

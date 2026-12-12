@@ -260,6 +260,7 @@ async function campaignRun(store, name) {
     }
     const c = r.campaign || {}
     show({ campaign: name, run: r.id, outcome: r.outcome, aborted: r.aborted, error: r.error, segment: c.segment, resumedFromCheckpoint: c.resumedFromCheckpoint, resume: c.resume, stop: c.stop, saved: c.saved, unsavedWorld: c.unsavedWorld, seconds: r.seconds, result: path.join(bedDir, 'runs', r.id, 'result.json') })
+    if (c.resume && !c.resume.ok) return 1
     if (r.aborted || r.error) return 2
     return c.saved && c.saved.seq && (!c.resume || c.resume.ok) ? 0 : 1
   } finally { release() }

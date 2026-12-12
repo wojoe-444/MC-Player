@@ -228,3 +228,11 @@ test('bed.js: --campaign is refused by the disposable commands; campaigns never 
   const st = run('campaign', 'status'); assert.strictEqual(st.status, 0, st.stderr); assert.deepStrictEqual(JSON.parse(st.stdout).campaigns, [])
   assert.ok(!fs.existsSync(path.join(bed, 'run-cache.jsonl')) && !fs.existsSync(path.join(bed, 'runs')), 'nothing else was written')
 })
+
+test('map identity survives a resume and changes on reset or a new campaign', () => {
+  const { botEnv } = require('../tools/offline/lib/runner')
+  const id = (name, epoch) => botEnv(fresh(), 25630, { campaign: { id: name, epoch } }).BOT_WORLD_ID
+  assert.strictEqual(id('one', 1), id('one', 1))
+  assert.notStrictEqual(id('one', 1), id('one', 2))
+  assert.notStrictEqual(id('one', 1), id('two', 1))
+})
