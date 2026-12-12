@@ -34,6 +34,10 @@ function stall(samples, steps = [], t0 = 0) {
 // one run -> { scenario, pass, checks, flags: { weight, count, byKind }, perHour, minutes, ... }
 function scenarioResult({ scenario, checks, flags, seconds, extra = {} }) {
   const fl = weighFlags(flags), hours = Math.max(seconds, 60) / 3600
+  // Preserve legacy totals. The paired evaluator can discount only idle flags
+  // attributed to the player's reserved step, never unrelated flags during it.
+  const freeIdle = (flags || []).filter(f => f.kind === 'idle' && /^(whimsy|free[ -]?time)$/i.test(f.data?.step))
+  if (fl.byKind.idle) fl.freeIdleWeight = weighFlags(freeIdle).weight
   return { scenario, pass: checks.every(c => c.ok), failed: checks.filter(c => !c.ok).map(c => c.id), checks, flags: fl, weightPerHour: +(fl.weight / hours).toFixed(1), seconds: Math.round(seconds), ...extra }
 }
 
@@ -88,4 +92,6 @@ function compareTable(cand, base, v) {
   return out.join('\n')
 }
 
-module.exports = { WEIGHT, WORSE, weighFlags, stall, scenarioResult, suite, compare, table, compareTable }
+// Explicit opt-in until bed, fixer and deployer can all preserve review holds.
+const { evaluate, evaluationTable } = require('./evaluation')
+module.exports = { WEIGHT, WORSE, weighFlags, stall, scenarioResult, suite, compare, table, compareTable, evaluate, evaluationTable }
