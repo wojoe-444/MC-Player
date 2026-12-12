@@ -20,7 +20,7 @@ const key = (p) => `${p.x},${p.y},${p.z}`
 const TRUNK = [new Vec3(4, 64, 3), new Vec3(4, 65, 3), new Vec3(4, 66, 3)]     // oak logs; the bot stands at (0.5, 64, 0.5), out of reach of them
 
 // plainReach: a plain walk (escalate off) gets to the trunk; otherwise only an escalating go-to digs its way there
-function woodStockStep({ plainReach }) {
+function woodStockStep({ plainReach, home = [20, 64, 0] }) {
   const bot = new EE(); bot.version = '1.21.6'; bot.username = 'fixer-test'
   bot.entity = { position: new Vec3(0.5, 64, 0.5) }
   bot.inventory = { items: () => [], slots: [] }
@@ -52,7 +52,7 @@ function woodStockStep({ plainReach }) {
   S.digBlock = async (b) => { world.delete(key(b.position)); return true }   // the cut itself
   bot.findBlocks = () => standing()                               // the trunks the wood-stock run looks for when the cut found nothing
   const G = makeGoals(S, {}, api, () => {})
-  G.state.home = [0, 64, 0]
+  G.state.home = home // keep the walk controls outside the protected home box
   makePlan(G, S, {}, api, () => {})
   const step = G.steps.find(s => s.id === 'wood-stock')
   return { step, G, navCalls, world }
@@ -72,10 +72,20 @@ test('the wood-stock step: no walk to a tree is allowed to escalate, so a trunk 
 })
 
 test('control: a trunk a plain walk reaches is still felled by the wood-stock step', async () => {
-  const { step, G, world } = woodStockStep({ plainReach: true })
+  const { step, G, world, navCalls } = woodStockStep({ plainReach: true })
   try {
     const ok = await step.run()
+    assert.ok(navCalls.length && navCalls.every(c => !c.escalate))
     assert.strictEqual(ok, true, 'the wood-stock step reports the logs it cut')
     assert.strictEqual(world.size, 0, 'the trunk is gone')
+  } finally { G.dispose && G.dispose() }
+})
+
+test('the same reachable trunk inside the original home box stays intact', async () => {
+  const { step, G, world, navCalls } = woodStockStep({ plainReach: true, home: [0, 64, 0] })
+  try {
+    assert.strictEqual(await step.run(), false)
+    assert.strictEqual(world.size, 3)
+    assert.ok(navCalls.every(c => !c.escalate))
   } finally { G.dispose && G.dispose() }
 })
