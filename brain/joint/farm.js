@@ -19,7 +19,10 @@ function task(scope, key, baker) {
   if (['till', 'sow', 'cut', 'replant'].includes(kind)) {
     return { kind, target: farm.row[i], stand: point(farm.row[i]).offset(0, 0, -1) }
   }
-  return { station: kind === 'check' ? 'inspect' : kind, stand: point(pos.barrel).offset(baker ? 1 : 0, 0, 1) }
+  // At z+1 a normal off-centre pathfinder stop can hide the adjacent
+  // station behind its neighbour. The canopy plan also reserves z+2.
+  const distance = farm?.roof.length && kind !== 'barrel' && kind !== 'crafting_table' ? 2 : 1
+  return { station: kind === 'check' ? 'inspect' : kind, stand: point(pos.barrel).offset(baker ? 1 : 0, 0, distance) }
 }
 
 // Use only the host's walking movements. The normal long-range navigator can

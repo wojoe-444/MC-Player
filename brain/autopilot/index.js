@@ -64,7 +64,7 @@ function register(api) {
   }
 
   function ensureTask() {
-    if (ap.keepTaskOff) return
+    if (ap.keepTaskOff || ap.settlement) return
     if (!ap.active()) return
     try {
       const s = scheduler.status()

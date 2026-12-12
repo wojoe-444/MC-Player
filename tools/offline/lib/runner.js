@@ -19,6 +19,7 @@ const Stg = require('./stages')
 const CI = require('./campaign-identity')
 const Ag = require('./agents')
 const Bd = require('./board')
+const Settlement = require('./settlement')
 const { createSupervisor } = require('./supervisor')
 const { generatorSettings, SURF, R } = require('../scenarios')
 
@@ -35,7 +36,7 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 // negotiate (issue #463): with a board only, BOT_NEGOTIATE=1 switches brain/negotiate on for this bot; an inherited BOT_NEGOTIATE is never passed on
 function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
-  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$)/i.test(k)) env[k] = v
+  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$|SETTLEMENT$)/i.test(k)) env[k] = v
   delete env.OFFLINE_PROJECT_TRIAL
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
@@ -50,7 +51,8 @@ function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = n
 }
 function startBot(botDir, env) {
   const out = fs.openSync(path.join(botDir, 'join.log'), 'a')
-  return cp.spawn(process.execPath, [path.join(botDir, 'run.js')], { cwd: botDir, env, stdio: ['ignore', out, out], windowsHide: true })
+  try { return cp.spawn(process.execPath, [path.join(botDir, 'run.js')], { cwd: botDir, env, stdio: ['ignore', out, out], windowsHide: true }) }
+  finally { fs.closeSync(out) }
 }
 function killTree(child) { try { if (child && child.pid && child.exitCode == null) { if (process.platform === 'win32') cp.execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-child.pid) } } catch { /* gone */ } }
 
@@ -91,6 +93,8 @@ async function runScenario(o) {
   const runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server')
   const folders = Ag.botFolders(runDir, roster)
   const A = roster.map(a => ({ ...a, botDir: folders[a.id], stateDir: Ag.stateDirOf(folders[a.id]) }))     // the agents of this run, each with its own folder
+  if (sc.settlement && (o.ignoreWorld || sc !== Settlement.scenario)) throw Error('invalid settlement run')
+  const settlement = sc.settlement && Settlement.approved(camp, A, o.world, o.approval)
   const minutes = sc.minutes * (o.minutesScale || 1)
   const checkpoint = () => readJson(path.join(A[0].stateDir, 'autopilot-projects.json'), null)
   if (trial && fs.existsSync(runDir)) throw Error('project trial needs a fresh run directory')
@@ -156,6 +160,7 @@ async function runScenario(o) {
       try { fx.problems.push(...PT.verifyStage(trial, stage.at)) } finally { stage.close() }
       fx.ok = !fx.problems.length
     }
+    if (settlement) await Settlement.verifyStage(settlement, c, fx)
     if (!fx.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid, the bot is not started: ${fx.problems.join('; ')}`); await srv.stop(); srv = null; cleanup(); return fixtureFail(fx.problems, { stage: 'world', ...fx }) }
     wb = W.blocks(world); pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     }
@@ -180,6 +185,9 @@ async function runScenario(o) {
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
     const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
+    if (settlement) Settlement.prepare(settlement, A, envs, resumed)
+    const prior = camp?.restored?.provenance?.settlement
+    const restart = settlement && Settlement.restartOnce(boardDir, settlement, prior?.interventions)
     Ag.assertIsolated(envs, folders)
     if (trial) {
       base.project = monitor.data
@@ -194,7 +202,10 @@ async function runScenario(o) {
     }
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
-      requests: () => camp ? camp.restartRequests() : monitor ? monitor.requests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
+      requests: () => {
+        const manual = camp ? camp.restartRequests() : monitor ? monitor.requests() : []
+        return manual.length || !restart ? manual : restart()
+      }, ack: (r, out) => camp && (!settlement || r.why !== Settlement.reason) && camp.ackRestart(r, out) })
     const traceStart = Date.now()
     sup.startAll()
     const first = {}
@@ -218,6 +229,11 @@ async function runScenario(o) {
     } else {
     for (const a of A) {
       await c(`clear ${a.username}`); await c(`effect clear ${a.username}`)
+      if (settlement) {
+        const initial = await Settlement.stage(settlement.clients[a.id], c, who => sampleOnce(rc, who))
+        samplesBy[a.id].push({ t: 0, ...initial })
+        continue
+      }
       for (const [item, n] of sc.items || []) await c(`give ${a.username} minecraft:${item} ${n}`)
       await c(`spawnpoint ${a.username} ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
       await c(`tp ${a.username} ${sx} ${sy} ${sz} ${syaw || 0} 0`)
@@ -234,6 +250,7 @@ async function runScenario(o) {
     }
     await c('tick unfreeze')
     }
+    if (settlement) Settlement.ready(A)
     const t0 = Date.now(), end = t0 + minutes * 60000, after = resumed ? [] : [...(sc.after || [])]
     for (const [aid, rr] of Object.entries(sup.report())) for (const e of rr.events) lifecycle.push({ id: aid, ...e, t: +((e.at - t0) / 1000).toFixed(1) })      // how each bot began (its pid), so a restart of one can be read against the other's
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
@@ -271,6 +288,10 @@ async function runScenario(o) {
     if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted', ...(many ? { lifecycle } : {}) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
     // ---- judge, from the saved world, the server's stats and each bot's own records
+    const trial = settlement && {
+      interventions: Settlement.interventions(prior?.interventions, lifecycle, samplesBy, t0, stopReason, boardAtResume, boardAtStop),
+      observations: Settlement.observations(samplesBy, prior?.observations)
+    }
     const afterCounts = T.blockCounts(world, ...box)
     // a campaign segment: the server is stopped (the world is flushed) and every bot is gone, so this is the moment of the checkpoint. It comes BEFORE the judging, so a bug in the judging cannot lose the segment.
     if (camp) {
@@ -279,7 +300,7 @@ async function runScenario(o) {
         const deathsOf = (a) => ({ start: d0(a) ? d0(a).deaths : null, end: Math.max(0, ...samplesBy[a.id].map(x => x.deaths || 0)) })
         for (const a of A) a.memoryAtStop = Ag.memorySummary(a.stateDir, worldId, a.player)
         saved = camp.save({ worldDir: world, ...(many ? { stateDirs: Object.fromEntries(A.map(a => [a.id, a.stateDir])) } : { stateDir: A[0].stateDir }), ...(boardOn ? { boardDir } : {}),
-          run: { id, seconds, startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
+          run: { id, seconds, ...(trial ? { settlement: trial } : {}), startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
           bedVersion: manifest && manifest.bedVersion, code: manifest && manifest.code, profile: manifest && manifest.profile, deps: manifest && manifest.dependencies && manifest.dependencies.resolved, stop: stopReason || 'time',
           deaths: many ? Object.fromEntries(A.map(a => [a.id, deathsOf(a)])) : deathsOf(A[0]), inventory: pds[A[0].id].ok ? pds[A[0].id].inventory : null,
           ...(many ? { inventories: Object.fromEntries(A.map(a => [a.id, pds[a.id].ok ? pds[a.id].inventory : null])) } : {}), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtStop])), ...(boardOn ? { board: { seq: boardAtStop.seq, head: boardAtStop.head, world: boardAtStop.world, events: boardAtStop.seq } } : {}), blocks: afterCounts, manifest } })
@@ -310,6 +331,12 @@ async function runScenario(o) {
       return { a, samples, flags, checks, extra, deaths }
     }
     const J = A.map(judgeOne)
+    if (settlement) {
+      base.settlement = require('./settlement-score').measure({ fixture: settlement, world, agents: A, boardDir, board: boardAtStop,
+        ...trial, resumeCheck, saved })
+      for (const j of J) j.checks.push(...base.settlement.players[j.a.id].checks)
+      J[0].checks.push(...base.settlement.shared)
+    }
     const fxInfo = { ok: true, checks: fx ? fx.checks : null, ironCells: plan.ironCells, ironReachable: plan.ironReachable }
     let r
     if (!many) {
@@ -328,9 +355,9 @@ async function runScenario(o) {
       const m = Ag.mergePlayers(players, sharedChecks)
       r = Sc.scenarioResult({ scenario: sc.name, checks: m.checks, flags: J.flatMap(j => j.flags.map(f => ({ ...f, agent: j.a.id }))), seconds, extra: { ...base, players, sharedChecks, newPillars, restarts: J.reduce((n, j) => n + j.extra.restarts, 0), depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
     }
-    r.outcome = Fx.outcome(r)
+    r.outcome = settlement && !resumed && saved?.ok ? 'settlement-awaiting-resume' : Fx.outcome(r)
     if (camp) {
-      if (resumed) { r.pass = null; r.failed = []; r.judged = false; r.outcome = 'campaign-segment'; if (many) for (const id of Object.keys(r.players)) { r.players[id].pass = null; r.players[id].failed = []; r.players[id].outcome = 'campaign-segment' } }
+      if (resumed && !settlement) { r.pass = null; r.failed = []; r.judged = false; r.outcome = 'campaign-segment'; if (many) for (const id of Object.keys(r.players)) { r.players[id].pass = null; r.players[id].failed = []; r.players[id].outcome = 'campaign-segment' } }
       const lifeOf = (id) => ({ pid: rep[id].pid, restarts: rep[id].restarts, requestedRestarts: rep[id].requested, gone: rep[id].gone })
       r.campaign = { ...base.campaign, resumed: !!resumed, resumedFromCheckpoint: resumed ? resumed.seq : null, fellBack: resumed ? resumed.fellBack : null, resume: resumeCheck, stop: stopReason || 'time',
         saved: saved && (saved.ok ? { seq: saved.seq, bytes: saved.bytes, files: saved.files, pruned: saved.pruned, clock: saved.clock } : { ok: false, code: saved.code, reason: saved.reason }), unsavedWorld: unsaved ? path.join(runDir, 'unsaved-world') : undefined,
@@ -346,6 +373,7 @@ async function runScenario(o) {
         const evidence = require('./decision-evidence').decisionEvidence(path.join(st, 'runlog'), traceStart, Math.ceil(t0 + seconds * 1000))
         fs.writeFileSync(tag('decisions.json'), JSON.stringify(evidence))
       } catch { log('  decision evidence unavailable for ' + a.id) }
+      if (settlement && fs.existsSync(path.join(st, 'settlement.jsonl'))) fs.copyFileSync(path.join(st, 'settlement.jsonl'), tag('settlement.jsonl'))
       for (const [f, name] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, tag(name)) } catch { /* none */ } }
       try { const j = fs.readFileSync(path.join(a.botDir, 'join.log'), 'utf8'); fs.writeFileSync(tag('join-tail.log'), j.slice(-200000)) } catch { /* none */ }
       fs.writeFileSync(many ? tag('samples.jsonl') : path.join(runDir, 'samples.jsonl'), samplesBy[a.id].map(x => JSON.stringify(x)).join('\n') + '\n')

@@ -220,7 +220,9 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
 
   // ---- 3. stock changed (a restart, a death, crafting): never keep a promise I can no longer back. Newest agreements are let go first, with an honest reason.
   function stock(ctx) {
-    const items = new Set([...dealsOf(d => d.role === 'giver').map(d => d.item), ...recs(ctx, r => r.kind === 'offer' && r.owner === me && live(r)).map(r => r.item)])
+    // A project site is an offer too, but it can never appear in a bag.
+    const mine = recs(ctx, r => r.kind === 'offer' && r.topic === TOPIC && r.owner === me && live(r))
+    const items = new Set([...dealsOf(d => d.role === 'giver').map(d => d.item), ...mine.map(r => r.item)])
     for (const item of items) {
       let free = bagOf(ctx, item) - keepOf(item) - promisedElsewhere(ctx, item) - reservedDeals(item)
       const agreed = dealsOf(d => d.role === 'giver' && d.item === item && d.state === 'agreed').sort((a, b) => (b.at || 0) - (a.at || 0))
@@ -234,7 +236,7 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
         speak('cancel', { other: d.other, item, why: 'changed' }); ctx.acts.push({ act: 'revoke', deal: d.id, why: 'changed' })
       }
       let rem = Math.max(0, free)
-      const offers = recs(ctx, r => r.kind === 'offer' && r.owner === me && live(r) && r.item === item).sort((a, b) => a.createdAt - b.createdAt)
+      const offers = mine.filter(r => r.item === item).sort((a, b) => a.createdAt - b.createdAt)
       for (const o of offers) {
         const keepAvail = Math.min(o.available || 0, rem); rem -= keepAvail
         if (keepAvail >= (o.available || 0)) continue

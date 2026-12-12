@@ -42,6 +42,8 @@ const Ag = require('./lib/agents')
 const { runScenario } = require('./lib/runner')
 const { scenarios, forOrder } = require('./scenarios')
 const Cu = require('./curriculum')
+const Settlement = require('./lib/settlement')
+const campaignScenarios = [...scenarios, Settlement.scenario]
 
 const REPO = path.resolve(__dirname, '..', '..')
 const TASK = { id: 'offline', name: 'MC-Player Offline Tests', vbs: 'launch-offline-tests.vbs', args: ['scheduled'], minutes: 120, maxMinutes: 1440 }
@@ -293,9 +295,13 @@ async function campaignRun(store, name) {
     const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
     const pf = await G.preflight({ bedDir }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
     const info = store.info(name); if (!info.ok) return refused(info)
-    const cfg = info.config || {}, sc = scenarios.find(s => s.name === cfg.scenario), bots = CR.botsOf(cfg), world = cfg.world
+    const cfg = info.config || {}, sc = campaignScenarios.find(s => s.name === cfg.scenario), bots = CR.botsOf(cfg), world = cfg.world
     if (!sc || !world || !bots.length || !bots.every(b => Ag.KNOWN.includes(b))) throw new Error(`campaign ${name} does not name a scenario, world and bot(s) this bed knows (${JSON.stringify(cfg).slice(0, 200)})`)
     const agents = Ag.roster(bots), many = bots.length > 1
+    if (sc.settlement) {
+      if (flag('allow-config-change')) throw Error('settlement requires a pinned configuration')
+      Settlement.approved(info, agents, world, opt('approve-bakery'))
+    }
     let codeDir, commit, label, dirty = false
     if (opt('dir')) { codeDir = path.resolve(opt('dir')); label = 'dir:' + path.basename(codeDir); dirty = true; try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { commit = null } }
     else { const m = C.fromCommit(bedDir, REPO, opt('commit', 'HEAD')); codeDir = m.dir; commit = m.sha; label = opt('commit', 'HEAD') }
@@ -313,8 +319,9 @@ async function campaignRun(store, name) {
     try {
       log(`campaign ${name}: segment ${seg.index}, ${seg.fresh ? 'a new world (the scenario\'s stage)' : `resuming checkpoint ${seg.from.seq}`}, ${(sc.minutes * scale).toFixed(1)} min, ${label}`)
       const code = { commit, label, dirty }, profile = many ? { bots: bots.map(b => M.profileInfo(codeDir, b)) } : M.profileInfo(codeDir, bots[0]), deps = M.depsInfo({ codeDir, modules: e.modules, jar: e.jar, java: e.java })
+      if (sc.settlement) for (const player of profile.bots) Object.assign(player.flags, Settlement.flags)
       const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60, campaign: { id: seg.id, epoch: seg.epoch, from: seg.from ? seg.from.seq : null, ...(many ? { bots } : {}) } }), code, profile, deps, repeatIndex: 0, botRandom, bedVersion: VERSION, world })
-      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg })
+      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg, approval: opt('approve-bakery') })
     } finally {
       for (const [s, h] of sigs) process.removeListener(s, h)
       const c = r && r.campaign || {}
@@ -333,15 +340,21 @@ async function campaignCmd() {
   if (sub === 'status' && !(argv[2] && !argv[2].startsWith('--'))) { show(store.usage()); return 0 }
   const name = needName(argv[2])
   if (sub === 'create') {
-    const sc = scenarios.find(s => s.name === opt('scenario')); if (!sc) throw new Error('campaign create needs --scenario ' + scenarios.map(s => s.name).join('|'))
+    const sc = campaignScenarios.find(s => s.name === opt('scenario')); if (!sc) throw new Error('campaign create needs --scenario ' + campaignScenarios.map(s => s.name).join('|'))
     const set = opt('set', 'legacy'); if (set === 'acceptance') throw new Error('the held-out acceptance worlds are never used for a campaign')
     const worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: 0, allowAcceptance: false })
     if (worlds.length !== 1) throw new Error(`pick exactly one world (--set legacy, or --set dev --world dev-01); ${worlds.length} matched`)
     const bots = Ag.parseBots(opt('bot', 'ozo')), agents = Ag.roster(bots)       // one bot: the bed's historic account name; two: OzoOffline and SmeoOffline
     const board = flag('board'); if (board && bots.length < 2) throw new Error('--board is for two bots playing together: --bot ozo,smeo')
     const negotiate = flag('negotiate'); if (negotiate && !board) throw new Error('--negotiate needs --board: bots trade through the shared board (issue #463, docs/NEGOTIATE.md)')
+    if (sc.settlement) Settlement.validate({ bots, world: worlds[0], board, negotiate })
     const { set: _s, ...world } = worlds[0], r = CR.create(store, name, { sc, world, plan: Fx.plan(sc, world), agents, bots, board, negotiate })
     if (!r.ok) return refused(r)
+    if (sc.settlement) {
+      const proposal = require('./joint-bakery').describe('campaign:' + r.id + ':' + r.epoch)
+      show({ created: name, proposal, build: sc.build(), next: 'After review, node tools/offline/bed.js campaign run ' + name + ' --approve-bakery ' + proposal.id })
+      return 0
+    }
     show({ created: name, id: r.id, scenario: sc.name, world, bot: bots.length === 1 ? bots[0] : undefined, bots: bots.length > 1 ? bots : undefined, board: board || undefined, negotiate: negotiate || undefined, agents: agents.map(a => ({ id: a.id, username: a.username })), folder: r.dir, next: `node tools/offline/bed.js campaign run ${name} --minutes 2` }); return 0
   }
   if (sub === 'run') return campaignRun(store, name)
