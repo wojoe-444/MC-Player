@@ -1,0 +1,54 @@
+# node tools/offline/blindspots.js demo --commit c8c15bf482ece023237bb0f8ba5d9ad76f72aea8 --root <scratch>/bs-store --json demo-report.json
+short test retry-escalation-2h: PASS on 6 seeds (worst hour after settling: 2 2 2 2 2 2 wood runs, limit 2)
+campaign retry-wood-campaign-12h: repeat-failure of wood in 6/6 seeds, onset 145 min (worst hour: 7 7 6 6 7 7 runs), 15 restarts
+blind spots: 1   caught by a short test: 0   uncovered: 0   excluded (held out): 0   invalid: 0
+  bs-eaec7eaefaff  repeat-failure wood  campaign retry-wood-campaign-12h @ c8c15bf4  seen 6/6  onset 145 min
+    passed: retry-escalation-2h (120 min)
+    reason? horizon: the failure became visible at 145 min; the longest covering test stops at 120 min
+    reason? restarts: the campaign restarted the brain 15 times; no covering test restarts it
+challenge bc-e582f99e146e v1: generated quarantined
+calibration cal-9cf578ab8b on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code ec24d7190cabf99f)
+  candidate: short run shows it in 0/6 seeds, campaign in 6/6  -> blind spot confirmed
+  ablation horizon: the campaign cut to the short horizon (120 min): 0/6 -> necessary
+  ablation restarts: the campaign without restarts: 6/6 -> not necessary
+  positive control retry-off: fails the check in 6/6 seeds (worst window: 24 23 24 24 24 23 runs)
+  positive control retry-shadow: fails the check in 6/6 seeds (worst window: 24 23 24 24 24 23 runs)
+  negative control no-bag-churn: fails the check in 0/6 seeds (worst window: 2 2 2 2 2 2 runs)
+  negative control wood-works: fails the check in 0/6 seeds (worst window: 0 0 0 0 0 0 runs)
+  status: calibrated (calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review)
+stored under <scratch>/bs-store
+exit 0
+
+# node tools/offline/blindspots.js generate --spec spec-unstable.json --root <scratch>/bs-store
+generated bc-bcf6b3f55588 v2 (quarantined) -> <scratch>/bs-store\quarantined\bc-bcf6b3f55588.json
+
+# node tools/offline/blindspots.js calibrate bc-bcf6b3f55588 --by calibrator-2
+calibration cal-4c33411f44 on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code ec24d7190cabf99f)
+  candidate: short run shows it in 0/6 seeds, campaign in 0/6  -> blind spot absent
+  ablation horizon: the campaign cut to the short horizon (120 min): 0/6 -> unknown (the campaign does not show the failure on every seed, or the ablation is mixed)
+  ablation restarts: the campaign without restarts: 0/6 -> unknown (the campaign does not show the failure on every seed, or the ablation is mixed)
+  positive control retry-off: fails the check in 4/6 seeds (worst window: 24 23 24 24 24 23 runs)
+  positive control retry-shadow: fails the check in 4/6 seeds (worst window: 24 23 24 24 24 23 runs)
+  negative control no-bag-churn: fails the check in 0/6 seeds (worst window: 2 2 2 2 2 2 runs)
+  negative control wood-works: fails the check in 0/6 seeds (worst window: 0 0 0 0 0 0 runs)
+  PROBLEM unstable: positive control retry-off failed the check in 4 of 6 seeds
+  PROBLEM unstable: positive control retry-shadow failed the check in 4 of 6 seeds
+  PROBLEM not-reproduced: the campaign run of the code the challenge was generated from does not show the failure
+  status: quarantined (unstable, unstable, not-reproduced)
+exit 1
+
+# node tools/offline/blindspots.js review bc-bcf6b3f55588 --reviewer reviewer-b --verdict accept
+refused (not-calibrated): only a calibrated challenge can be reviewed; this one is quarantined
+exit 2
+
+# node tools/offline/blindspots.js calibrate bc-e582f99e146e --seeds dev-01,dev-02,acc-01
+refused (held-out): acc-01 is a held-out acceptance world: never used to calibrate or tune
+exit 2
+
+# node tools/offline/blindspots.js review bc-e582f99e146e --reviewer blindspots-calibrator --verdict accept
+refused (not-independent): the reviewer must be neither the generator (blindspots-demo) nor the calibrator (blindspots-calibrator)
+exit 2
+
+# node tools/offline/blindspots.js list
+bc-bcf6b3f55588 v2 quarantined unstable threshold: 24 wood runs an hour  [unstable, unstable, not-reproduced]
+bc-e582f99e146e v1 calibrated  wood retried for ever once the first failing episode is two hours old  [calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review]

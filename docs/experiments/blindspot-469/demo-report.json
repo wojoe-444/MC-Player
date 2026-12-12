@@ -1,0 +1,1202 @@
+{
+ "commit": "c8c15bf482ece023237bb0f8ba5d9ad76f72aea8",
+ "seeds": [
+  "dev-01",
+  "dev-02",
+  "dev-03",
+  "dev-04",
+  "dev-05",
+  "dev-06"
+ ],
+ "check": {
+  "symptom": {
+   "kind": "repeat-failure",
+   "step": "wood",
+   "minRuns": 3,
+   "windowMs": 3600000,
+   "progress": [
+    "oak_log"
+   ]
+  },
+  "settleMs": 3600000
+ },
+ "shortTest": {
+  "id": "retry-escalation-2h",
+  "version": "v1",
+  "commit": "c8c15bf482ece023237bb0f8ba5d9ad76f72aea8",
+  "partition": "development",
+  "horizonMs": 7200000,
+  "restarts": 0,
+  "features": [
+   "bag-churn",
+   "no-logs"
+  ],
+  "covers": [
+   {
+    "step": "wood",
+    "symptom": "repeat-failure"
+   }
+  ],
+  "pass": true,
+  "source": "replay of docs/RETRY.md \"Bounded retries\"; same claim as test/autopilot.retry.test.js \"wandering does not retry for ever\""
+ },
+ "shortRuns": [
+  {
+   "seed": 1082,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  },
+  {
+   "seed": 1355,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  },
+  {
+   "seed": 1522,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  },
+  {
+   "seed": 1520,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  },
+  {
+   "seed": 1309,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  },
+  {
+   "seed": 1046,
+   "present": false,
+   "onsetMs": null,
+   "maxRunsPerWindow": 2,
+   "reachedHorizon": true,
+   "restarts": 0
+  }
+ ],
+ "campaign": {
+  "id": "retry-wood-campaign-12h",
+  "commit": "c8c15bf482ece023237bb0f8ba5d9ad76f72aea8",
+  "partition": "development",
+  "horizonMs": 43200000,
+  "restarts": 15,
+  "features": [
+   "bag-churn",
+   "no-logs"
+  ],
+  "failures": [
+   {
+    "symptom": {
+     "kind": "repeat-failure",
+     "step": "wood",
+     "minRuns": 3,
+     "windowMs": 3600000,
+     "progress": [
+      "oak_log"
+     ]
+    },
+    "onsetMs": 8710142,
+    "seen": {
+     "present": 6,
+     "of": 6
+    },
+    "observed": {
+     "maxRunsPerWindow": 7
+    }
+   }
+  ]
+ },
+ "campaignRuns": [
+  {
+   "seed": 1082,
+   "present": true,
+   "onsetMs": 8710142,
+   "maxRunsPerWindow": 7,
+   "reachedHorizon": true,
+   "restarts": 15
+  },
+  {
+   "seed": 1355,
+   "present": true,
+   "onsetMs": 8711662,
+   "maxRunsPerWindow": 7,
+   "reachedHorizon": true,
+   "restarts": 15
+  },
+  {
+   "seed": 1522,
+   "present": true,
+   "onsetMs": 8713826,
+   "maxRunsPerWindow": 6,
+   "reachedHorizon": true,
+   "restarts": 15
+  },
+  {
+   "seed": 1520,
+   "present": true,
+   "onsetMs": 8705109,
+   "maxRunsPerWindow": 6,
+   "reachedHorizon": true,
+   "restarts": 15
+  },
+  {
+   "seed": 1309,
+   "present": true,
+   "onsetMs": 8708784,
+   "maxRunsPerWindow": 7,
+   "reachedHorizon": true,
+   "restarts": 15
+  },
+  {
+   "seed": 1046,
+   "present": true,
+   "onsetMs": 8698037,
+   "maxRunsPerWindow": 7,
+   "reachedHorizon": true,
+   "restarts": 15
+  }
+ ],
+ "scan": {
+  "schema": 1,
+  "blindSpots": [
+   {
+    "id": "bs-eaec7eaefaff",
+    "campaign": "retry-wood-campaign-12h",
+    "commit": "c8c15bf482ece023237bb0f8ba5d9ad76f72aea8",
+    "symptom": {
+     "kind": "repeat-failure",
+     "step": "wood",
+     "minRuns": 3,
+     "windowMs": 3600000,
+     "progress": [
+      "oak_log"
+     ]
+    },
+    "onsetMs": 8710142,
+    "seen": {
+     "present": 6,
+     "of": 6
+    },
+    "tests": [
+     {
+      "id": "retry-escalation-2h",
+      "version": "v1",
+      "horizonMs": 7200000,
+      "restarts": 0,
+      "source": "replay of docs/RETRY.md \"Bounded retries\"; same claim as test/autopilot.retry.test.js \"wandering does not retry for ever\""
+     }
+    ],
+    "reasons": [
+     {
+      "code": "horizon",
+      "why": "the failure became visible at 145 min; the longest covering test stops at 120 min"
+     },
+     {
+      "code": "restarts",
+      "why": "the campaign restarted the brain 15 times; no covering test restarts it"
+     }
+    ]
+   }
+  ],
+  "caught": [],
+  "uncovered": [],
+  "excluded": [],
+  "invalid": []
+ },
+ "challenge": {
+  "id": "bc-e582f99e146e",
+  "version": 1,
+  "lineage": "bs-eaec7eaefaff",
+  "generatedStatus": "quarantined",
+  "status": "calibrated",
+  "statusWhy": "calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review"
+ },
+ "calibration": {
+  "id": "cal-9cf578ab8b",
+  "at": "2026-12-12T05:40:04.447Z",
+  "by": "blindspots-calibrator",
+  "codeFingerprint": "ec24d7190cabf99f",
+  "generatorVersion": "1.0.0",
+  "seeds": [
+   "dev-01",
+   "dev-02",
+   "dev-03",
+   "dev-04",
+   "dev-05",
+   "dev-06"
+  ],
+  "candidate": {
+   "short": {
+    "present": 0,
+    "of": 6,
+    "perSeed": [
+     {
+      "seed": 1082,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     },
+     {
+      "seed": 1355,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     },
+     {
+      "seed": 1522,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     },
+     {
+      "seed": 1520,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     },
+     {
+      "seed": 1309,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     },
+     {
+      "seed": 1046,
+      "present": false,
+      "onsetMs": null,
+      "runs": 2,
+      "reachedHorizon": true,
+      "restarts": 0
+     }
+    ]
+   },
+   "campaign": {
+    "present": 6,
+    "of": 6,
+    "perSeed": [
+     {
+      "seed": 1082,
+      "present": true,
+      "onsetMs": 8710142,
+      "runs": 7,
+      "reachedHorizon": true,
+      "restarts": 15
+     },
+     {
+      "seed": 1355,
+      "present": true,
+      "onsetMs": 8711662,
+      "runs": 7,
+      "reachedHorizon": true,
+      "restarts": 15
+     },
+     {
+      "seed": 1522,
+      "present": true,
+      "onsetMs": 8713826,
+      "runs": 6,
+      "reachedHorizon": true,
+      "restarts": 15
+     },
+     {
+      "seed": 1520,
+      "present": true,
+      "onsetMs": 8705109,
+      "runs": 6,
+      "reachedHorizon": true,
+      "restarts": 15
+     },
+     {
+      "seed": 1309,
+      "present": true,
+      "onsetMs": 8708784,
+      "runs": 7,
+      "reachedHorizon": true,
+      "restarts": 15
+     },
+     {
+      "seed": 1046,
+      "present": true,
+      "onsetMs": 8698037,
+      "runs": 7,
+      "reachedHorizon": true,
+      "restarts": 15
+     }
+    ]
+   }
+  },
+  "blindSpot": "confirmed",
+  "attribution": [
+   {
+    "reason": "horizon",
+    "ablation": "the campaign cut to the short horizon (120 min)",
+    "present": 0,
+    "of": 6,
+    "necessary": true
+   },
+   {
+    "reason": "restarts",
+    "ablation": "the campaign without restarts",
+    "present": 6,
+    "of": 6,
+    "necessary": false
+   }
+  ],
+  "controls": {
+   "positive": [
+    {
+     "name": "retry-off",
+     "present": 6,
+     "of": 6,
+     "perSeed": [
+      {
+       "seed": 1082,
+       "present": true,
+       "onsetMs": 4068251,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1355,
+       "present": true,
+       "onsetMs": 4070167,
+       "runs": 23,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1522,
+       "present": true,
+       "onsetMs": 4072874,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1520,
+       "present": true,
+       "onsetMs": 4063612,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1309,
+       "present": true,
+       "onsetMs": 4077702,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1046,
+       "present": true,
+       "onsetMs": 4068279,
+       "runs": 23,
+       "reachedHorizon": true,
+       "restarts": 15
+      }
+     ]
+    },
+    {
+     "name": "retry-shadow",
+     "present": 6,
+     "of": 6,
+     "perSeed": [
+      {
+       "seed": 1082,
+       "present": true,
+       "onsetMs": 4068251,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1355,
+       "present": true,
+       "onsetMs": 4070167,
+       "runs": 23,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1522,
+       "present": true,
+       "onsetMs": 4072874,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1520,
+       "present": true,
+       "onsetMs": 4063612,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1309,
+       "present": true,
+       "onsetMs": 4077702,
+       "runs": 24,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1046,
+       "present": true,
+       "onsetMs": 4068279,
+       "runs": 23,
+       "reachedHorizon": true,
+       "restarts": 15
+      }
+     ]
+    }
+   ],
+   "negative": [
+    {
+     "name": "no-bag-churn",
+     "present": 0,
+     "of": 6,
+     "perSeed": [
+      {
+       "seed": 1082,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1355,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1522,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1520,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1309,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1046,
+       "present": false,
+       "onsetMs": null,
+       "runs": 2,
+       "reachedHorizon": true,
+       "restarts": 15
+      }
+     ]
+    },
+    {
+     "name": "wood-works",
+     "present": 0,
+     "of": 6,
+     "perSeed": [
+      {
+       "seed": 1082,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1355,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1522,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1520,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1309,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      },
+      {
+       "seed": 1046,
+       "present": false,
+       "onsetMs": null,
+       "runs": 0,
+       "reachedHorizon": true,
+       "restarts": 15
+      }
+     ]
+    }
+   ]
+  },
+  "verdict": "calibrated",
+  "problems": []
+ },
+ "challengeDoc": {
+  "schema": "mc-blindspot-challenge",
+  "schemaVersion": 1,
+  "generator": {
+   "name": "tools/offline/blindspots.js",
+   "version": "1.0.0"
+  },
+  "id": "bc-e582f99e146e",
+  "lineage": "bs-eaec7eaefaff",
+  "version": 1,
+  "title": "wood retried for ever once the first failing episode is two hours old",
+  "createdAt": "2026-12-12T05:39:27.246Z",
+  "generatedBy": "blindspots-demo",
+  "source": {
+   "blindSpot": "bs-eaec7eaefaff",
+   "campaign": "retry-wood-campaign-12h",
+   "commit": "c8c15bf482ece023237bb0f8ba5d9ad76f72aea8",
+   "tests": [
+    "retry-escalation-2h"
+   ],
+   "reasons": [
+    "horizon",
+    "restarts"
+   ],
+   "codeFingerprint": "ec24d7190cabf99f"
+  },
+  "scenario": {
+   "v": 1,
+   "world": {
+    "t0": 1796083200000,
+    "tier": 1,
+    "food": 20,
+    "slots": 20,
+    "night": false,
+    "tod": 6000,
+    "pos": [
+     0,
+     64,
+     0
+    ],
+    "bag": {
+     "torch": 10
+    },
+    "flags": {},
+    "hidden": {},
+    "nearby": null,
+    "cells": {}
+   },
+   "steps": [
+    {
+     "id": "eat",
+     "due": [
+      {
+       "foodLte": 4
+      }
+     ],
+     "cool": 0
+    },
+    {
+     "id": "wood",
+     "due": [
+      {
+       "bagLt": [
+        "oak_log",
+        8
+       ]
+      }
+     ],
+     "cool": 20000
+    },
+    {
+     "id": "storage",
+     "due": [
+      {
+       "everyMs": 300000
+      }
+     ],
+     "cool": 60000
+    },
+    {
+     "id": "forage",
+     "due": [
+      {
+       "bagMissing": "apple"
+      },
+      {
+       "everyMs": 1200000
+      }
+     ],
+     "cool": 60000
+    },
+    {
+     "id": "snack",
+     "due": [
+      {
+       "bagGte": [
+        "apple",
+        1
+       ]
+      },
+      {
+       "everyMs": 1200000
+      }
+     ],
+     "cool": 60000
+    }
+   ],
+   "physics": {
+    "eat": {
+     "cost": 4000,
+     "effect": {
+      "foodSet": 12
+     }
+    },
+    "wood": {
+     "cost": 25000,
+     "skill": "gather",
+     "fail": {
+      "always": true,
+      "code": "no-target",
+      "why": "no log in sight"
+     },
+     "effect": {
+      "bagAdd": {
+       "oak_log": 4
+      }
+     }
+    },
+    "storage": {
+     "cost": 40000,
+     "effect": {}
+    },
+    "forage": {
+     "cost": 30000,
+     "effect": {
+      "bagAdd": {
+       "apple": 1
+      }
+     }
+    },
+    "snack": {
+     "cost": 5000,
+     "effect": {
+      "bagSub": {
+       "apple": 1
+      }
+     }
+    }
+   },
+   "jitter": 0.1,
+   "config": {
+    "retry": "on",
+    "missions": false
+   }
+  },
+  "check": {
+   "symptom": {
+    "kind": "repeat-failure",
+    "step": "wood",
+    "minRuns": 3,
+    "windowMs": 3600000,
+    "progress": [
+     "oak_log"
+    ]
+   },
+   "settleMs": 3600000
+  },
+  "horizons": {
+   "shortMs": 7200000,
+   "campaignMs": 43200000
+  },
+  "restartEveryMs": 2700000,
+  "controls": {
+   "positive": [
+    {
+     "name": "retry-off",
+     "patch": {
+      "retry": "off"
+     },
+     "why": "the picker before #445: the documented stall (docs/RETRY.md), known bad"
+    },
+    {
+     "name": "retry-shadow",
+     "patch": {
+      "retry": "shadow"
+     },
+     "why": "the retry layer records but never holds: known bad for this check"
+    }
+   ],
+   "negative": [
+    {
+     "name": "no-bag-churn",
+     "patch": {
+      "dropSteps": [
+       "forage",
+       "snack"
+      ]
+     },
+     "why": "the same failure without the apple: escalation is kept, the documented bound holds"
+    },
+    {
+     "name": "wood-works",
+     "patch": {
+      "succeed": [
+       "wood"
+      ]
+     },
+     "why": "logs in reach: nothing to retry"
+    }
+   ]
+  },
+  "seeds": {
+   "partition": "development",
+   "worlds": [
+    "dev-01",
+    "dev-02",
+    "dev-03",
+    "dev-04",
+    "dev-05",
+    "dev-06"
+   ]
+  },
+  "scoring": {
+   "affectsVerdicts": false,
+   "adoption": "a reviewed challenge may be proposed for the suite in a separate, independently reviewed change to tools/offline/lib/score.js; this tool never edits scoring"
+  },
+  "status": "calibrated",
+  "statusWhy": "calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review",
+  "calibrations": [
+   {
+    "id": "cal-9cf578ab8b",
+    "at": "2026-12-12T05:40:04.447Z",
+    "by": "blindspots-calibrator",
+    "codeFingerprint": "ec24d7190cabf99f",
+    "generatorVersion": "1.0.0",
+    "seeds": [
+     "dev-01",
+     "dev-02",
+     "dev-03",
+     "dev-04",
+     "dev-05",
+     "dev-06"
+    ],
+    "candidate": {
+     "short": {
+      "present": 0,
+      "of": 6,
+      "perSeed": [
+       {
+        "seed": 1082,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       },
+       {
+        "seed": 1355,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       },
+       {
+        "seed": 1522,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       },
+       {
+        "seed": 1520,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       },
+       {
+        "seed": 1309,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       },
+       {
+        "seed": 1046,
+        "present": false,
+        "onsetMs": null,
+        "runs": 2,
+        "reachedHorizon": true,
+        "restarts": 0
+       }
+      ]
+     },
+     "campaign": {
+      "present": 6,
+      "of": 6,
+      "perSeed": [
+       {
+        "seed": 1082,
+        "present": true,
+        "onsetMs": 8710142,
+        "runs": 7,
+        "reachedHorizon": true,
+        "restarts": 15
+       },
+       {
+        "seed": 1355,
+        "present": true,
+        "onsetMs": 8711662,
+        "runs": 7,
+        "reachedHorizon": true,
+        "restarts": 15
+       },
+       {
+        "seed": 1522,
+        "present": true,
+        "onsetMs": 8713826,
+        "runs": 6,
+        "reachedHorizon": true,
+        "restarts": 15
+       },
+       {
+        "seed": 1520,
+        "present": true,
+        "onsetMs": 8705109,
+        "runs": 6,
+        "reachedHorizon": true,
+        "restarts": 15
+       },
+       {
+        "seed": 1309,
+        "present": true,
+        "onsetMs": 8708784,
+        "runs": 7,
+        "reachedHorizon": true,
+        "restarts": 15
+       },
+       {
+        "seed": 1046,
+        "present": true,
+        "onsetMs": 8698037,
+        "runs": 7,
+        "reachedHorizon": true,
+        "restarts": 15
+       }
+      ]
+     }
+    },
+    "blindSpot": "confirmed",
+    "attribution": [
+     {
+      "reason": "horizon",
+      "ablation": "the campaign cut to the short horizon (120 min)",
+      "present": 0,
+      "of": 6,
+      "necessary": true
+     },
+     {
+      "reason": "restarts",
+      "ablation": "the campaign without restarts",
+      "present": 6,
+      "of": 6,
+      "necessary": false
+     }
+    ],
+    "controls": {
+     "positive": [
+      {
+       "name": "retry-off",
+       "present": 6,
+       "of": 6,
+       "perSeed": [
+        {
+         "seed": 1082,
+         "present": true,
+         "onsetMs": 4068251,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1355,
+         "present": true,
+         "onsetMs": 4070167,
+         "runs": 23,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1522,
+         "present": true,
+         "onsetMs": 4072874,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1520,
+         "present": true,
+         "onsetMs": 4063612,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1309,
+         "present": true,
+         "onsetMs": 4077702,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1046,
+         "present": true,
+         "onsetMs": 4068279,
+         "runs": 23,
+         "reachedHorizon": true,
+         "restarts": 15
+        }
+       ]
+      },
+      {
+       "name": "retry-shadow",
+       "present": 6,
+       "of": 6,
+       "perSeed": [
+        {
+         "seed": 1082,
+         "present": true,
+         "onsetMs": 4068251,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1355,
+         "present": true,
+         "onsetMs": 4070167,
+         "runs": 23,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1522,
+         "present": true,
+         "onsetMs": 4072874,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1520,
+         "present": true,
+         "onsetMs": 4063612,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1309,
+         "present": true,
+         "onsetMs": 4077702,
+         "runs": 24,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1046,
+         "present": true,
+         "onsetMs": 4068279,
+         "runs": 23,
+         "reachedHorizon": true,
+         "restarts": 15
+        }
+       ]
+      }
+     ],
+     "negative": [
+      {
+       "name": "no-bag-churn",
+       "present": 0,
+       "of": 6,
+       "perSeed": [
+        {
+         "seed": 1082,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1355,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1522,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1520,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1309,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1046,
+         "present": false,
+         "onsetMs": null,
+         "runs": 2,
+         "reachedHorizon": true,
+         "restarts": 15
+        }
+       ]
+      },
+      {
+       "name": "wood-works",
+       "present": 0,
+       "of": 6,
+       "perSeed": [
+        {
+         "seed": 1082,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1355,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1522,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1520,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1309,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        },
+        {
+         "seed": 1046,
+         "present": false,
+         "onsetMs": null,
+         "runs": 0,
+         "reachedHorizon": true,
+         "restarts": 15
+        }
+       ]
+      }
+     ]
+    },
+    "verdict": "calibrated",
+    "problems": []
+   }
+  ],
+  "reviews": []
+ }
+}
