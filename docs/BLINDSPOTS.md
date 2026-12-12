@@ -5,7 +5,13 @@ commit showed. It names the failures the short tests covered and passed (blind s
 negative controls on development seeds. An independent review comes after that. It starts no Minecraft, no server and no bot. It reads no live data, opens no network connection and never touches
 scoring (`tools/offline/lib/score.js`, `evaluation.js`, `evidence.js`, `pairing.js` are not imported; a test checks this). Read "What is not proven" before trusting it.
 
-## The failure it found (production code, reproducible)
+## Replaying the historical failure after repair
+
+The results below describe the original policy. The [paired repair experiment](experiments/retry-445.md) replays both policies with the same check. Run `node test/retry-comparison.js` for the twelve-hour comparison and `node --test test/offline.blindspots.test.js` for historical calibration and the current negative case. The original evidence in `experiments/blindspot-469/` is unchanged.
+
+The CLI demo runs the checkout. With repaired code it finds zero affected seeds and generates no challenge. Its existing exit code 1 means the demo did not confirm and calibrate a blind spot. Passing an old SHA to `--commit` labels a report only. To repeat the original CLI demonstration use the original checkout.
+
+## The failure it found (historical production code)
 
 **The retry policy's promise "wandering cannot retry a step for ever" (#445, `docs/RETRY.md`, "Bounded retries") holds for two hours and then lapses.** Its unit test ("wandering does not retry for ever",
 `test/autopilot.retry.test.js`) passes, and a two-hour replay passes too. A twelve-hour campaign of the same code in the same world fails on every development seed:

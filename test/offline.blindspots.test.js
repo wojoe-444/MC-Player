@@ -10,7 +10,8 @@ const Scan = require('../tools/offline/lib/blindspot-scan')
 const C = require('../tools/offline/lib/blindspot-challenge')
 const D = require('../tools/offline/lib/blindspot-demo')
 const Sim = require('../tools/offline/lib/replay-sim')
-const R = require('../brain/autopilot/retry')
+const R = require('./fixtures/retry-5386a8e/retry')
+const { historical, base } = require('./retry-comparison')
 
 const MIN = 60000, HOUR = 60 * MIN
 const SEEDS = ['dev-01', 'dev-02', 'dev-03']
@@ -20,7 +21,7 @@ const shortRec = (o = {}) => ({ id: 't-short', version: 'v1', commit: COMMIT, pa
 const campRec = (o = {}) => ({ id: 'c-long', commit: COMMIT, partition: 'development', horizonMs: 12 * HOUR, restarts: 15, features: ['bag-churn'], failures: [{ symptom: D.CHECK.symptom, onsetMs: 145 * MIN, seen: { present: 3, of: 3 } }], ...o })
 
 // ------------------------------------------------------------------ the mechanism, on the pure core of the retry policy (brain/autopilot/retry.js)
-test('the mechanism: an escalated hold stays escalated inside the two-hour episode window, and is reset by a bag change after it', () => {
+test('5386a8e mechanism: an escalated hold stays escalated inside the two-hour episode window, and is reset by a bag change after it', () => {
   const clock = { t: Date.UTC(2026, 11, 1) }
   const p = R.createPolicy({ now: () => clock.t })
   const fp = (x, inv) => ({ pos: [x, 64, 0], inv: inv || { torch: 10 }, tier: { pickaxe: 1 }, free: 20, dim: 'overworld', terrain: null })
@@ -108,11 +109,11 @@ test('judgeControls: vacuous, oversensitive and unstable controls each keep a ch
 })
 
 // ------------------------------------------------------------------ the demonstration, end to end on the real picker
-test('demo: the short test passes, the campaign of the same code fails on every seed, the horizon is the necessary reason, and the challenge calibrates', async () => {
+test('5386a8e demo: the short test passes, the campaign of the same code fails on every seed, the horizon is the necessary reason, and the challenge calibrates', () => historical(async ({ C, D }) => {
   const root = tmp('bs-demo-')
   try {
     const store = C.openStore(root, { create: true })
-    const r = await D.run({ commit: COMMIT, seeds: SEEDS, campaignMs: 6 * HOUR, store, now: () => Date.UTC(2026, 11, 12) })
+    const r = await D.run({ commit: base, seeds: SEEDS, campaignMs: 6 * HOUR, store, now: () => Date.UTC(2026, 11, 12) })
     assert.equal(r.shortTest.pass, true, 'the short test passes')
     assert.ok(r.shortRuns.every((x) => x.reachedHorizon && x.maxRunsPerWindow <= 2))
     assert.deepEqual(r.campaign.failures[0].seen, { present: 3, of: 3 }, 'the campaign fails on every seed')
@@ -142,6 +143,15 @@ test('demo: the short test passes, the campaign of the same code fails on every 
     const again = await C.calibrate(fake, { by: 'cal2' })
     assert.equal(again.challenge.status, 'quarantined'); assert.ok(again.calibration.problems.some((x) => x.code === 'flaky-history'))
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}))
+
+test('production: the same churn no longer produces a challenge', async () => {
+  const r = await D.run({ seeds: SEEDS, campaignMs: 6 * HOUR })
+  assert.equal(r.shortTest.pass, true)
+  assert.ok(r.campaignRuns.every(x => x.reachedHorizon && x.restarts === 7 && !x.present && x.maxRunsPerWindow === 2))
+  assert.deepEqual(r.scan.blindSpots, [])
+  assert.equal(r.challenge, null)
+  assert.equal(r.calibration, null)
 })
 
 test('calibration rejects a vacuous check and an oversensitive one (real runs, not just the pure verdict)', async () => {

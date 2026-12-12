@@ -305,3 +305,37 @@ test('the trace tells why: the step the picker wanted, the exclusion with its ru
   const noTrace = rig({ steps: ironNeedsPickaxe })
   try { noTrace.on(); await noTrace.G.step(); assert.equal(noTrace.retry.status().held.length, 1, 'with no recorder the policy is the same') } finally { noTrace.close() }
 })
+
+test('wood recovers at the next eligible pick after a visible log or a wood gain during a long hold', async () => {
+  for (const source of ['sighting', 'bag']) {
+    let available = false
+    const steps = ({ step, w, reject }) => [
+      step('wood', () => !w.done, () => {
+        if (!available) { reject('gather', 'no-target'); return false }
+        w.done = true; w.bag.oak_log = 8
+      }, { cool: 20000 }),
+      step('storage', () => true, () => {}, { cool: 60000 }),
+    ]
+    await solo({ steps }, async r => {
+      r.on()
+      await r.play(T0 + 180 * MIN, { max: 4000 })
+      assert.ok(r.clock.t >= T0 + 180 * MIN)
+      assert.ok(r.retry.holds('wood')?.escalated)
+      assert.ok(r.retry.status().counters.explored <= 3)
+      const key = [r.w.pos.x, r.w.pos.y, r.w.pos.z].map(Math.floor).join(',')
+      r.w.blocks[key] = 'birch_log'
+      r.S.canSee = b => b.name !== 'birch_log'
+      r.w.bag.apple = 1
+      r.clock.t += 3000
+      assert.ok(r.retry.blocks('wood'), 'hidden logs and fruit cannot reopen')
+      available = true
+      if (source === 'sighting') r.S.canSee = () => true
+      else r.w.bag.oak_log = 1
+      r.clock.t += 3000
+      assert.equal(r.G.pick().id, 'wood', source)
+      await r.G.step()
+      assert.equal(r.w.done, true)
+      assert.equal(r.retry.holds('wood'), null)
+    })
+  }
+})
