@@ -14,6 +14,7 @@
 // Everything here is bounded: a hold has a time limit (and grows once, then stops growing), reopens and failing episodes are counted so a step cannot be retried for ever by wandering,
 // at most a few explores per hour, and survival steps, free time and synthetic steps are never held (`exempt`). No bot, no clock of its own (now is injected), no files.
 'use strict'
+const { LOG_RE } = require('./timber')
 
 const MIN = 60000
 const LIMITS = Object.freeze({
@@ -78,7 +79,7 @@ function progressed(a, b) {
   return a.free != null && b.free != null && b.free - a.free >= 2
 }
 // item names that count as "the same kind of thing": any pickaxe, any planks, any log
-const family = (n) => { const m = /(_pickaxe|_axe|_shovel|_hoe|_sword)$/.exec(n); if (m) return m[1]; if (/planks$/.test(n)) return 'planks'; if (/(_log|_stem)$/.test(n)) return 'log'; return n }
+const family = (n) => { const m = /(_pickaxe|_axe|_shovel|_hoe|_sword)$/.exec(n); if (m) return m[1]; if (/planks$/.test(n)) return 'planks'; if (LOG_RE.test(n)) return 'log'; return n }
 
 // what a failed attempt was. a: { step, out, why, results: [skill contract results since the step began], fp0, fp1 }
 function classify(a) {
@@ -127,7 +128,7 @@ function prereqSteps(recover) {
   if (/^wooden_/.test(it)) return ['wooden-tools', 'wood']
   if (/^stone_/.test(it)) return ['stone-tools', 'stone']
   if (/^(iron|diamond)_/.test(it)) return ['tool-kit']
-  if (/(^|_)(log|planks|stick)s?$|^crafting_table$/.test(it)) return ['wood']
+  if (LOG_RE.test(it) || /^(logs?|crafting_table)$|(^|_)(planks|stick)s?$/.test(it)) return ['wood']
   if (/cobble|^stone$/.test(it)) return ['stone']
   if (/^(coal|charcoal)$/.test(it)) return ['coal']
   if (it === 'furnace') return ['furnace']
@@ -151,7 +152,7 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     if (r.step === 'wood' && (r.code === 'no-target' || r.code === 'unreachable')) {
       if (cur.visibleLog && !a.visibleLog) return 'visible log'
       if (a.inv && cur.inv) for (const k of Object.keys(cur.inv)) {
-        if (/_(log|stem|hyphae|wood|planks)$/.test(k) && cur.inv[k] > (a.inv[k] || 0)) return 'inventory: ' + k
+        if ((LOG_RE.test(k) || /_planks$/.test(k)) && cur.inv[k] > (a.inv[k] || 0)) return 'inventory: ' + k
       }
     }
     if (deps.includes('route') && a.pos && cur.pos) {

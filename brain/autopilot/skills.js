@@ -8,7 +8,7 @@ const { holderOf, markPlacing } = require('../reflexes')
 const { isSoil } = require('../treefarm/trees')
 
 const AIR = /^(air|cave_air|void_air)$/
-const LOG_RE = /_(log|stem|hyphae|wood)$/
+const { LOG_RE } = require('./timber')
 const PLANK_RE = /_planks$/
 const ORE_RE = /_ore$/
 const CANT_BREAK = /planks|brick|glass|_door|fence|slab|stairs|chest|barrel|furnace|_bed$|crafting_table|_wall$|lantern|banner|sign|bookshelf|rail|obsidian|bedrock|spawner|torch|ladder|scaffolding|sea_lantern|beacon|shulker|anvil|enchanting|brewing|cauldron|campfire|hopper|piston|lever|button|pressure_plate|trapdoor|concrete|terracotta|carpet|wool/

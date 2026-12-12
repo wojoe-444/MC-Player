@@ -294,3 +294,14 @@ test('escalation preserves named needs, including object counts and newly gained
   assert.ok(p.blocked('tools', fp({ inv: { apple: 1 } })))
   assert.equal(p.blocked('tools', fp({ inv: { birch_planks: 3 } })), null)
 })
+
+test('the log family and wood prerequisites distinguish timber from other stems', () => {
+  for (const name of ['mushroom_stem', 'melon_stem', 'pumpkin_stem', 'big_dripleaf_stem']) {
+    assert.equal(R.family(name), name)
+    assert.deepEqual(R.prereqSteps({ item: name }), [])
+  }
+  for (const name of ['stripped_dark_oak_wood', 'crimson_stem', 'warped_hyphae', 'stripped_warped_stem']) {
+    assert.equal(R.family(name), 'log')
+    assert.deepEqual(R.prereqSteps({ item: name }), ['wood'])
+  }
+})
