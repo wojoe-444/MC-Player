@@ -875,6 +875,7 @@ ${reflect.patterns()}`,
     T.next = null
     holdDanger(true)
     try { await dangerReflexInner(why) } finally { holdDanger(false) }
+    try { G.advisor && G.advisor.onEvent('danger', { why }) } catch { /* the proposal layer is optional and asks in the background */ }
   }
   async function dangerReflexInner(why) {
     const hs = S.hostilesNear(16)
@@ -961,7 +962,7 @@ ${reflect.patterns()}`,
     logLine({ ev: 'step', think_ms: plan.ms, prompt_chars: plan.promptChars, thought: plan.thought, pos: obs.you.pos, hp: obs.you.hp, phase: obs.time.phase, tick: obs.time.tick, bag: obs.bag.items, results: results.map(r => ({ a: r.action, args: r.args, ok: r.res.ok, note: r.res.note, gained: r.res.gained })) })
     // repeating the same failure or only waiting: hand one step to the routines so the bot never idles
     const lastN = T.hist.slice(-4)
-    if (lastN.length === 4 && lastN.every(l => /FAILED/.test(l))) { T.hist.push('(four failures in a row: a routine runs once; change your approach)'); return false }
+    if (lastN.length === 4 && lastN.every(l => /FAILED/.test(l))) { T.hist.push('(four failures in a row: a routine runs once; change your approach)'); try { G.advisor && G.advisor.onEvent('stall', { why: lastN[3].slice(9, 100) }) } catch { /* optional */ } return false }
     if (results.length && results.every(r => r.action === 'wait')) { T.waits = (T.waits || 0) + 1; if (T.waits >= 2) { T.waits = 0; return false } } else T.waits = 0
     return true
   }
@@ -998,7 +999,7 @@ ${reflect.patterns()}`,
   }
   T.actions = A; T.runAction = runAction
   T.observe = observe
-  T.status = () => ({ enabled: T.enabled, ticks: T.ticks, stats: T.stats, lastThought: T.lastPlan && T.lastPlan.thought, hist: T.hist.slice(-5) })
+  T.status = () => ({ enabled: T.enabled, ticks: T.ticks, stats: T.stats, lastThought: T.lastPlan && T.lastPlan.thought, hist: T.hist.slice(-5), proposals: G.advisor ? G.advisor.status() : null })
   ap.T = T
   return T
 }

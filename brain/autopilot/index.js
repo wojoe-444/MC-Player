@@ -6,7 +6,7 @@ const util = require('util')
 const { Vec3 } = require('vec3')
 const { PRIORITY: SCHED } = require('../scheduler')
 
-const FILES = ['hallway.js', 'skills.js', 'mining.js', 'goals.js', 'plan.js', 'memory.js', 'think.js', 'watchdog.js', 'commit.js', 'daylight.js']
+const FILES = ['hallway.js', 'skills.js', 'mining.js', 'goals.js', 'plan.js', 'memory.js', 'think.js', 'watchdog.js', 'commit.js', 'daylight.js', 'advise.js']
 
 function register(api) {
   const { bot, scheduler, PRIORITY } = api
@@ -30,6 +30,9 @@ function register(api) {
     // brain/state/think-off: skip the model planner layer (no model credit; its per-step observation work only costs time). Claude drives from outside instead.
     if (api.profile ? !api.profile.get().planner.enabled : fs.existsSync(api.statePath('think-off'))) ap.thinkOff = true
     if (!ap.thinkOff) { try { require('./think')(G, S, M, api, (t, m) => log(t, m)) } catch (e) { log('THINK_LOAD_ERR', e.stack || e.message) } }
+    // bounded proposals (issue #454, docs/PROPOSALS.md): the bot's side of brain/pilot/proposals. Loaded last so it wraps G.step outermost; it does nothing (no timer, no call, no file)
+    // unless the proposal switch is on, and it uses think.js's runAction as its executor when the planner is loaded (planner-off: dawn and reflection only).
+    try { require('./advise')(G, S, api, (t, m) => log(t, m)) } catch (e) { log('ADVISE_LOAD_ERR', e.stack || e.message) }
     ap.S = S; ap.M = M; ap.G = G
     if (ap.W && ap.reloadWatchdog) { try { ap.W.dispose() } catch {} ap.W = null; ap.reloadWatchdog = false }
     if (!ap.W) { try { ap.W = require('./watchdog')(ap, api, (t, m) => log(t, m)) } catch (e) { log('WD_LOAD_ERR', e.message) } }

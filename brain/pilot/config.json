@@ -53,5 +53,41 @@
       }
     },
     "idleReleaseMs": 60000
+  },
+  "proposals": {
+    "enabled": false,
+    "_note": "issue #454, docs/PROPOSALS.md. OFF by default; AUTOPILOT_PROPOSALS=1 or brain/state/proposals-on switches it on (proposals-off always wins). The caps below are enforced before and after every call.",
+    "model": "anthropic/claude-haiku-5.5",
+    "timeoutMs": {
+      "event": 6000,
+      "dawn": 20000,
+      "reflection": 20000
+    },
+    "minGapMs": {
+      "event": 20000,
+      "dawn": 600000,
+      "reflection": 600000
+    },
+    "maxCallsPerHour": 12,
+    "maxCallsPerDay": 60,
+    "maxCostUsdPerCall": 0.02,
+    "maxCostUsdPerDay": 0.25,
+    "maxPromptChars": 8000,
+    "maxOutputTokens": 500,
+    "priceUsdPerMTok": {
+      "in": 1,
+      "out": 5
+    },
+    "extraBody": {
+      "models": [
+        "anthropic/claude-haiku-5.5"
+      ],
+      "reasoning": {
+        "enabled": false
+      },
+      "provider": {
+        "sort": "latency"
+      }
+    }
   }
 }
