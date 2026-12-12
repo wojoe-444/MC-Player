@@ -44,6 +44,8 @@ The paired test starts a fresh Node process per turn with a private world-memory
 
 The continuous cases register the real planner-off autopilot before the board. They control the step list to exercise the actual picker, home fallback and task loop. Removing just the offer hook reproduces the missed opportunity. The successful trace on each side is autopilot (45), board.teaching (1), autopilot (45). Other cases cover an expired offer, failed movement, cancellation, gates, owner chat and ordinary work. The isolated policy cases use a small autopilot fixture. These tests cannot establish Minecraft pathfinding or how often a full survival workload will leave a gap.
 
+The [guarded development harness](COAL-FIELD.md) implements a bounded subset of the field protocol. Its dry run and synthetic checks require no server.
+
 ## Later isolated Minecraft protocol
 
 1. Use a disposable offline two-client campaign and fresh tick board with only ozo and smeo. Use separate profile, memory and state folders, no live saves, model planners, external services or credentials. Use ordinary autonomous play with normal survival routines. Keep its jobs and leisure intact. Confirm the board world, writers, observer and navigator are active. Supply the opt-in environment separately to each test client and the private policies above. No runner flag is added.
