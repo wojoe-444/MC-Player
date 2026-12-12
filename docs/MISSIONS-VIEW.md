@@ -40,7 +40,9 @@ A store folder can hold several worlds and players. The page takes the newest fi
 * **The viewer has no controls.** The page makes one request, `GET /api/missions`, polled every 10 s; the route answers GET only (POST, PUT, PATCH and DELETE get 405); the page code contains no form control, request method, stream or other endpoint, and the built `Missions-*.js` chunk is checked for the same (all asserted in the tests). The rest of the dashboard server is unchanged, including its existing schematic-agent endpoints, which this page never calls.
 * No world, player or folder name from the request reaches a file path: the bots are the two fixed ids of the server.
 
-## Evidence (what the tests prove, 15 tests on synthetic fixtures)
+The dashboard only links a correction to an explicitly public fact that still exists. It omits historical values because the correction log does not record their individual privacy settings. Told and private map places are excluded.
+
+## Evidence (what the tests prove, 16 tests on synthetic fixtures)
 
 `NODE_PATH=<a node_modules> node --test test/dashboard.missions.test.js`
 

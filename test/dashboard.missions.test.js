@@ -261,3 +261,19 @@ test('the Missions page code has no control surface: one GET, no writes, no form
   const built = fs.readFileSync(path.join(assets, chunk), 'utf8')
   assert.ok(built.includes('/api/missions') && !built.includes('schematic-agent') && !/method:\s*[`"']?(POST|PUT|PATCH|DELETE)/i.test(built))
 })
+
+test('correction history cannot quote a prior private value or a missing fact', () => {
+  const { fx, now } = setup()
+  const file = path.join(fx.ozo, 'brain/state/memory/consolidate/w-fixture-aaaaaaaaaa/ozogo444-bbbbbbbbbb.json')
+  const d = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const change = d.contradictions[0]
+  change.was = 'SECRET-BEFORE'
+  d.contradictions.push({ ...change, key: 'SECRET-REMOVED' })
+  delete d.facts.f3.vis
+  d.facts.f3.value = 'SECRET-UNLABELLED'
+  d.facts.f2.vis = 'public'
+  J(file, d)
+  const out = buildMissions({ bots: fx.bots, now })
+  assert.doesNotMatch(JSON.stringify(out), /SECRET-|PRIVATE-TOLD-FACT/)
+  assert.ok(out.bots.ozo.chains.some(c => c.beliefs.some(b => b.kind === 'change')))
+})

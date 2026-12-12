@@ -202,7 +202,7 @@ function experienceBeliefs(exp, now) {
   const D = exp && exp.v
   const out = { facts: [], lessons: [], episodes: [], changes: [], hiddenPrivate: 0 }
   if (!isObj(D)) return out
-  const vis = (r) => (r && r.vis === 'private' ? false : true)
+  const vis = (r) => !!r && r.vis === 'public' && r.src !== 'told'
   for (const f of Object.values(isObj(D.facts) ? D.facts : {})) {
     if (!isObj(f)) continue
     if (!vis(f)) { out.hiddenPrivate++; continue }
@@ -224,8 +224,9 @@ function experienceBeliefs(exp, now) {
   for (const c of (Array.isArray(D.contradictions) ? D.contradictions : []).slice(0, 60)) {
     if (!isObj(c)) continue
     const f = factByKey.get(c.key)
-    if (f && !vis(f)) { out.hiddenPrivate++; continue }
-    out.changes.push({ at: ms(c.t), key: txt(c.key, 80), was: txt(typeof c.was === 'string' ? c.was : JSON.stringify(c.was), 60), now: txt(typeof c.now === 'string' ? c.now : JSON.stringify(c.now), 60), by: txt(c.by, 12), rule: txt(c.rule, 24), rejected: c.rejected === true })
+    if (!vis(f) || c.by === 'told' || c.rule === 'late-refused') { out.hiddenPrivate++; continue }
+    // Historical values carry no independent visibility marker.
+    out.changes.push({ at: ms(c.t), key: txt(c.key, 80), by: txt(c.by, 12), rule: txt(c.rule, 24), rejected: c.rejected === true })
   }
   out.facts.sort((a, b) => (b.at || 0) - (a.at || 0)); out.lessons.sort((a, b) => (b.at || 0) - (a.at || 0)); out.episodes.sort((a, b) => (b.at || 0) - (a.at || 0))
   return out
@@ -244,7 +245,7 @@ function promisesOf(exp, now) {
 function worldCorrections(world) {
   const D = world && world.v
   if (!isObj(D) || !Array.isArray(D.corrections)) return []
-  return D.corrections.filter(isObj).filter(c => c.rejected !== true).slice(-60).map(c => ({ at: ms(c.t), key: txt(String(c.key || '').replace(/^[a-z_]+\|/, ''), 40), was: txt(c.was, 30), now: txt(c.now, 30), by: txt(c.by, 12), kind: txt(c.kind, 16) }))
+  return D.corrections.filter(isObj).filter(c => c.rejected !== true && c.by !== 'told' && c.beforeBy !== 'told').slice(-60).map(c => ({ at: ms(c.t), key: txt(String(c.key || '').replace(/^[a-z_]+\|/, ''), 40), was: txt(c.was, 30), now: txt(c.now, 30), by: txt(c.by, 12), kind: txt(c.kind, 16) }))
 }
 
 // ------------------------------------------------------------------ chains: evidence -> decision -> result -> belief
@@ -265,7 +266,7 @@ function chainsOf(records, mission, belief, worldChanges, beliefStoresReadable, 
       for (const x of belief.changes) {
         if (x.rejected || !inWin(x.at)) continue
         const byStep = act && x.key && String(x.key).toLowerCase().includes(act)
-        beliefs.push({ kind: 'change', link: byStep ? 'step' : 'time', at: x.at, text: `${x.key}: ${x.was} -> ${x.now}`, rule: x.rule, by: x.by })
+        beliefs.push({ kind: 'change', link: byStep ? 'step' : 'time', at: x.at, text: `${x.key} changed`, rule: x.rule, by: x.by })
       }
       for (const x of worldChanges) if (inWin(x.at)) beliefs.push({ kind: 'map', link: 'time', at: x.at, text: `map ${x.key || 'cell'}: ${x.was} -> ${x.now}`, by: x.by })
     }
@@ -329,7 +330,7 @@ function routeView({ world, travel, hb, now }) {
   const key = (x, z) => `p:${Math.round(x)}:${Math.round(z)}`
   const places = []
   if (haveW) for (const [name, p] of Object.entries(isObj(W.places) ? W.places : {})) {
-    if (!isObj(p) || !isNum(p.x) || !isNum(p.z) || (p.dim && p.dim !== 'overworld')) continue
+    if (!isObj(p) || p.vis === 'private' || p.kind === 'private' || p.s === 'told' || !isNum(p.x) || !isNum(p.z) || (p.dim && p.dim !== 'overworld')) continue
     const c = effConf(p.cf, ms(p.t), now, WORLD_HALF.place)
     places.push({ id: 'place:' + txt(name, 40), name: txt(name, 40), kind: txt(p.kind, 16), x: Math.round(p.x), y: isNum(p.y) ? Math.round(p.y) : null, z: Math.round(p.z), conf: r2(c), state: confState(c), ageMs: age(now, ms(p.t)), src: txt(p.s, 10) })
   }
