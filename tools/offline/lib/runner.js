@@ -328,7 +328,7 @@ async function runScenario(o) {
       const bench = BSc.analyze({ samples, seconds, stats, placedDelta: ctx.placed, deathLog: [] })
       const extra = { stall, restarts: rep[a.id].restarts, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
         stages: stg.stages, furthestStage: stg.furthest, stalledBefore: stg.stalledBefore, stepSeconds: stepSec }
-      return { a, samples, flags, checks, extra, deaths }
+      return { a, samples, flags, checks, extra, deaths, ctx }
     }
     const J = A.map(judgeOne)
     if (settlement) {
@@ -364,6 +364,13 @@ async function runScenario(o) {
         agents: Object.fromEntries(A.map(a => [a.id, { username: a.username, player: a.player, ...lifeOf(a.id), worldMemory: { atResume: a.memoryAtResume || null, atStop: a.memoryAtStop || null } }])),
         ...(boardOn ? { board: { folder: boardDir, atResume: boardAtResume, atStop: boardAtStop } } : {}),
         ...(many || lifecycle.some(e => e.event === 'restart-requested') ? { lifecycle: lifecycle.map(e => ({ ...e })), restartEvidence: Ag.restartEvidence(lifecycle, samplesBy, t0) } : {}) }
+    }
+    // a solo project trial (#456): keep bounded, redacted field diagnostics from the files cleanup is about to remove. They explain a failure; they never change a check or the outcome, and the bots are already gone.
+    if (trial) {
+      try {
+        r.project.field = require('./project-field').collect({ trial, data: monitor.data, t0, expected: PT.cells(trial.root), stats: J[0].ctx.stats, samples: J[0].samples, steps: J[0].ctx.steps,
+          lifecycle, checkpoint: checkpoint(), worldDir: world, stateDir: A[0].stateDir, botDir: A[0].botDir, sharedDir: path.join(runDir, 'bot-shared') })
+      } catch { r.project.field = { version: 1, error: 'unavailable' } }
     }
     // keep the small records of the run; the world and the bot folders go (disk). One bot: where they always were. Two: one folder each.
     for (const a of A) {
