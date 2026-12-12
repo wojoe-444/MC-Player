@@ -17,6 +17,7 @@ const { createDirectives } = require('./directives')
 const focusLib = require('./focus')
 const { createManual } = require('./manual')
 const { createCollector } = require('./collect')
+const { createProposals, fromTalker } = require('./proposals')
 const catalogLib = require('../router/catalog')
 const { validate } = require('../router/slots')
 const { snapshot } = require('./snapshot')
@@ -42,6 +43,22 @@ module.exports = function register(api) {
   const saveSw = () => { try { fs.writeFileSync(sp(MODE_FILE), JSON.stringify(sw)) } catch { /* ignore */ } }
 
   const talker = createTalker({ config: cfg.talker, now, fetch: hook.fetch, env: hook.env, keyFile: hook.keyFile })
+  // ---- bounded proposals (issue #454, docs/PROPOSALS.md): OFF unless AUTOPILOT_PROPOSALS=1|on, the file brain/state/proposals-on, or config proposals.enabled is true. Off always wins:
+  // AUTOPILOT_PROPOSALS=0|off or proposals-off. Nothing is built into a call, charged or logged while it is off. The provider is the talker (one key, one breaker); tests inject a fake.
+  let proposalsAt = 0, proposalsVal = false
+  const proposalsSwitch = () => {
+    if (typeof hook.proposalsEnabled === 'function') return !!hook.proposalsEnabled()
+    const t = now(); if (t - proposalsAt < 2000) return proposalsVal
+    proposalsAt = t
+    const env = String((hook.env || process.env).AUTOPILOT_PROPOSALS || '').toLowerCase(), has = (f) => { try { return fs.existsSync(sp(f)) } catch { return false } }
+    let v = ['1', 'on', 'true'].includes(env) || has('proposals-on') || (cfg.proposals || {}).enabled === true
+    if (['0', 'off', 'false'].includes(env) || has('proposals-off')) v = false
+    return (proposalsVal = v)
+  }
+  const proposals = createProposals({
+    config: cfg.proposals, now, enabled: proposalsSwitch, provider: hook.proposalProvider || fromTalker(talker, { ...(cfg.proposals || {}) }),
+    logFile: sp('proposals-log.jsonl'), ledgerFile: sp('proposals-ledger.json'), setTimer: hook.setTimer, clearTimer: hook.clearTimer,
+  })
   const feed = createFeed({ file: sp('relay-feed.log'), now, capMs: cfg.feed.capMs || 2200, setTimer: hook.setTimer, clearTimer: hook.clearTimer })
   const lat = createLatency({ file: sp('latency.jsonl'), dir: api.dir, now, watch: !hook.noWatch })
   const readNotes = notesReader(sp('claude-notes.md'))
@@ -337,7 +354,7 @@ module.exports = function register(api) {
           api.router.addTier('talker', tierFn, { timeoutMs: ms, first: true })
         } else api.log('pilot', 'router hook missing: quick voice inactive (pilot must load after router registers its hook; see README)')
       } catch (e) { api.log('pilot', 'addTier failed: ' + e.message) }
-      try { api.pilot = { addOption: dir.addOption, removeOption: dir.removeOption, director: dir, talker, feed, directives, collect: collector, autoPark: onPark, manual: { start: (goal, source = 'handoff') => startManual(goal, source), end: manual.end, abort: manual.abort, active: manual.active, sessionActive: manual.sessionActive, sessionAuto: manual.sessionAuto } } } catch { /* frozen api */ }
+      try { api.pilot = { proposals, addOption: dir.addOption, removeOption: dir.removeOption, director: dir, talker, feed, directives, collect: collector, autoPark: onPark, manual: { start: (goal, source = 'handoff') => startManual(goal, source), end: manual.end, abort: manual.abort, active: manual.active, sessionActive: manual.sessionActive, sessionAuto: manual.sessionAuto } } } catch { /* frozen api */ }
       api.log('pilot', `quickVoice=${sw.quickVoice} director=${dir.getMode()} model=${talker.config().model} key=${talker.hasKey() ? 'ok' : 'missing'}`)
     },
     stop() {
@@ -345,7 +362,7 @@ module.exports = function register(api) {
       bot.removeListener('messagestr', onMsg); bot.removeListener('spawn', onSpawn); collector.abort(); bot.removeListener('death', onDeath); bot.removeListener('health', onHealth)
       manual.end('shutdown'); manual.sweepStale('shutdown'); manual.stopWatch(); dir.stop(); lat.stop(); feed.stop()
     },
-    status() { return { quickVoice: sw.quickVoice, talker: talker.status(), director: dir.state(), pending: pending.size, openFeed: feed.openCount() } },
+    status() { return { quickVoice: sw.quickVoice, talker: talker.status(), director: dir.state(), proposals: proposals.status(), pending: pending.size, openFeed: feed.openCount() } },
 
     // observer: runs for every line no command understood, BEFORE the router (module order) and never takes the line.
     // It starts the fast model call at once, in parallel with the router's decision call.
