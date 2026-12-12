@@ -6,6 +6,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads')
 
 const ROOT = path.resolve(__dirname, '..')
 const MIN = 60000, HOUR = 60 * MIN
@@ -46,10 +47,19 @@ const MUTANTS = {
 }
 
 const loaded = {}
-// -> the simulator module of a policy ('repaired' = this checkout, or a MUTANTS key). Copies live until cleanup().
-function sim(name) {
-  if (name === 'repaired') return require(path.join(ROOT, 'tools/offline/lib/replay-sim'))
-  if (loaded[name]) return loaded[name].Sim
+const activePools = new Set()
+const MAX_JOBS = Math.max(1, Math.min(8, typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length))
+function resolveJobs(requested) {
+  const raw = requested != null ? requested : process.env.RETRY_VALIDATION_JOBS
+  if (raw == null || raw === '') return Math.min(6, MAX_JOBS)
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) throw new Error(`jobs must be a positive integer (got ${raw})`)
+  return Math.min(n, MAX_JOBS)
+}
+// -> directory containing the policy's files ('repaired' = ROOT, mutants = disposable OS temp copy kept until cleanup()).
+function policyDir(name) {
+  if (name === 'repaired') return ROOT
+  if (loaded[name]) return loaded[name].dir
   const edits = MUTANTS[name]
   if (!edits) throw new Error('unknown policy ' + name)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retry-validation-'))
@@ -58,10 +68,20 @@ function sim(name) {
     fs.mkdirSync(path.dirname(dest), { recursive: true })
     fs.writeFileSync(dest, edits[f] ? edits[f]() : read(f))
   }
-  loaded[name] = { dir, Sim: require(path.join(dir, 'tools/offline/lib/replay-sim')) }
+  loaded[name] = { dir, Sim: null }
+  return dir
+}
+// -> the simulator module of a policy ('repaired' = this checkout, or a MUTANTS key). Copies live until cleanup().
+function sim(name) {
+  if (name === 'repaired') return require(path.join(ROOT, 'tools/offline/lib/replay-sim'))
+  const dir = policyDir(name)
+  if (!loaded[name].Sim) loaded[name].Sim = require(path.join(dir, 'tools/offline/lib/replay-sim'))
   return loaded[name].Sim
 }
-function cleanup() { for (const k of Object.keys(loaded)) { try { fs.rmSync(loaded[k].dir, { recursive: true, force: true }) } catch { /* temp */ } delete loaded[k] } }
+function cleanup() {
+  for (const pool of [...activePools]) { try { pool.close() } catch { /* closing */ } }
+  for (const k of Object.keys(loaded)) { try { fs.rmSync(loaded[k].dir, { recursive: true, force: true }) } catch { /* temp */ } delete loaded[k] }
+}
 
 // ------------------------------------------------------------------ worlds
 // opts:
@@ -132,8 +152,9 @@ function world(opts = {}) {
   const logsInView = () => (o.returnHow === 'visible' && present()) || (o.house && now() % (30 * MIN) < 10 * MIN)
   const cells = new Proxy({}, { get(_, key) {
     if (typeof key !== 'string' || !logsInView()) return undefined
-    const [x, y, z] = key.split(',').map(Number)
-    return y === 64 && x % 5 === 0 && z % 5 === 0 ? 'oak_log' : undefined
+    const c1 = key.indexOf(','), c2 = c1 >= 0 ? key.indexOf(',', c1 + 1) : -1
+    if (c2 < 0 || +key.slice(c1 + 1, c2) !== 64) return undefined
+    return +key.slice(0, c1) % 5 === 0 && +key.slice(c2 + 1) % 5 === 0 ? 'oak_log' : undefined
   } })
   return {
     scenario: {
@@ -183,4 +204,108 @@ async function play(policy, w, { seed, horizonMs, restartEveryMs = 0, playerRand
   return { ledger: r.ledger, reachedHorizon: !!note.reachedHorizon, restarts: note.restarts || 0, leaks: r.boundary.leaks.length }
 }
 
-module.exports = { ROOT, MIN, HOUR, T0, SEEDS, MUTANTS, sim, cleanup, world, play, worstWindow, recovery, chore, productive }
+// Bounded, reusable worker-thread pool for independent serial replays. Each worker has its own V8 isolate (clock, Math.random, env, require cache)
+// and processes one play at a time; results are returned in the exact input order. With jobs === 1 (or <= 1 task), runs in-process with no workers.
+function createPool({ jobs } = {}) {
+  const limit = resolveJobs(jobs)
+  const workers = []
+  let closed = false
+  const pool = {
+    jobs: limit,
+    async map(tasks, transform) {
+      if (closed) throw new Error('pool is closed')
+      if (!tasks.length) return []
+      if (limit === 1 || tasks.length === 1) {
+        const out = new Array(tasks.length)
+        for (let i = 0; i < tasks.length; i++) {
+          const t = tasks[i]
+          const r = await play(t.policy, world(t.opts), { seed: t.seed, horizonMs: t.horizonMs, restartEveryMs: t.restartEveryMs || 0, playerRandom: t.playerRandom })
+          out[i] = transform ? transform(t, r, i) : r
+        }
+        return out
+      }
+      for (const t of tasks) if (t.playerRandom) throw new Error('pool.map cannot serialize playerRandom across workers; use jobs=1 or play()')
+      // Pre-materialize any mutant temp dirs once on the coordinator before dispatching to workers.
+      const dirs = new Map()
+      for (const t of tasks) if (!dirs.has(t.policy)) dirs.set(t.policy, policyDir(t.policy))
+      const want = Math.min(limit, tasks.length)
+      while (workers.length < want) {
+        const w = new Worker(__filename, { workerData: { retryValidationWorker: true } })
+        workers.push(w)
+      }
+      for (let wi = 0; wi < want; wi++) workers[wi].ref()
+      const out = new Array(tasks.length)
+      let next = 0, done = 0, failed = null
+      return await new Promise((resolve, reject) => {
+        const listeners = []
+        const detach = () => {
+          for (const [w, ev, fn] of listeners) w.removeListener(ev, fn)
+          listeners.length = 0
+          for (let wi = 0; wi < want; wi++) if (workers[wi]) workers[wi].unref()
+        }
+        const fail = (err) => {
+          if (failed) return
+          failed = err
+          detach()
+          pool.close().finally(() => reject(err))
+        }
+        const dispatch = (w) => {
+          if (failed || next >= tasks.length) return
+          const idx = next++
+          const t = tasks[idx]
+          w.postMessage({ id: idx, policyDir: dirs.get(t.policy), opts: t.opts, seed: t.seed, horizonMs: t.horizonMs, restartEveryMs: t.restartEveryMs || 0 })
+        }
+        for (let wi = 0; wi < want; wi++) {
+          const w = workers[wi]
+          const onMsg = (msg) => {
+            if (failed) return
+            if (!msg.ok) return fail(new Error(msg.error || 'retry validation worker failed'))
+            try { out[msg.id] = transform ? transform(tasks[msg.id], msg.result, msg.id) : msg.result } catch (e) { return fail(e) }
+            if (++done === tasks.length) { detach(); resolve(out) } else dispatch(w)
+          }
+          const onErr = (err) => fail(err)
+          const onExit = (code) => { if (!failed && done < tasks.length) fail(new Error(`retry validation worker exited early (code ${code})`)) }
+          w.on('message', onMsg); w.on('error', onErr); w.on('exit', onExit)
+          listeners.push([w, 'message', onMsg], [w, 'error', onErr], [w, 'exit', onExit])
+          dispatch(w)
+        }
+      })
+    },
+    async close() {
+      if (closed) return
+      closed = true
+      activePools.delete(pool)
+      const list = workers.splice(0, workers.length)
+      await Promise.all(list.map((w) => w.terminate().catch(() => {})))
+    },
+  }
+  activePools.add(pool)
+  return pool
+}
+
+if (!isMainThread && workerData && workerData.retryValidationWorker) {
+  const simCache = new Map()
+  const getSim = (dir) => {
+    let s = simCache.get(dir)
+    if (!s) { s = require(path.join(dir, 'tools/offline/lib/replay-sim')); simCache.set(dir, s) }
+    return s
+  }
+  parentPort.on('message', async (msg) => {
+    try {
+      const w = world(msg.opts)
+      const Sim = getSim(msg.policyDir)
+      const r = await Sim.play({ ...w.scenario, horizonMs: msg.horizonMs }, {
+        seed: msg.seed, restartEveryMs: msg.restartEveryMs, maxSteps: Math.ceil(msg.horizonMs / MIN) * 40,
+      })
+      const note = r.notes.find((x) => x && 'reachedHorizon' in x) || {}
+      parentPort.postMessage({
+        id: msg.id, ok: true,
+        result: { ledger: r.ledger, reachedHorizon: !!note.reachedHorizon, restarts: note.restarts || 0, leaks: r.boundary.leaks.length },
+      })
+    } catch (err) {
+      parentPort.postMessage({ id: msg.id, ok: false, error: err && err.stack ? err.stack : String(err) })
+    }
+  })
+}
+
+module.exports = { ROOT, MIN, HOUR, T0, SEEDS, MUTANTS, MAX_JOBS, resolveJobs, policyDir, sim, cleanup, world, play, createPool, worstWindow, recovery, chore, productive }
