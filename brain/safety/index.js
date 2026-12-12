@@ -107,6 +107,7 @@ function installDescentGuard(api, rt) {
 
 function register(api) {
   const rt = runtime({
+    protectedCells: () => require('./construction').protectedCells(api),
     bot: api.bot, say: api.say, goals: api.goals, scheduler: api.scheduler, PRIORITY: api.PRIORITY, safehand: api.safehand,
     stopNav: api.stopNav, canSee: typeof api.canSee === 'function' ? api.canSee : null, ownerName: api.ownerName, stateFile: api.statePath('safety-state.json'), now: api.now,
     waypointsFile: api.dir ? require('path').join(api.dir, 'waypoints.json') : null,

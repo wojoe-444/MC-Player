@@ -30,7 +30,7 @@ const RUNTIME_DEFAULTS = {
 module.exports = function install({
   bot, say, goals, scheduler, PRIORITY = { SAFETY: 100, EAT: 70 }, safehand = null, stopNav = () => {}, ownerName = 'OGWO',
   stateFile = null, now = Date.now, log = () => {}, slog = () => {}, config = {}, eatNow = null, canSee = null, waypointsFile = null,
-  lessonsFile = null, tuningFile = null, commands = null, reflexes = null
+  lessonsFile = null, tuningFile = null, commands = null, reflexes = null, protectedCells = null
 }) {
   const C = { ...DEFAULTS, ...HEALTH_DEFAULTS, ...RUNTIME_DEFAULTS, ...LIGHT_DEFAULTS, ...shelterMod.SHELTER_DEFAULTS, ...config }
   let healthCfg = { ...C, lowHealth: C.minFightHealth }
@@ -77,7 +77,7 @@ module.exports = function install({
   let swellIdx = null, ignitedIdx = null
   const lastLog = new Map()
   const torches = createTorches({ bot, canSee: canSee ? (b) => canSee(b) : null, log: slog, now })
-  const light = makeLight({ bot, torches, log: slog, now, cfg: config })
+  const light = makeLight({ bot, torches, log: slog, now, cfg: config, protectedCells, canSee })
   const loadout = makeLoadout({ bot, commands, log: slog, tuning: () => deaths.tuning() })
   const entomber = entombMod.makeEntomb({ bot, log: slog, canSee })
   const ySamples = []                                  // recent heights, to notice a big fall
