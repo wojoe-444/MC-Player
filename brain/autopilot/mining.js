@@ -142,7 +142,7 @@ module.exports = function makeMining(S, api, log) {
 
   // Dig straight along `dir` for `len` blocks, mining visible ores of `targets` (regex) on the way.
   // stop(): optional predicate to end early. Returns {len, mined, reason}.
-  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, minY = -999 } = {}) => {
+  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
     const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
@@ -200,6 +200,17 @@ module.exports = function makeMining(S, api, log) {
       }
       if (!g.ok) { try { const q = bot.entity.position, nm = (o) => { const b = S.block(o); return b ? b.name : '?' }; api.log('autopilot', `TUNNEL stuck at ${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)} onGround ${bot.entity.onGround} -> c0 ${c0} ${nm(c0)}/${nm(c1)} floor ${nm(c0.offset(0, -1, 0))}, here ${nm(S.flo(q))}/${nm(S.flo(q).offset(0, 1, 0))}, goto ${g.err || g.why || ''}`) } catch {} reason = 'stuck'; break }
       done++
+      // Sample newly opened sides only after walking into the cut. No
+      // lookahead through the next wall. Count blocks, not individual faces.
+      if (onView && S.flo(bot.entity.position).equals(c0)) {
+        for (const b of [b0, b1]) {
+          if (b.boundingBox !== 'block') continue
+          for (const offset of [[dz, 0, dx], [-dz, 0, -dx], [0, b === b0 ? -1 : 1, 0], [dx, 0, dz]]) {
+            const side = S.block(b.position.offset(...offset))
+            if (side?.boundingBox === 'block' && S.canSee(side)) onView(side)
+          }
+        }
+      }
       if (i % 3 === 0) await S.pickup(5, 2500)
       if (onPickup) onPickup()
       // ores in plain view (exposed by our own tunnel or a cave)
@@ -207,6 +218,7 @@ module.exports = function makeMining(S, api, log) {
         if (veinDone?.()) break
         if (onPickup && (S.freeSlots() <= 4 || bot.food <= 8 || bot.health < 12 || (S.stepDeadline && S.stepDeadline - Date.now() < 120000))) break
         const o = S.seen(targets, { radius: 7, needSight: true })
+        if (onView) for (const ore of o) onView(ore, true)
         const c = o.find(b => !protectedWall(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
         if (!c) break
         // ores that need an iron pickaxe: the only time one is made (Walter 2026-11-06), here and now, from ingots carried; without one

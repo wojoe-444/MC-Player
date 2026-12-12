@@ -673,3 +673,47 @@ test('446: no movement pulse over a newly unsafe landing', async t => {
   assert.equal(sim.moves, 0)
   assert.deepEqual(sim.events, ['dig stone27'])
 })
+
+for (const distinct of [true, false]) test('446: close spacing requires two newly exposed corridors, distinct=' + distinct, async t => {
+  const { M, iron, S, bag, G } = expedition(t)
+  bag.ladder = 20
+  S.hostilesNear = () => []
+  const headings = []
+  M.tunnel = async (dir, len, opts) => {
+    headings.push(dir)
+    const b = { name: 'stone', position: new Vec3(distinct ? dir : 1, 55, 2) }
+    opts.onView(b)
+    opts.onView(b)
+    opts.onView({ name: 'iron_ore', position: new Vec3(5, 56, 0) }, true)
+    return { len, mined: 0, reason: 'length' }
+  }
+  let drop
+  M.LD.dig = async (p, target, opts) => {
+    drop = p.y - target
+    assert.equal(opts.into.id, 'shared')
+    return { ...opts.into, bottom: [0, target, 0] }
+  }
+  assert.ok(await iron.run())
+  assert.deepEqual(headings, [1, 2])
+  assert.equal(drop, distinct ? 4 : 8)
+  assert.deepEqual(G.state.ironViews[0].views, ['1,55,2'])
+  assert.deepEqual(G.state.ironViews[0].ores, ['5,56,0'])
+})
+
+test('446: prefer unworked rock without crossing the ladder wall or starting another branch with cargo', async t => {
+  const { G, M, iron, bag } = expedition(t)
+  const level = JSON.stringify(['shared', 0, 55, 0])
+  G.state.ironViews = Array.from({ length: 24 }, () => ({ level, dir: 1, len: 12, views: [] }))
+  G.state.mineDir = 3
+  const dirs = []
+  M.tunnel = async (dir, len, opts) => {
+    dirs.push(dir)
+    bag.raw_iron++
+    opts.onPickup()
+    return { len: 1, mined: 1, reason: 'stop' }
+  }
+  assert.ok(await iron.run())
+  assert.deepEqual(dirs, [2])
+  assert.equal(G.state.ironViews.length, 24)
+  assert.equal(G.state.ironViews.at(-1).dir, 2)
+})

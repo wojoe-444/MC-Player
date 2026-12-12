@@ -995,10 +995,36 @@ module.exports = function plan(G, S, M, api, log) {
       // (no nextGearCost stop here: with no shield it is 1, so the stop was already true and the trip rode down and up with nothing dug, flag-custom-shaft-round-trip.
       // The climb after the tunnel still banks the iron and goes up.)
       const length = trip && shaft ? 12 : (st.mine?.path || []).length > 3 ? 32 : 20
-      const branch = () => M.tunnel(st.mineDir, length, {
-       oreFilter: safeOre, onPickup: trip ? () => route.pickup(trip) : null,
-       veinDone: trip ? () => trip.cargo >= 4 : null,
-       targets: trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|coal|copper|gold|diamond|redstone|lapis)_ore$/, torchEvery: 6, stop: () => trip?.cargo || reserve() || S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (farMine() && daylightLeft() < 2600) })
+      // Only the opt-in expedition keeps a bounded history. A completed
+      // corridor is a last resort when there is no unworked safe heading.
+      const history = trip && shaft ? (st.ironViews ||= []) : null
+      const level = history && JSON.stringify([shaft.id, ...shaft.bottom])
+      const worked = d => history?.some(r => r.level === level && r.dir === d && r.len >= length)
+      if (worked(st.mineDir)) {
+        st.mineDir = [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !worked(d) && !badHeading(d)) ?? st.mineDir
+      }
+      let fresh = 0
+      const branch = async () => {
+        const views = new Set(), ores = new Set()
+        const onView = history ? (b, scan) => {
+          const { x, y, z } = b.position, key = [x, y, z].join(',')
+          if (!scan) views.add(key)
+          if (/^(deepslate_)?iron_ore$/.test(b.name)) ores.add(key)
+        } : null
+        const result = await M.tunnel(st.mineDir, length, {
+          onView,
+          oreFilter: safeOre, onPickup: trip ? () => route.pickup(trip) : null,
+          veinDone: trip ? () => trip.cargo >= 4 : null,
+          targets: trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|coal|copper|gold|diamond|redstone|lapis)_ore$/, torchEvery: 6, stop: () => trip?.cargo || reserve() || S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (farMine() && daylightLeft() < 2600) })
+        if (history) {
+          const seen = new Set(history.filter(r => r.level === level).flatMap(r => r.views))
+          if (result.len >= length && !worked(st.mineDir) && [...views].some(key => !seen.has(key))) fresh++
+          history.push({ level, dir: st.mineDir, len: result.len, reason: result.reason, views: [...views], ores: [...ores] })
+          if (history.length > 24) history.shift()
+          G.save()
+        }
+        return result
+      }
       let t = await branch(), branches = 1
       let empty = t.len >= length ? 1 : 0
       // One more heading before handing back to the picker. Only start from
@@ -1009,7 +1035,7 @@ module.exports = function plan(G, S, M, api, log) {
         if (!LD.inColumn(shaft)) await S.goto(new goals.GoalBlock(foot.x, foot.y, foot.z), { dig: false, escalate: false, ms: 20000, maxMs: 20000 })
         route.pickup(trip)
         if (!trip.cargo && LD.inColumn(shaft) && Math.floor(bot.entity.position.y) === foot.y && S.block(foot)?.name === 'ladder') {
-          const next = [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !badHeading(d, foot))
+          const next = [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !worked(d) && !badHeading(d, foot))
           if (next != null) {
             note(`mine: empty branch ${st.mineDir} (${t.reason}), back at foot, trying ${next}`)
             st.mineDir = next
@@ -1048,7 +1074,11 @@ module.exports = function plan(G, S, M, api, log) {
           if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: trip ? 20000 : 90000, escalate: false })
           if (S.dist(bb.offset(0.5, 0, 0.5)) < 2) {
             if (trip && sh.digging && sh.by !== bot.username) return route.fail('shaft in use by another player')
-            const r = await LD.dig(bb, sh.bottom[1] - 8, { into: sh, expedition: !!trip })
+            // Two fresh, full misses: sample the next disjoint section
+            // (two high, plus its own floor and ceiling). Keep the eight
+            // ladder supply gate, depth limit and normal extension fallback.
+            const drop = fresh === 2 && ironUnits() === before ? 4 : 8
+            const r = await LD.dig(bb, sh.bottom[1] - drop, { into: sh, expedition: !!trip })
             if (r?.bottom) {
               st.mine.bottom = r.bottom; st.mineEmpty = 0; G.save()
               note(`mine: the laddered shaft goes on down to y${r.bottom[1]} (${r.end})`)
