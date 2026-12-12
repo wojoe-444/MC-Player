@@ -235,6 +235,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
             await bot.lookAt(aim, true)
             S.check()
             if (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== below.y + 1 || !clear()) break
+            // A delayed control release can carry us across the narrow
+            // opening. Slow only the correction on the surface plate.
+            if (!drop && p.y >= sh.entry[1] && Math.hypot(aim.x - p.x, aim.z - p.z) < 0.22) bot.setControlState('sneak', true)
             bot.setControlState('forward', true)
             await S.wait(50)
             bot.clearControlStates()
@@ -333,14 +336,14 @@ module.exports = function ladder(bot, S, goals, v, log) {
       throw e
     } finally { if (bot._ladderWork === column) delete bot._ladderWork }
   }
-  async function digColumn(entry, targetY, { expedition, started, wall = null, by = bot.username, into = null } = {}) {
+  async function digColumn(entry, targetY, { expedition, started, handoff, wall = null, by = bot.username, into = null } = {}) {
     // the ladder wall: a solid side all the way is checked as we go; start with the first solid side of the entry's column
     const sides = [[1, 0], [0, 1], [-1, 0], [0, -1]]
     wall = wall || sides.find(([dx, dz]) => solid(entry.offset(dx, -1, dz))) || [1, 0]
     if (into) wall = into.wall || wall
     const sh = into || { id: `${by}-${entry.x},${entry.z}`, by, entry: [entry.x, entry.y, entry.z], wall, bottom: null, at: Date.now(), levels: [], digging: true }
     sh.digging = true
-    if (expedition) { sh.targetY = targetY; started(sh) }
+    if (expedition) { sh.targetY = handoff ? entry.y : targetY; started(sh) }
     if (!expedition) L.putShaft(sh)
     // Between the break and placement the player is one below the last
     // confirmed rung. Walking to that rung can't work until the gap is fixed.
@@ -351,7 +354,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
       await S.wait(250)
       if (inGap()) {
         const gap = entry.offset(0, -1, 0)
-        if (!safeLanding(gap) || !await secureRung(sh, gap)) return null
+        const cell = S.block(gap)
+        if (!cell || !(S.isAir(cell) || ['torch', 'ladder'].includes(cell.name)) ||
+            !safeLanding(gap) || !await secureRung(sh, gap)) return null
         entry = gap
         sh.bottom = [entry.x, entry.y, entry.z]
         sh.end = 'in progress'; sh.at = Date.now(); L.putShaft(sh)
@@ -378,6 +383,13 @@ module.exports = function ladder(bot, S, goals, v, log) {
       // dig the block under the feet, drop one block into it, then hang the ladder in that cell on the wall (the top cell is the
       // surface the bot stands on: no wall there, the ladders start one below)
       const bb = S.block(below)
+      // Pursue can be displaced by iron even during the first break. Hand
+      // over just this rung, never a different goal's entire depth target.
+      if (handoff) {
+        sh.targetY = below.y
+        sh.end = 'rung pending'
+        L.putShaft(sh)
+      }
       if (bb && bb.boundingBox !== 'empty') {
         let dug = expedition ? await S.digBlock(bb) : await S.digBlock(bb, { force: true }).catch(() => false)
         if (expedition && !dug && L.inColumn(sh) && Math.floor(bot.entity.position.y) === y) {

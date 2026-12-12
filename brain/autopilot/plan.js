@@ -675,6 +675,7 @@ module.exports = function plan(G, S, M, api, log) {
       // Underground everything is free: tunnels branch from the bottom in turn.
       const h = home(), trip = route.trip()
       let y = Math.floor(bot.entity.position.y)
+      const cachedY = st.mine?.bottom?.[1]
       if (trip) {
         if (trip.cargo) return route.exit(trip, ladderShaft())
         if (!h) return route.fail('missing home')
@@ -759,19 +760,34 @@ module.exports = function plan(G, S, M, api, log) {
       }
       if (trip && st.mine?.ladder) {
         const sh = ladderShaft(), b = v(...sh.bottom)
+        const pose = () => bot.entity.position.toArray().map(n => +n.toFixed(3))
+        const access = { at: Date.now(), cachedY, target: b.y, start: pose() }
         const atFoot = () => LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y
         if (!LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y && b.y < sh.entry[1]) {
           await S.goto(new goals.GoalBlock(b.x, b.y, b.z), { dig: false, ms: 60000, escalate: false })
         } else if (!atFoot() && bot.entity.position.y >= b.y) {
           await LD.clearPlug(sh)
-          if (LD.inColumn(sh)) await LD.rideTo(sh, b.y)
-          else if (await LD.enterTop(sh, { expedition: true })) await LD.rideTo(sh, b.y)
+          if (LD.inColumn(sh) || (access.entered = await LD.enterTop(sh, { expedition: true }))) {
+            access.entry = pose()
+            access.ride = await LD.rideTo(sh, b.y)
+          }
         }
         const saved = LD.shafts().find(s => s.id === sh.id)
         if (saved?.digging && saved.by !== bot.username) return route.fail('shaft in use by another player')
+        if (saved?.bottom && !b.equals(v(...saved.bottom))) return route.fail('shaft bottom changed during entry')
+        // Older pursue writers closed a failed hang as complete. Only the
+        // owner's matching one-cell break can be reopened, from inside it.
+        const below = LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y - 1
+        const legacy = below && saved?.by === bot.username && !saved.digging &&
+          saved.end === 'ladder would not hang at y' + (b.y - 1) && S.block(b)?.name === 'ladder'
+        if (legacy) { saved.digging = true; saved.targetY = b.y - 1 }
+        Object.assign(access, { registered: saved?.bottom?.[1], end: pose(), foot: S.block(b)?.name,
+          feet: S.block(S.flo(bot.entity.position))?.name, pending: !!saved?.digging, legacy: !!legacy })
+        st.ironAccess = (st.ironAccess || []).slice(-15).concat(access)
+        G.save()
         // A resumed break may already have dropped us one cell below the
         // checkpoint. Only digColumn can repair and commit that pending rung.
-        const gap = saved?.digging && LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y - 1
+        const gap = saved?.digging && below && (b.y === sh.entry[1] || S.block(b)?.name === 'ladder')
         if (!gap && !(atFoot() && (S.block(b)?.name === 'ladder' || (saved?.digging && b.y === sh.entry[1])))) {
           if (LD.inColumn(sh) && bot.entity.position.y < sh.entry[1]) await LD.up(sh)
           if (bot.entity.position.y >= sh.entry[1]) {

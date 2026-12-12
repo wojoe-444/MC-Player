@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Test every writer of a shared checkpoint.** Interrupt each producer between the physical change and its confirmation, then run the actual consumer against a freshly loaded record. Capture the consumer's observations before recovery moves it away. A later snapshot can hide both the failed position and the writer that caused it. See the [shaft handoff tests and field evidence](../OFFLINE-IRON-446-HANDOFF.md).
+
 Written as rules you can apply to any loop. Each was learned here, most by breaking it first.
 
 1. **Models propose; code disposes.** Anything code can check (caps, whether a cited fact exists, whether a test fails before and passes after, which files changed) is checked by code. Caps stated in a prompt made the small model mislabel bugs to fit the cap, so caps live in code.
@@ -167,6 +169,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| The same shaft error appeared before and after another task extended the route | Entry could stall at the surface. A separate writer could leave the player below the last confirmed rung and mark the work finished | Reproduced delayed controls and interrupted placement separately. Slowed the short correction and persisted the pending rung | Split a shared error by decision-time evidence and test the handoff in both directions |
 | [The floor return](../OFFLINE-IRON-446-CENTERING.md) passed in one direction in simulation. In play the agent stayed one step down, then got home anyway. | The jump started flush against the far wall. Mirroring the simulation reproduced the failure. A later recovery hid it from the end-to-end judge. | Start the jump at the ledge. Test every heading and log the immediate landing independently of delivery. | Check intermediate outcomes before a fallback can erase the evidence. Test the same transition from both sides. |
 | [The floor iron trial](../OFFLINE-IRON-446-FLOOR.md) passed dev-01 with two ingots despite declining both floor targets. | The positive test started centered. Actual movement failed the stance check twice. | Separate receipts by source. Recovery remains unproven. Replay the approach with realistic stopping offsets before changing movement. | A passing scenario can bypass the behavior under test. |
 | In the [closer-level trials](../OFFLINE-IRON-446-FRESH-LEVELS.md), one agent saw four ore blocks and delivered two. Another saw none across 1,231 sampled blocks. | Two visible targets lay below the protected landing height. Empty inventory alone obscured the difference between discovery and eligibility. | Record visible targets before the safety filter and compare with actual pickups and receipts. Keep the protection in place. | Diagnose the stage that lost the opportunity before changing the search or its constraints. |
