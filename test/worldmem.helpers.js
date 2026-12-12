@@ -21,7 +21,7 @@ function fakeWorld() {
       const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z)
       if (!w.loaded(x, z)) return null
       const name = w.nameAt(x, y, z)
-      return { name, position: new Vec3(x, y, z), boundingBox: EMPTY.has(name) ? 'empty' : 'block' }
+      return { name, light: 12, skyLight: 0, position: new Vec3(x, y, z), boundingBox: EMPTY.has(name) ? 'empty' : 'block' }
     },
     // voxel traversal (Amanatides and Woo); returns the first block the matcher accepts within range, like prismarine-world
     raycast(from, dir, range, matcher) {

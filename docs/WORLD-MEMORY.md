@@ -23,9 +23,7 @@ Three separate locks keep two worlds with identical coordinates (or two players)
 
 Coordinates are also keyed by dimension (`overworld|x|y|z`, `the_nether|...`). A world id is never "unknown": with no identity the map does not start.
 
-World identity, strongest first (`identity.js`): `api.worldId` or `BOT_WORLD_ID` (what an offline runner or campaign should set: the seed + level name it created the world from), the
-`level.dat` of `MC_WORLD_DIR` / `api.worldDir` (`level:<seed>:<level name>`), and, weakest, the world spawn + game version the server told the bot (`spawn:x,z@version`). The spawn
-identity is only for the live LAN world: two worlds can share a spawn. A player is the profile name, else the account name, lower-cased.
+Use api.worldId or BOT_WORLD_ID for stable identity. A configured world directory can supply the seed and level name from level.dat. Spawn coordinates alone never identify a world. The profile name or account name identifies the player.
 
 ## What is stored
 
@@ -144,23 +142,11 @@ Reverting the commit is safe: nothing else reads these files; `brain/autopilot/m
 
 ## Limitations (honest)
 
-* **Detection is probabilistic and slow for small far targets.** 160 rays per 2 s pass cover cave walls quickly, a lone ore block 20 blocks away may need many passes (the fan rotates). No lighting model: a dark tunnel
-  is "seen" as if lit, so the observer can know an ore a real player would miss in the dark (a gap against rule 1 to close with `brain/lighting`/light levels before trusting it for pure-darkness caves).
+* **Detection is probabilistic and slow for small far targets.** 160 rays per 2 s pass cover cave walls quickly, a lone ore block 20 blocks away may need many passes (the fan rotates). Sight records require a lit neighboring face toward the viewer. This approximates brightness and does not simulate client rendering.
 * Single block of a double chest is recorded; the other half is a separate record. Contents are read when the window closes.
-* The live LAN world is identified by spawn point only unless `BOT_WORLD_ID` / `MC_WORLD_DIR` is set; two live worlds with one spawn would share a map. The offline runner and campaigns do not set `BOT_WORLD_ID` yet (see integration notes).
+* Disposable trials set BOT_WORLD_ID per run. Persistent campaigns need a stable ID across resumes. Without explicit identity or a configured level directory the map stays off.
 * Legacy files carry no dimension; they land in the overworld. The "claim" rule means a second world never gets them (by design, but it also means they are not reused there).
 * Travel cost is the direct leg between two places walked at least once (8-block tolerance), either way; there is no route graph or multi-leg planning (#449).
 * Time is the injected clock (`api.now`), so an accelerated offline clock ages beliefs accelerated. Half-lives are first guesses, not tuned.
 * Not wired into any decision: no step, skill or goal reads `recall()` yet. The autopilot's `think.js` could include `world.forBrief`/`recall` in its observation (not done: out of scope here).
 * Not proven in a live or isolated-world run: the evidence is fixtures. The first real check is an isolated-bed run reading `digest()` and `corrections()` afterwards.
-
-## Lessons for `docs/guides/hands-off-loop-guide.md` (to merge when the branch lands)
-
-Transferable (any agent with a memory of an environment):
-1. **Make unknown a first-class answer.** Separate `unseen` (never observed) from `unloaded` (known but not checkable now), `depleted` (observed gone) and `forbidden` (not allowed). A memory that returns only "found / not found" teaches the planner to walk to empty places and to treat "I never looked" as "there is none".
-2. **A belief carries its source, its time and a half-life; a quantity carries a shorter clock than a location.** Ore stays where it was; a count and a chest's contents do not.
-3. **Enforce fairness at the door, not in the producer.** The observer is fair by construction (rays), and the memory still refuses an unfair or unverifiable observation and counts the refusal. The count is the evidence that the rule held.
-4. **Isolate by construction, in three places** (name, header, handle), and test the failure you fear (identical coordinates, a copied file), not only the happy path.
-5. **Files without provenance must be claimed once.** Imported legacy records had no world id; the first claimant owns them.
-
-Minecraft-specific: block/family classification, crop-food rule, the 20-minute chest staleness inherited from `autopilot/memory.js`.

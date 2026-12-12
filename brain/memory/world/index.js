@@ -14,12 +14,12 @@ const I = require('./ids')
 const registry = new Map()                                // memory folder -> handle
 const norm = (dir) => path.resolve(dir)
 
-function open({ dir, world, player, now, log, verifySight, loaded, cfg, saveDelayMs }) {
+function open({ dir, world, player, now, log, verifySight, loaded, dimension, cfg, saveDelayMs }) {
   if (!dir) throw new Error('world memory needs a folder')
   if (!world || !I.validId(world.id)) throw new Error('world memory needs a real world id (never "unknown")')
   if (!I.validId(player)) throw new Error('world memory needs a real player id')
   const store = openStore({ dir, world, player, now, log, saveDelayMs })
-  return createWorldMemory({ store, world, player, now, log, verifySight, loaded, cfg })
+  return createWorldMemory({ store, world, player, now, log, verifySight, loaded, dimension, cfg })
 }
 
 function register(dir, handle) { registry.set(norm(dir), handle); return handle }
@@ -39,7 +39,22 @@ function attach({ bot, api = {}, dir, env = process.env, observe = true, legacy 
   const mem = open({
     dir, world, player, now, log, dimension: () => I.normDim(bot.game && bot.game.dimension),
     // second lock on the door: a 'sight' record must have a real clear line from that eye to that block, checked again here, whoever produced it
-    verifySight: ({ eye, pos }) => { try { return los.blockVisibleFrom(bot, new V(eye.x, eye.y, eye.z), new V(pos.x, pos.y, pos.z)) } catch { return false } },
+    verifySight: ({ eye, pos, dim }) => {
+      try {
+        if (dim !== I.normDim(bot.game && bot.game.dimension)) return false
+        const target = new V(pos.x, pos.y, pos.z)
+        if (!los.blockVisibleFrom(bot, new V(eye.x, eye.y, eye.z), target)) return false
+        // Opaque blocks have zero internal light. Sample air at the faces toward the viewer.
+        for (const axis of ['x', 'y', 'z']) {
+          const face = target.clone()
+          if (Math.floor(eye[axis]) === pos[axis]) continue
+          face[axis] += Math.sign(eye[axis] - pos[axis])
+          const b = bot.blockAt(face)
+          if (b && (b.light > 0 || b.skyLight > 0)) return true
+        }
+        return false
+      } catch { return false }
+    },
     // "is the chunk loaded?": null from blockAt means no. Nothing about the block itself leaves this function.
     loaded: (dim, x, y, z) => dim === I.normDim(bot.game && bot.game.dimension) && blockAt(dim, x, y, z) != null,
     cfg: cfg.model })

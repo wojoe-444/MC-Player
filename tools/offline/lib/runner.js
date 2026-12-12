@@ -29,7 +29,7 @@ function botEnv(runDir, port, { botRandom = null } = {}) {
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
-  return { ...env, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+  return { ...env, BOT_WORLD_ID: `offline:${path.basename(runDir)}`, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
     // brain/survival's harness resets a night-start life to day with "/time set 1000" (Walter's exception, join.js). The bed's bot is not op, so the server refuses
     // it anyway; switching it off keeps a night scenario a night and the bot's log free of refused commands.
     SURVIVAL_TIME_RESET: '0',

@@ -168,7 +168,7 @@ test('ids: names that slug alike never collide, nothing escapes the folder, and 
   assert.throws(() => W.open({ dir, world: { id: 'level:9:z' }, player: 'unknown' }), /player id/)
   assert.strictEqual(W.identity.resolveWorld({ env: {}, bot: {} }), null, 'no identity, no memory: never a shared bucket')
   assert.strictEqual(W.identity.resolveWorld({ env: { BOT_WORLD_ID: 'level:5:q' } }).source, 'explicit')
-  assert.strictEqual(W.identity.resolveWorld({ env: {}, bot: { spawnPoint: { x: 10.7, z: -3.5 }, version: '1.21.6' } }).id, 'spawn:10,-4@1.21.6')
+  assert.strictEqual(W.identity.resolveWorld({ env: {}, bot: { spawnPoint: { x: 10.7, z: -3.5 }, version: '1.21.6' } }), null, 'shared spawn is not an identity')
   assert.strictEqual(W.identity.resolvePlayer({ bot: { username: 'OzoGo444' } }), 'ozogo444')
 })
 
@@ -282,4 +282,10 @@ test('forBrief: what the dawn brief sees is a few lines of verdicts, with "unsee
   const b = mem.forBrief(here)
   assert.strictEqual(b.resources.iron.verdict, 'available'); assert.strictEqual(b.resources.iron.dist, 3); assert.deepStrictEqual(b.resources.diamond, { verdict: 'unseen' })
   assert.ok(JSON.stringify(b).length < 700)
+})
+
+test('hard restrictions override a remembered grant', () => {
+  const grant = { a: { mode: 'free' }, key: '1,2,3', pos: { x: 1, y: 2, z: 3 } }
+  assert.strictEqual(W.rules.containerAccess(grant, 'bread', { reserved: new Set([grant.key]) }).mode, 'forbidden')
+  assert.strictEqual(W.rules.cellAccess(grant, null, 'dig', { noDig: () => true }).mode, 'forbidden')
 })

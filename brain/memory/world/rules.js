@@ -71,22 +71,22 @@ const OWNERS = ['self', 'shared', 'walter', 'other', 'unknown', 'world', 'reserv
 
 // what may be done with a CELL record (a block in the world): action is 'dig' | 'use' | 'enter'
 function cellAccess(rec, cls, action, ctx) {
-  if (rec && rec.a && rec.a.mode) return { mode: rec.a.mode, reason: rec.a.why || 'told' }
   const pos = rec && rec.pos
   if (ctx && ctx.noDig && pos && (action === 'dig' || action === 'enter') && ctx.noDig(pos, rec.k)) return { mode: 'forbidden', reason: 'property' }
   const o = (rec && rec.o) || 'world'
   if (o === 'other') return { mode: 'forbidden', reason: 'owned-by-another' }
   if (o === 'walter' && (cls && (cls.cat === 'container' || cls.cat === 'station' || cls.cat === 'bed'))) return { mode: action === 'use' ? 'ask' : 'forbidden', reason: 'walters' }
+  if (rec && rec.a && rec.a.mode) return { mode: rec.a.mode, reason: rec.a.why || 'told' }
   return { mode: 'free', reason: 'open-world' }
 }
 
 // what may be TAKEN from a container: item is a name or null (anything)
 function containerAccess(rec, item, ctx) {
-  if (rec && rec.a && rec.a.mode) return { mode: rec.a.mode, reason: rec.a.why || 'told' }
   const o = (rec && rec.o) || 'unknown'
   if (o === 'reserved' || (ctx && ctx.reserved && rec && rec.key && ctx.reserved.has(rec.key))) return { mode: 'forbidden', reason: 'reserved' }
-  if (o === 'self') return { mode: 'free', reason: 'my-own' }
   if (o === 'other') return { mode: 'forbidden', reason: 'owned-by-another' }
+  if (rec && rec.a && rec.a.mode) return { mode: rec.a.mode, reason: rec.a.why || 'told' }
+  if (o === 'self') return { mode: 'free', reason: 'my-own' }
   if (o === 'shared' || o === 'walter' || o === 'unknown') {
     if (item && CROP_FOOD.test(item)) return o === 'shared' ? { mode: 'free', reason: 'shared-crop-food' } : { mode: 'ask', reason: 'not-marked-shared' }
     return { mode: 'ask', reason: 'ask-first' }

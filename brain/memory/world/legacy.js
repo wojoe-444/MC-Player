@@ -20,8 +20,8 @@ const parseKey = (k) => { const a = String(k).split(',').map(Number); return a.l
 function claim({ memDir, world, player }) {
   const f = path.join(memDir, 'world', 'legacy-claim.json')
   const cur = readJson(f)
-  if (cur && cur.world && (cur.world !== world.id || cur.player !== player)) return { ok: false, by: { world: cur.world, player: cur.player } }
-  if (!cur) { try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify({ world: world.id, player, at: Date.now() })) } catch { return { ok: false, by: null, error: true } } }
+  if (cur && (cur.world !== world.id || cur.player !== player)) return { ok: false, by: { world: cur.world, player: cur.player } }
+  if (!cur) { try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify({ world: world.id, player, at: Date.now() }), { flag: 'wx' }) } catch { return { ok: false, by: null, error: true } } }
   return { ok: true }
 }
 

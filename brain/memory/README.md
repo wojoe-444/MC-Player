@@ -58,7 +58,7 @@ Also here, and independent of the brief and of the planner: `brain/memory/world/
 | the handle | `bot._memory.world` (`recall`, `stock`, `hazardsNear`, `travelCost`, `place`, `forBrief`, `digest`); `bot._memory.look()` takes one observation pass now |
 | the observation source | started by this module's `start()`: rays from the eye, containers the bot opens, its own digs and deaths, travel legs. No planner, brief or autopilot needed |
 | switch off | `BOT_WORLDMEM=0`, a file `brain/state/worldmem-off`, or `api.worldMemory = false`; delete `memory/world/` to reset |
-| world identity | `api.worldId` / `BOT_WORLD_ID`, else the `level.dat` of `MC_WORLD_DIR`, else the world spawn (weak). No identity, no map |
+| world identity | `api.worldId` / `BOT_WORLD_ID`, else the `level.dat` of `MC_WORLD_DIR`. No identity, no map |
 
 The dawn brief's request carries `state.worldMap` (a few lines on iron, coal, wood, water and diamond: verdict, nearest, age), so it can ask for what the bot has never seen.
 

@@ -60,7 +60,8 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
         const b = bot.blockAt(np); if (!b) continue                 // unloaded: nothing to see
         const c = R.classify(b.name); if (!c || c.r !== cls0.r) continue
         if (!los.blockVisibleFrom(bot, eye, np)) continue           // a neighbour behind the rock stays unknown
-        seeBlock(np, b.name, eye, dim); seen.add(k); stats.followed++; n++
+        if (!seeBlock(np, b.name, eye, dim)?.ok) continue
+        seen.add(k); stats.followed++; n++
         q.push(np); if (n >= C.followMax) break
       }
     }
@@ -80,7 +81,7 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
       seen.add(key)
       const name = hit.name || (bot.blockAt(hit.position) || {}).name
       if (!R.classify(name)) continue
-      seeBlock(hit.position, name, eye, dim)
+      if (!seeBlock(hit.position, name, eye, dim)?.ok) continue
       follow(hit.position, name, eye, dim, seen)
     }
   }
@@ -108,6 +109,7 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
   // ---- travel: the time it really took to get somewhere ----
   function track(pos, t, dim) {
     const here = { x: pos.x, y: pos.y, z: pos.z }
+    if (leg && leg.dim !== dim) { leg = null; lastPos = null }
     if (lastPos && I.dist(lastPos, here) > 80) leg = null          // a respawn or a long jump is not a walk
     const moved = lastPos ? I.dist(lastPos, here) > 0.4 : false
     if (!leg) leg = { from: here, t0: t, lastMove: t, dim }

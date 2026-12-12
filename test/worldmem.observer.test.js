@@ -132,3 +132,25 @@ test('switches: BOT_WORLDMEM=0, a worldmem-off file, api.worldMemory=false and "
   const lone = fakeBot(room()); lone.spawnPoint = null; mod = register({ bot: lone, now: c.now, memoryGit: false, statePath: (f) => path.join(dir, 'state2', f), profile: api.profile, log: () => {} }); mod.start()
   try { assert.strictEqual(lone._memory.world, null); assert.strictEqual(mod.status().world.why, 'no-world-identity') } finally { mod.stop() }
 })
+
+test('dark faces stay unknown and the current dimension scopes recall', () => {
+  const { bot, mem, obs } = scene()
+  const read = bot.blockAt.bind(bot)
+  bot.blockAt = p => { const b = read(p); return b && { ...b, light: 0, skyLight: 0 } }
+  obs.sample()
+  assert.strictEqual(mem.recall({ resource: 'iron' }).verdict, 'unseen')
+  bot.blockAt = read
+  obs.sample()
+  assert.strictEqual(mem.recall({ resource: 'iron' }).verdict, 'available')
+  bot.game.dimension = 'the_nether'
+  assert.strictEqual(mem.recall({ resource: 'iron' }).verdict, 'unseen')
+})
+
+test('disposable offline trials use distinct map identities even at identical spawns', () => {
+  const { botEnv } = require('../tools/offline/lib/runner')
+  const dir = tmp()
+  const a = botEnv(path.join(dir, 'trial-a'), 25630)
+  const b = botEnv(path.join(dir, 'trial-b'), 25630)
+  assert.strictEqual(a.BOT_WORLD_ID, 'offline:trial-a')
+  assert.notStrictEqual(a.BOT_WORLD_ID, b.BOT_WORLD_ID)
+})

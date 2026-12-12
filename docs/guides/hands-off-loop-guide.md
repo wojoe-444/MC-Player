@@ -387,3 +387,13 @@ If you can, you have the structure. Everything else is practice with the individ
 ---
 
 *Sources: `docs/MEMORY-LOOP.md`, `docs/DEPLOYER.md`, `docs/HILLCLIMB-INSIGHTS.md`, PRs #281, #283, #286, #287, #299, #302, #318, #322, #324, #325, #326, #327, #330, #332, and the project memory notes on the loop, the schematic agent and the leftovers detector. The "what went wrong" items on offline restarts and the 15 asks come from the PR descriptions and the loop audit's own hard rules. The incident notes in this guide were read from those sources, not re-run.*
+
+## Testing an agent?s memory across environments (#448)
+
+- Keep unseen, unloaded, stale, depleted and forbidden distinct. Test the response to each state separately.
+- Save the observation source and time. Expire quantities sooner than locations.
+- Check visibility at the memory boundary even when the observer already checks it. Count refused observations.
+- Bind file names, headers and active handles to both environment and player. Test matching coordinates across different worlds and dimensions.
+- Claim legacy data once and refuse conflicting imports. A claim prevents reuse elsewhere but cannot establish where old records originated.
+
+The Minecraft fixtures exercise these rules with a simulated clock and voxel room. Real-server visibility, detection rates and expiry times still need validation.
