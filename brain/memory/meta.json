@@ -2,7 +2,7 @@
   "name": "memory",
   "version": 1,
   "kind": "planner",
-  "summary": "The bot's memory folder (global.md and notes, with hard size caps) and its dawn brief: asks a laptop job for the day's plan, checks the answer in code, and hands focus, holds and a free-time choice to the routine picker. No brief means the step list plays as before. Also hosts the per-world, per-player map of observed places and resources (brain/memory/world, docs/WORLD-MEMORY.md), whose observation source runs with or without a planner.",
+  "summary": "The bot's memory folder (global.md and notes, with hard size caps) and its dawn brief: asks a laptop job for the day's plan, checks the answer in code, and hands focus, holds and a free-time choice to the routine picker. No brief means the step list plays as before. Also hosts the per-world, per-player map of observed places and resources (brain/memory/world, docs/WORLD-MEMORY.md), whose observation source runs with or without a planner. Also consolidates the journal into bounded, evidence-linked experience (episodes, facts with provenance, lessons, promises) per world and player (brain/memory/consolidate, docs/EXPERIENCE-MEMORY.md), likewise planner-independent.",
   "requires": [],
   "provides": [],
   "claims": []

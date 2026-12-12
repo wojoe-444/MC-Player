@@ -37,6 +37,10 @@ Every event has `at` (ISO time, UTC) and `k` (kind). `day` is the in-game day wh
 | `brief` | `text` (the intent), `focus`, `holds`, `freeTime`, `ask`, `dropped` | the dawn brief being applied (`brain/memory`) | always |
 | `whimsy` | `choice`, `did`, `note`, `pos` | the bot's free-time step | |
 | `note` | `tag`, `text` | any other `lessons.md` entry (`[think]`, `[inspect]`, ...) | |
+| `abandon`, `resume`, `visit` | `subject` (`site:<name>`, `route:<a>-><b>`, ...), `why`, `pos` | a module that gives a route or site up, or goes back to one, via `bot._journal.add` (none does yet) | |
+| `fact`, `promise`, `promise-kept`, `promise-broken`, `promise-released` | see `docs/EXPERIENCE-MEMORY.md` | a module, via `bot._journal.add` (none does yet) | |
+
+Experience memory (`brain/memory/consolidate`, issue #450, `docs/EXPERIENCE-MEMORY.md`) consolidates these kinds once per in-game dawn: `result`, `death`, `alarm`, `abandon`, `resume`, `visit`, `fact`, `promise*`, with `step` positions as context. Nothing else in the journal (chat, items, flags, free time) is read into it.
 
 Another module can add an event with `bot._journal.add(kind, fields, { sal })`.
 

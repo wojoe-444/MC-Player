@@ -65,3 +65,7 @@ The dawn brief's request carries `state.worldMap` (a few lines on iron, coal, wo
 ## Switch
 
 `planner.brief` in the bot's `profile.json`: `true` or `false`. Unset, the brief is on for a hillclimber and off for an assistant. `BOT_BRIEF=0` in the environment turns it off.
+
+## Experience (issue #450)
+
+`brain/memory/consolidate` keeps what the bot has lived per world and per player under `memory/consolidate/`: deduplicated episodes, facts with provenance, lessons from repeated failure and promises, each with its evidence, consolidated from the journal once per in-game dawn within fixed caps. It runs under any profile (no planner, brief or autopilot needed), answers `bot._memory.experience.why("site:x")` and `.recall({ q })`, and feeds only its shareable lines (never a private promise) to the dawn brief request (`state.experience`) and to `reflect.js`. Design, rules and limits: `docs/EXPERIENCE-MEMORY.md`.
