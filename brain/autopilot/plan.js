@@ -1880,8 +1880,10 @@ module.exports = function plan(G, S, M, api, log) {
     for (const f of ['./lightup', '../lightup/plan', '../lightup/world']) delete require.cache[require.resolve(f)]
     const lu = require('./lightup')(G, S, M, api, log); const li = G.steps.findIndex(x => x.id === 'mob-farm-build'); G.steps.splice(li >= 0 ? li + 1 : G.steps.length, 0, lu)
   } catch (e) { log('PLAN', 'lightup not loaded: ' + e.message) }
-  try { for (const f of ['./pursue', './forward', './forwards', './forwardledger', './project', './projectverify', './projecttemplates', './projectjoint', './projects']) delete require.cache[require.resolve(f)]; G.steps.push(require('./pursue')(G, S, M, api, log, { daylightOk: () => true })) } catch (e) { log('PLAN', 'pursue not loaded: ' + e.message) }
+  try { for (const f of ['./pursue', './forward', './forwards', './forwardledger', './project', './projectverify', './projecttemplates', './projectjoint', './projectsolo', './projects']) delete require.cache[require.resolve(f)]; G.steps.push(require('./pursue')(G, S, M, api, log, { daylightOk: () => true })) } catch (e) { log('PLAN', 'pursue not loaded: ' + e.message) }
   // the bot's own time: what it does there is chosen in its dawn brief (brain/memory); last in the list, the picker gives it its slot once a day
   try { for (const f of ['./whimsy', './interests', './vista']) delete require.cache[require.resolve(f)]; G.steps.push(require('./whimsy')(G, S, M, api, log)) } catch (e) { log('PLAN', 'whimsy not loaded: ' + e.message) }
+  // Keep survival and sleep ahead. The field step yields explicitly when whimsy's slot is open.
+  if (G.projects?.soloStep) G.steps.splice(at('pursue'), 0, G.projects.soloStep)
   log('PLAN', 'survival processes loaded: ' + G.steps.map(s => s.id).join(' > '))
 }

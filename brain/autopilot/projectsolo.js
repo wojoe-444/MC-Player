@@ -1,0 +1,302 @@
+// Solo field work. The signed-off plot is the envelope. No terrain clearing, chest searches or implicit workstations.
+'use strict'
+const valid = a => Array.isArray(a) && a.length === 3 && a.every(Number.isSafeInteger)
+const air = b => b && ['air', 'cave_air', 'void_air'].includes(b.name)
+const requireThat = (ok, why) => { if (!ok) throw new Error(why) }
+const physical = n => !!n?.site && ['observatory solo v1', 'mining-base solo v1'].includes(n.site.label)
+
+// Back-to-front canopy, then two wall courses. A pre-existing solid backing at (2,2,depth)
+// gives the first overhead click a visible face without scaffolding or jumping.
+function blueprint(root, origin) {
+  const mine = root === 'mining-base', depth = mine ? 4 : 6, width = mine ? 4 : 5
+  const cells = []
+  function add(x, y, z, item, sx, sz) {
+    const pos = origin.offset(x, y, z)
+    const stand = y === 2 ? origin.offset(x, 0, z)
+      : origin.offset(Math.max(1, Math.min(width - 2, x)), 0, Math.max(1, Math.min(depth - 2, z)))
+    cells.push({ pos, stand, item, node: mine && item !== 'cobblestone' ? 'storage-room' : root,
+      ref: y === 2 ? origin.offset(sx, 2, sz) : pos.offset(0, -1, 0) })
+  }
+  let timber = mine ? 0 : 8
+  for (let z = depth - 1; z >= (mine ? 1 : 0); z--) {
+    for (const x of mine ? [2, 1] : [2, 1, 3, 0, 4]) {
+      if (!mine && (x === 0 || x === 4) && (z === 0 || z === depth - 1)) continue
+      const glass = !mine && x > 0 && x < 4 && z > 0 && z < depth - 1
+      add(x, 2, z, glass ? 'glass' : mine || timber-- > 0 ? 'oak_planks' : 'cobblestone',
+        x + Math.sign(2 - x), x === 2 ? z + 1 : z)
+    }
+  }
+  for (let y = 0; y < 2; y++) for (let z = depth - 1; z >= 0; z--) for (let x = 0; x < width; x++) {
+    if (x && x < width - 1 && z && z < depth - 1) continue
+    if (x === 2 && z === 0) continue
+    add(x, y, z, mine && x === 0 && z === 0 ? 'oak_planks' : 'cobblestone')
+  }
+  // From inside, the two adjacent walls would hide a corner's support.
+  const rank = c => c.pos.y === origin.y + 2 ? -1 : 2 * (c.pos.y - origin.y) +
+    Number(!([0, width - 1].includes(c.pos.x - origin.x) && [0, depth - 1].includes(c.pos.z - origin.z)))
+  cells.sort((a,b) => rank(a) - rank(b))
+  if (mine) {
+    add(1, 0, 2, 'chest')
+    cells.at(-1).stand = origin.offset(2, 0, 2)
+  }
+  return cells
+}
+
+function inspect(S, root, origin) {
+  const cells = blueprint(root, origin), missing = [], structures = {}
+  let conflict = null
+  for (const c of cells) {
+    const b = S.block(c.pos)
+    if (!b) return null
+    if (b.name !== c.item) {
+      missing.push(c)
+      if (!air(b)) conflict = 'occupied cell ' + c.pos
+    }
+  }
+  for (const node of new Set(cells.map(c => c.node))) {
+    const own = cells.filter(c => c.node === node)
+    const left = missing.filter(c => c.node === node)
+    const remaining = {}
+    for (const c of own) remaining[c.item] = 0
+    for (const c of left) remaining[c.item]++
+    if (node === 'storage-room') remaining.oak_planks += remaining.chest * 8
+    structures[node] = { state: left.length ? 'partial' : 'complete', pct: 100 * (1 - left.length / own.length), remaining }
+  }
+  if (missing.length) structures[root].state = 'partial'
+  return { structures, missing, conflict, origin }
+}
+
+function make(G, S, context) {
+  const bot = S.bot
+  const allowed = p => !S.inZone || S.inZone(p)
+  const safe = () => bot.entity && bot.health >= 16 && bot.food >= 14 && S.foodPoints() >= 6 &&
+    !S.aborted() && !S.isNight() && bot.time.timeOfDay >= 1800 && bot.time.timeOfDay < 11500 &&
+    !S.hostilesNear().length && S.freeSlots() >= 2 && bot.heldItem?.name !== 'lava_bucket' &&
+    !G.steps?.find(s => s.id === 'whimsy')?.need()
+  const current = () => process.env.AUTOPILOT_PROJECT_EXECUTE === 'on' && safe() && context()
+  const step = { id: 'project-solo', budget: 75000,
+    need() { try { return !!current() } catch { return false } },
+    async run() {
+      try {
+        const job = current()
+        if (!job) return false
+        G.stepWhy = await work(job)
+        return true
+      } catch (e) {
+        if (S.isAbort(e) || e.name === 'StepTimeout') throw e
+        G.stepWhy = 'project: ' + e.message
+        return false
+      }
+    }
+  }
+  async function work(job) {
+    const { root, permit, origin, key } = job
+    requireThat(allowed(origin), 'site outside work zone')
+    function check() {
+      S.check()
+      const j = current()
+      requireThat(j && j.key === key, 'interrupted or permission changed')
+      return j
+    }
+    function available(item, node) {
+      const a = check().alloc
+      return S.count(item) - (a.byItem[item] || 0) + (a.holds[node]?.[item] || 0)
+    }
+    async function walk(p, range = 0) {
+      check()
+      requireThat(allowed(p), 'outside work zone')
+      const goal = range ? new S.goals.GoalNear(p.x, p.y, p.z, range) : new S.goals.GoalBlock(p.x, p.y, p.z)
+      if (!goal.isEnd(bot.entity.position.floored())) {
+        const r = await S.goto(goal, { dig: false, escalate: false, ms: 15000, maxMs: 18000 })
+        requireThat(r?.ok && goal.isEnd(bot.entity.position.floored()), 'no safe route to ' + p)
+      }
+      check()
+    }
+    function visible(p, name) {
+      if (!allowed(p) || S.eye().distanceTo(p.offset(.5, .5, .5)) > 4.5) return false
+      const b = S.block(p)
+      return b?.name === name && S.canSee(b) && b
+    }
+    async function station(coords, name) {
+      requireThat(valid(coords), 'needs dedicated ' + name)
+      const p = S.v(...coords)
+      if (!visible(p, name)) await walk(p, 2)
+      const b = visible(p, name)
+      requireThat(b, 'cannot see ' + name)
+      return b
+    }
+    async function gather(item) {
+      const name = ({ cobblestone: 'stone', coal: 'coal_ore' })[item] || item
+      const coords = permit.sources?.[name]
+      requireThat(Array.isArray(coords) && coords.length <= 256 && coords.every(valid), 'needs approved ' + name)
+      const points = coords.map(a => S.v(...a))
+      // Only the human-designated surface patches. A location is a hint, never evidence of a block.
+      const find = () => points.find(p => visible(p, name) && !S.noDigAt(p, name) && !S.isEstablished?.(S.block(p)) &&
+        p.y >= Math.floor(bot.entity.position.y) && air(S.block(p.offset(0, 1, 0))))
+      let p = find()
+      if (!p && valid(permit.survey?.[name])) { await walk(S.v(...permit.survey[name])); p = find() }
+      requireThat(p, 'no visible approved ' + name)
+      if (bot.entity.position.distanceTo(p) > 2.5) await walk(p, 2)
+      const b = visible(p, name), before = S.count(item)
+      requireThat(b && !S.noDigAt(p, name) && air(S.block(p.offset(0, 1, 0))) && await S.equipFor(b), 'unsafe harvest')
+      check()
+      requireThat(visible(p, name) && p.y >= Math.floor(bot.entity.position.y) &&
+        (!b.canHarvest || b.canHarvest(bot.heldItem?.type ?? null)) &&
+        !S.noDigAt(p, name) && !S.isEstablished?.(b) && bot.canDigBlock(b), 'lost harvest target')
+      await bot.dig(b, true)
+      await S.wait(450)
+      if (S.count(item) <= before) await walk(p)
+      await S.wait(350)
+      requireThat(S.count(item) > before && S.block(p)?.name !== name, 'drop not recovered')
+      return 'harvested ' + item
+    }
+    async function craft(item, input, amount, yieldCount, node) {
+      const table = item === 'chest' ? await station(permit.table, 'crafting_table') : null
+      const id = name => bot.registry.itemsByName[name].id
+      const recipe = bot.recipesFor(id(item), null, 1, table).find(r =>
+        r.result.count === yieldCount && r.delta.some(d => d.id === id(input) && d.count === -amount) &&
+        r.delta.every(d => d.count >= 0 || d.id === id(input)))
+      requireThat(recipe && available(input, node) >= amount, 'no unreserved recipe')
+      const before = S.count(item), used = S.count(input)
+      await bot.craft(recipe, 1, table)
+      requireThat(S.count(item) === before + yieldCount && S.count(input) === used - amount, 'craft delta mismatch')
+      return 'crafted ' + item
+    }
+    async function glass(n) {
+      const furnace = await station(permit.furnace, 'furnace')
+      const f = await bot.openFurnace(furnace)
+      let need, change
+      try {
+        await S.wait(300)
+        check()
+        const input = f.inputItem(), fuel = f.fuelItem(), out = f.outputItem()
+        requireThat((!input || input.name === 'sand') && (!fuel || fuel.name === 'coal') &&
+          (!out || out.name === 'glass'), 'foreign furnace contents')
+        if (out) {
+          change = ['glass', S.count('glass') + out.count]
+          await f.takeOutput()
+        } else if (input && (fuel || f.fuel > 0 || f.progress > 0 || furnace.getProperties?.().lit === true)) {
+          // One normal smelt takes ten seconds. Yield to survival checks while waiting
+          // and avoid tripping the scheduler's four-identical-inventories loop guard.
+          for (let i = 0; i < 12 && !f.outputItem(); i++) { await S.wait(1000); check() }
+          return 'smelting sand'
+        } else if (!input && available('sand', 'glass') < n) need = 'sand'
+        else if (!fuel && !f.fuel && available('coal', 'glass') < Math.ceil(n / 8)) need = 'coal'
+        else if (!input) {
+          change = ['sand', S.count('sand') - n]
+          await f.putInput(bot.registry.itemsByName.sand.id, null, n)
+        } else {
+          const qty = Math.ceil(input.count / 8)
+          requireThat(available('coal', 'glass') >= qty, 'coal held elsewhere')
+          change = ['coal', S.count('coal') - qty]
+          await f.putFuel(bot.registry.itemsByName.coal.id, null, qty)
+        }
+      } finally { f.close() }
+      if (need) return gather(need)
+      await S.wait(200)
+      requireThat(S.count(change[0]) === change[1], 'furnace delta mismatch')
+      return 'checked furnace transfer ' + change[0]
+    }
+    async function place(c) {
+      await walk(c.stand)
+      const it = bot.inventory.items().find(i => i.name === c.item)
+      requireThat(it, 'missing ' + c.item)
+      await bot.equip(it, 'hand')
+      const before = S.count(c.item)
+      requireThat(available(c.item, c.node) > 0 && bot.heldItem?.name === c.item &&
+        allowed(c.pos) && air(S.block(c.pos)) && !S.noDigAt(c.pos, c.item), 'cell or inventory changed')
+      const ref = S.block(c.ref), face = c.pos.minus(c.ref)
+      const point = c.ref.offset(.5, .5, .5).plus(face.scaled(.5))
+      const ray = point.minus(S.eye())
+      const hit = bot.world.raycast(S.eye(), ray.normalize(), 4.5)
+      requireThat(ref?.boundingBox === 'block' && !/chest|furnace|barrel|table|door|button|shulker/.test(ref.name) &&
+        hit?.position.equals(c.ref) && hit.intersect.distanceTo(point) < .02, 'no visible support for ' + c.pos)
+      if (c.item === 'chest') requireThat([[1,0],[-1,0],[0,1],[0,-1]].every(([x,z]) =>
+        S.block(c.pos.offset(x,0,z))?.name !== 'chest'), 'would join another chest')
+      await bot.placeBlock(ref, face)
+      await S.wait(200)
+      requireThat(S.block(c.pos)?.name === c.item && S.count(c.item) === before - 1, 'placement delta mismatch')
+      return 'placed ' + c.item + ' at ' + c.pos
+    }
+    async function use() {
+      const inside = origin.offset(2, 0, 2)
+      await walk(inside)
+      const mine = root === 'mining-base', target = mine ? inside.offset(-1, 0, 0) : inside.offset(0, 2, 0)
+      const aim = mine ? target.offset(.5, .5, .5) : S.eye().offset(0, 2, 0)
+      await bot.lookAt(aim, true)
+      const proof = { at: job.now(), pos: [inside.x, inside.y, inside.z], got: 0 }
+      check()
+      if (mine) {
+        requireThat(valid(permit.storage) && S.v(...permit.storage).equals(target), 'needs dedicated project storage')
+        const chest = visible(target, 'chest')
+        requireThat(chest, 'no visible storage')
+        const ore = 'raw_iron'
+        const count = w => w.containerItems().filter(i => i.name === ore).reduce((n,i) => n + i.count, 0)
+        const qty = S.count(ore)
+        const prior = job.deposit
+        const w = await bot.openContainer(chest)
+        let before
+        try {
+          requireThat(w.inventoryStart === 27, 'needs own single chest')
+          before = prior?.before ?? count(w)
+          if (!prior) {
+            requireThat(available(ore) > 0, 'needs unreserved raw iron')
+            await w.deposit(bot.registry.itemsByName[ore].id, null, 1)
+          }
+        } finally { w.close() }
+        check()
+        requireThat(visible(target, 'chest') && (prior || S.count(ore) === qty - 1), 'deposit not confirmed')
+        const again = await bot.openContainer(chest)
+        try {
+          requireThat(count(again) === before + 1, 'ore not present on reopen')
+          proof.before = before
+          proof.got = 1
+        } finally { again.close() }
+      }
+      // A separate run (or a restart) cannot credit the unsampled interval.
+      check().start()
+      for (let i = 0; i <= 12; i++) {
+        const j = check()
+        requireThat(j.view && !j.view.missing.length && bot.entity.position.floored().equals(inside), 'inspection interrupted')
+        if (!mine) {
+          requireThat(bot.entity.pitch > Math.PI / 2 - .01, 'not looking up')
+          const eye = S.eye(), ray = S.v(0, 1, 0)
+          requireThat(bot.world.raycast(eye, ray, 4.5)?.position.equals(target), 'roof obscured')
+          // Follow the actual sight line through the glass until sky, obstruction or unknown terrain.
+          const ceiling = bot.game.minY + bot.game.height
+          requireThat(Number.isFinite(ceiling) && ceiling > target.y + 1, 'unknown sky height')
+          proof.roof = [target.x, target.y, target.z]
+          proof.skyY = ceiling
+          proof.weather = bot.isRaining ? 'rain' : 'clear'
+          for (let y = target.y + 1; y < ceiling; y++) {
+            const b = S.block(S.v(target.x, y, target.z))
+            requireThat(b, 'sky not loaded')
+            if (!air(b)) { j.record({ ...proof, skyOpen: false }); return 'sky blocked' }
+          }
+          proof.skyOpen = true
+          proof.got = 1
+        } else requireThat(visible(target, 'chest'), 'lost storage')
+        if (j.record(proof)) return 'verified ' + root
+        await S.wait(1000)
+      }
+      return 'warming ' + root
+    }
+    let view = job.view
+    if (!view) { await walk(origin, 4); view = check().view }
+    requireThat(view && !view.conflict, view?.conflict || 'site unloaded')
+    if (!view.missing.length) return use()
+    const mine = root === 'mining-base', node = mine ? 'storage-room' : root
+    const wood = view.structures[node].remaining
+    const planks = wood.oak_planks - (wood.chest && available('chest', node) > 0 ? 8 : 0)
+    if (available('oak_planks', node) < planks) return available('oak_log') > 0
+      ? craft('oak_planks', 'oak_log', 1, 4) : gather('oak_log')
+    if (wood.chest && available('chest', node) < 1) return craft('chest', 'oak_planks', 8, 1, node)
+    const left = view.structures[root].remaining
+    if (available('cobblestone', root) < left.cobblestone) return gather('cobblestone')
+    const deficit = mine ? 0 : left.glass - available('glass', root)
+    if (deficit > 0) return glass(deficit)
+    return place(view.missing[0])
+  }
+  return step
+}
+module.exports = { make, inspect, physical, blueprint }

@@ -197,7 +197,47 @@ Table 4, shared prerequisites and what is held (mining base priority 6, observat
 | Stable interface for #464 | `the joint interface: ...` (exclusive claims, recovery, handoff, inspection by someone else, a fixed read model) |
 | Off by default, real `pursue.js` | `off (the default): ...` (runtime and pursue), `on: a project leaf that pursue can source comes first...`, `a leaf pursue cannot source is not forced on it...`, `a project goal that is met is never recorded in goalsDone` |
 
-## Limitations, said plainly
+## Solo construction trial (#456, solo v1)
+
+The regular templates still use the original fixture criteria. The opt-in physical templates have distinct site labels and approval scopes. The observatory is an open-entry shelter for daytime sky observations. The mining base has a covered storage bay. Neither claims night observations, sustained ore throughput, or weatherproofing. A ten-second trial measures one successful use. Keep the long-horizon templates for their original experiments.
+
+The picker in `plan.js` registers `project-solo` before pursue, after the survival steps. An open whimsy slot, night, dawn, hostiles, low health, low food, a selected lava bucket or too little inventory space stops it. The graph must be on, `AUTOPILOT_PROJECT_EXECUTE=on` must be set and the project must be active, unclaimed and solo. Each action checks the human permit, graph grants, identity, Overworld, template and site again. Remove the permit to stop new actions. An in-flight Mineflayer call may finish. Switch projects off to stop the entire layer.
+
+The permit authorizes exact surface blocks, stations and storage. A survey point tells the bot where to look. Only visible, reachable, exposed blocks at or above foot level qualify. Walks disable digging and escalation. Mining, crafting, furnace transfers and placement check inventory changes. The executor spends its node's allocation and unreserved items. Other autonomous chores can still consume project stock. The bot only uses the designated dedicated furnace, including any leftover sand, coal and glass. Other contents stop the job.
+
+A fresh cell comparison supplies per-material counts. Occupied cells stop work. Unloaded cells give no credit. After construction the bot enters the shelter. The view test checks pitch, a ray to the glass overhead and clear loaded air to the world ceiling. Storage requires one free raw iron and checks the bag decrement and chest increment on reopen. Only samples from an active inspection accrue time. A restart or a gap over two seconds breaks the interval. Inspect `bot._ap.G.projects.status().receipt` for the latest use, position, evidence and eligible milliseconds. A saved deposit is checked again on resume. A crash between a server transfer and its first checkpoint can still require reconciliation.
+
+### Isolated bed reproduction, pending
+
+Use the [guarded offline bed](../tools/offline/README.md) when free. This is a manual development scenario recipe. No scenario is registered with the evaluator.
+
+1. Use a disposable localhost-only 1.21.6 flat development world, legacy seed 7, fresh isolated state, profile `solo` with hillclimber role and explicit world ID `trial456`. Set both `AUTOPILOT_PROJECTS=on` and `AUTOPILOT_PROJECT_EXECUTE=on` for that child only. Keep the ordinary survival and sleep rules. Supply a separate established home, bed, survival kit, food and usable pickaxes. Start in daylight. Keep the approved plots outside protected home areas.
+2. In the bed setup prepare level solid ground at y=63, clear space above it, and an unobstructed approach from negative z. Use site [0,64,0]. The observatory occupies 5 by 6 blocks toward positive x and z, three high. Provide an adjacent solid face at [2,66,6] for the first canopy placement. Put an empty dedicated furnace at [-2,64,1]. Prepare exposed surface materials on the same flat ground, with no unsupported sand. The following setup code generates the exact permit and patch coordinates. Place the listed blocks during fixture setup and write the JSON to the isolated player state as `project-solo.json`. Reserve the patch centres as walkable survey points.
+
+```js
+const permit = { status: 'granted', project: 'observatory', world: 'trial456', player: 'solo',
+  dimension: 'overworld', site: [0,64,0], furnace: [-2,64,1], sources: {}, survey: {} }
+for (const [name, n, x] of [['sand',12,10], ['oak_log',4,16], ['stone',40,23], ['coal_ore',2,32]]) {
+  const list = permit.sources[name] = []
+  permit.survey[name] = [x,64,0]
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+    if ((dx || dz) && dx*dx + dz*dz <= 13 && list.length < n) list.push([x+dx,64,dz])
+  }
+}
+```
+
+3. In the isolated bot's eval channel use `const X = bot._ap.G.projects`, then `X.begin('observatory', { physical: true, site: [0,64,0] })`. Confirm the step waits until `X.grant('observatory','build-observatory','fixture')`. Let the picker work. Restart the isolated child with the same state and world after furnace loading and again mid-roof. Check 40 cobblestone, 8 oak planks and 12 glass placed once each. An opaque block at [2,90,2] should produce a broken verdict. Remove it through the fixture and expect a clear view and at least 10000 eligible ms. Record the actual commit, seed, profile, step logs, receipt, setbacks and elapsed time.
+4. For a second fresh run use project `mining-base`, a 4 by 4 plot, backing at [2,66,4], `permit.table = [-2,64,2]` with a crafting table there and `permit.storage = [1,64,2]` authorizing only that new chest. Supply one raw iron. Begin with the same physical option and grant both `build-mining-base` and `build-storage-room`. Expect 20 cobblestone, 8 installed planks, one chest crafted from another 8 planks and an ore increase of one.
+
+### Evidence and lessons
+
+On base 056aacf, Node 22 on Windows, the deterministic solo v1 tests use no seed, network, model calls or server. Run `node --test test/project.solo.test.js` with the checkout dependencies available. The five tests use the real picker, plan registration, graph, recipes and Prismarine raycaster. Movement, block updates, inventory, furnace timing and container transactions are simulated. Other chores are marked satisfied except when testing preemption. The focused project, forward, memory, scheduler and whimsy suites passed 143 tests with zero skipped. No bed or held-out runs were attempted. Real navigation, drops, packet timing, contention with other chores and sustained operation remain unverified.
+
+* Count missing materials separately. A partly installed roof can use most of the glass before the first wall exists.
+* Exercise real visibility geometry in a deterministic test. Adjacent walls hid corner supports in the first layout. Building the corners first fixed both designs.
+* Verify the intended use after placement. A correct roof can still look straight at an obstruction.
+
+## Original graph-only limitations (without the solo trial)
 
 * **Never run on the isolated offline bed, a trial server or a live world.** Every number (12 glass, 24 h of grace, 0.1 sightings an hour, 8 ore items an hour) is invented for the fixtures. They show the mechanism reacts to what it
   is told and explains itself, not that it improves play. The next step is shadow mode on an isolated bed (rollout order: fixtures (done) -> shadow on a bed (not done) -> paired on/off trials (not done) -> on).
