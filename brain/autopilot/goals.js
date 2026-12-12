@@ -9,14 +9,16 @@ module.exports = function makeGoals(S, M, api, log) {
   const load = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return {} } }
   const G = { state: load(), fails: {}, cool: {}, lastStep: null, log: [] }
   // survival steps are never held back and never start a commitment
-  G.commit = require('./commit').createCommit({ urgent: new Set(['eat', 'recover', 'take-cover', 'night-home', 'rebed', 'shelter', 'wear', 'shield']) })
+  const URGENT = new Set(['eat', 'recover', 'take-cover', 'night-home', 'rebed', 'shelter', 'wear', 'shield'])
+  G.commit = require('./commit').createCommit({ urgent: URGENT })
   const st = G.state
   st.said = st.said || {}
   st.heading = st.heading == null ? Math.floor(Math.random() * 8) : st.heading
   G.save = () => { try { fs.writeFileSync(file + '.tmp', JSON.stringify(st, null, 1)); fs.renameSync(file + '.tmp', file) } catch {} }
   const note = (m) => { G.log.push(`${new Date().toISOString().slice(11, 19)} ${m}`); if (G.log.length > 80) G.log.shift(); log('GOAL', m) }
   // how a routine step ended, for observers (brain/journal sets G.onStepEnd). out: ok | explore | fail | timeout | error | aborted | parked. Never affects the step.
-  const stepEnd = (id, out, t0) => { try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
+  // missions (#444) are told how a step ended, to charge its budget and checkpoint; an error there never reaches the step
+  const stepEnd = (id, out, t0) => { try { if (G.mission && G.mission.ready) G.mission.stepEnded(id, out, t0 ? Date.now() - t0 : 0) } catch (e) { try { G.mission.fault(e) } catch {} } try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
   G.note = note
   const milestone = (id, text) => { if (st.said[id]) return; st.said[id] = Date.now(); G.save(); S.say(text) }
   G.milestone = milestone
@@ -257,7 +259,11 @@ module.exports = function makeGoals(S, M, api, log) {
   // the assistant's routine: keep itself alive and equipped, keep the base fed, lit, stocked and tidy; no mining trips, no exploring, no long goals
   const ASSISTANT_STEPS = new Set(['eat', 'take-cover', 'rebed', 'recover', 'cook', 'night-home', 'restock', 'reset-restock', 'tool-kit', 'site-work', 'mob-farm', 'harvest', 'berries', 'tend', 'seeds', 'wooden-tools', 'stone-tools', 'furnace', 'torches', 'wood-stock', 'storage', 'stash', 'grove', 'light-home', 'tidy', 'wear', 'shield'])
   const BRIEF = require('../memory/brief')
-  G.pick = () => {
+  // The plain picker, as it always was: the first unmet step that is not cooling down, with the brief's one step brought forward. G.pick below is this, and only
+  // when missions are switched on (brain/autopilot/missions.js) and one is active does it look at the result. opts.exclude: step ids to treat as not wanted (the mission layer's re-pick).
+  G.briefJump = null
+  const pickCtx = (opts = {}) => {
+    const exclude = opts.exclude || null
     const t = Date.now()
     const slowNeed = []
     // trips away from home are day work: woken in the night, the bot went for wood 30 blocks out and died to the mobs there (16:19).
@@ -273,6 +279,7 @@ module.exports = function makeGoals(S, M, api, log) {
     // the dawn brief (brain/memory): null without a fresh one, and then nothing below differs from the plain list
     const brief = BRIEF.active(G.brief, { now: t, day: bot.time && bot.time.day })
     const eligible = (s) => {
+      if (exclude && exclude.has(s.id)) return false
       if ((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(s.id) || DAWN_SKIP.has(s.id))) return false
       if (night && NIGHT_SKIP.has(s.id)) return false
       if (assistant && !(G.roleSteps || ASSISTANT_STEPS).has(s.id)) return false
@@ -287,6 +294,11 @@ module.exports = function makeGoals(S, M, api, log) {
       if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && b.need() })) return false
       return true
     }
+    return { t, night, dawn, assistant, brief, eligible }
+  }
+  const plainPick = (opts = {}) => {
+    const { brief, eligible } = pickCtx(opts)
+    G.briefJump = null
     let first = null
     for (const s of steps) if (eligible(s)) { first = s; break }
     if (!brief || !first || BRIEF.SURVIVAL.has(first.id)) return first
@@ -297,7 +309,22 @@ module.exports = function makeGoals(S, M, api, log) {
     if (!jump || jump === first) return first
     if (steps.some(s => BRIEF.SURVIVAL.has(s.id) && eligible(s))) return first
     if (G.briefPick !== jump.id) { G.briefPick = jump.id; note(`brief: ${jump.id} first (${jump.id === 'whimsy' ? 'free time' : 'focus'}), ahead of ${first.id}`) }
+    G.briefJump = jump.id
     return jump
+  }
+  G.pickPlain = plainPick
+  G.pick = () => {
+    const first = plainPick()
+    const mi = G.mission
+    if (!mi) return first
+    let on = false; try { on = mi.enabled() } catch { on = false }
+    if (!on) return first
+    // fail open: whatever goes wrong in the mission layer, the picker's own answer runs (three errors in a row switch the layer off for the session)
+    try {
+      const out = mi.steer(first, { pick: plainPick, eligible: (s) => pickCtx().eligible(s), info: () => { const c = pickCtx(); return { night: c.night, dawn: c.dawn } } })
+      mi.faults = 0
+      return out
+    } catch (e) { try { mi.fault(e) } catch {} return first }
   }
   // the step ids this bot's role may run: what a brief is allowed to name
   G.stepIds = () => steps.filter(s => G.role !== 'assistant' || (G.roleSteps || ASSISTANT_STEPS).has(s.id)).map(s => s.id)
@@ -339,7 +366,7 @@ module.exports = function makeGoals(S, M, api, log) {
       return
     }
     G.lastStep = s.id
-    { const cm = G.commit.note(s.id); if (cm) note(`commitment: ${cm.over} and ${s.id} keep re-arming each other; staying with ${s.id} until it is done (at most ${Math.round((cm.until - cm.since) / 60000)} min)`) }
+    if (!s.synthetic) { const cm = G.commit.note(s.id); if (cm) note(`commitment: ${cm.over} and ${s.id} keep re-arming each other; staying with ${s.id} until it is done (at most ${Math.round((cm.until - cm.since) / 60000)} min)`) }
     S.progress(s.id)
     note(`step ${s.id}`)
     let r
@@ -349,7 +376,7 @@ module.exports = function makeGoals(S, M, api, log) {
     // (steps whose work does not show in the bag are exempt: the mob farm's kills go into the farm's own chest; it was parked 15 min
     // with mobs dropping, 08:09)
     const NOBAG = new Set(['mob-farm', 'shelter', 'light-home', 'night-home', 'take-cover'])
-    if (!NOBAG.has(s.id) && G.picks.length === 4 && G.picks.every(p => p.id === s.id && p.sig === sig)) {
+    if (!s.synthetic && !NOBAG.has(s.id) && G.picks.length === 4 && G.picks.every(p => p.id === s.id && p.sig === sig)) {
       G.cool[s.id] = Date.now() + 15 * 60000; G.picks = []
       note(`loop: ${s.id} ran 4 times with no change in the bag, parked for 15 min`)
       stepEnd(s.id, 'parked')
@@ -382,7 +409,11 @@ module.exports = function makeGoals(S, M, api, log) {
 
   const onDeath = () => { const p = bot.entity.position; st.death = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), t: Date.now(), done: false }; G.save(); note('DIED') }
   bot.on('death', onDeath)
-  G.dispose = () => { bot.removeListener('death', onDeath) }
+  G.dispose = () => { bot.removeListener('death', onDeath); try { G.mission && G.mission.dispose() } catch {} }
+
+  // Persistent missions (#444, docs/MISSIONS.md): opt-in and bounded; with the flag off this changes nothing. Own modules are re-read on a hot reload here
+  // (index.js re-reads only its own FILES list).
+  try { for (const f of ['./mission', './missions']) delete require.cache[require.resolve(f)]; G.mission = require('./missions')(G, S, api, log, { urgent: URGENT, M }) } catch (e) { G.mission = null; log('MISSION_LOAD_ERR', e.message) }
 
   return G
 }
