@@ -146,12 +146,15 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 22. **Bind the verdict to the change.** Declare the trials first. Keep the evaluator outside the proposed patch. Check the exact parent and candidate again at staging, then verify the restored revision on every hold. Separate retained-memory trials from source changes.
 
+23. **Charge an attempt before starting it.** Commit the observations and the new checkpoint together. After a crash, retry from the last committed input and keep the interrupted attempt in the denominator for costs.
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| In the [#470 synthetic interruption test](../LEARNING-TRIAL.md), a worker exited after creating a world directory. | A new directory can outlive its writer without a usable checkpoint. | The ledger kept the old input, charged the attempt and required explicit resume. | Recover from verified commits, never directory order. |
 | In the [#468 sandbox](../REPAIR-GATE.md), six winning seeds survived a missing trial. A different six-win change would take stock without permission. | A score counts the observations it receives. It cannot prove coverage or permission. | Compare against a fixed manifest, check rules independently and restore the parent on either failure. | Require complete evidence and authority before acting on an improvement. |
 | In the #467 simulations, waiting stopped every missing-tool failure without producing iron. Fetching iron passed the milestone every time and the original failure still returned. | A wait can silence a symptom. A one-time workaround can leave its cause intact. | Keep the unchanged policy as a paired control. Score verified inventory at the deadline and check recurrence separately over the whole window. | Require both progress and persistence before claiming a repair. |
 | The retry policy's promise "wandering cannot retry a step for ever" passed its unit test and a two-hour replay, then lapsed in a twelve-hour simulated campaign of the same code: `wood` with no tree in reach was retried about five times an hour on all six development seeds, instead of at most two (#469, `docs/BLINDSPOTS.md`). | A 2-hour episode window resets the escalation when a failure that named nothing sees a new kind of item (an apple) in the bag. Every check ran for less than two hours. Restarts looked suspicious; ablation showed they were not needed. | Not repaired (that is #468, under review). `tools/offline/blindspots.js` compares short tests with longer runs by commit, ablates each difference, and keeps the generated challenge in quarantine until known-bad and known-good controls agree on every seed. | A short test speaks only for its own horizon. List the time constants of what you test; the longest one is the shortest test that can vouch for it (transferable). |
