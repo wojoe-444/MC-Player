@@ -1,0 +1,5196 @@
+{
+ "checkout": "4d56f27",
+ "base": "5d62e64",
+ "seeds": [
+  "dev-01",
+  "dev-02",
+  "dev-03",
+  "dev-04",
+  "dev-05",
+  "dev-06"
+ ],
+ "horizonH": 9,
+ "rows": [
+  {
+   "case": "F1",
+   "restartMin": 0,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 10,
+     "failedPerHour": 2.14,
+     "latencyMin": 42.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 16,
+     "failedPerHour": 3.43,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 16,
+     "failedPerHour": 3.43,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 16,
+     "failedPerHour": 3.43,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 16,
+     "failedPerHour": 3.43,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 16,
+     "failedPerHour": 3.43,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 23,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 23,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 13,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 46,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 13,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 61,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 10,
+     "failedPerHour": 2.14,
+     "latencyMin": 42.7,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1",
+   "restartMin": 61,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1-nochurn",
+   "restartMin": 0,
+   "policy": "repaired",
+   "note": "the plan table said no churn, its text said churn: both run",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1-nochurn",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "note": "the plan table said no churn, its text said churn: both run",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.1,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.1,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 37.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1-nochurn",
+   "restartMin": 46,
+   "policy": "repaired",
+   "note": "the plan table said no churn, its text said churn: both run",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 44.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 43.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F1-nochurn",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "note": "the plan table said no churn, its text said churn: both run",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 0,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 11.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.6,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.3,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.3,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.3,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 18,
+     "failedPerHour": 3.86,
+     "latencyMin": 6.6,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 23,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 11.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.6,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 23,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 46,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 11.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.6,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.2,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 61,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 11.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.6,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 10.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F2",
+   "restartMin": 61,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 8,
+     "M1": 7,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 3.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F3",
+   "restartMin": 0,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 12,
+     "failedPerHour": 1.95,
+     "latencyMin": 8.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F3",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 47,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F3",
+   "restartMin": 46,
+   "policy": "repaired",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 47,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F3",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 47,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 13,
+     "failedPerHour": 2.11,
+     "latencyMin": 8.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 93,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F4",
+   "restartMin": 0,
+   "policy": "repaired",
+   "note": "positive control",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 3.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 3.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F4",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "note": "positive control",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 3.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 3.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 2.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F4",
+   "restartMin": 46,
+   "policy": "repaired",
+   "note": "positive control",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F4",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "note": "positive control",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 2,
+     "failedBefore": 11,
+     "failedPerHour": 2.36,
+     "latencyMin": 0,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 0,
+   "policy": "repaired",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 4.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 3.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 4.3,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 17,
+     "failedPerHour": 3.64,
+     "latencyMin": 4.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 7,
+     "failedBefore": 22,
+     "failedPerHour": 4.71,
+     "latencyMin": 25.9,
+     "latencyFromGiftMin": 16.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 22,
+     "failedPerHour": 4.71,
+     "latencyMin": 20.4,
+     "latencyFromGiftMin": 10.7,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 7,
+     "failedBefore": 22,
+     "failedPerHour": 4.71,
+     "latencyMin": 25.9,
+     "latencyFromGiftMin": 15.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.2,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 7,
+     "failedBefore": 22,
+     "failedPerHour": 4.71,
+     "latencyMin": 25.9,
+     "latencyFromGiftMin": 16,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.5,
+     "latencyFromGiftMin": 10.7,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 23,
+   "policy": "repaired",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 21.2,
+     "latencyFromGiftMin": 10.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.8,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 21.1,
+     "latencyFromGiftMin": 11.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 21.3,
+     "latencyFromGiftMin": 10.7,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 21.2,
+     "latencyFromGiftMin": 10.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 21.4,
+     "latencyFromGiftMin": 10.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 21.2,
+     "latencyFromGiftMin": 10.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 23,
+   "policy": "base_5d62e64",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.4,
+     "latencyFromGiftMin": 27.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 26.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 23,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.4,
+     "latencyFromGiftMin": 27.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.9,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.6,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 46,
+   "policy": "repaired",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.4,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 10.5,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.8,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "note": "added: false sightings fail as ran-nothing (no-effect)",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.4,
+     "latencyFromGiftMin": 27.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.4,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 26.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.5,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.3,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.5,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6.4,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.4,
+     "latencyFromGiftMin": 27.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5-nochurn",
+   "restartMin": 0,
+   "policy": "repaired",
+   "note": "added",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 25.9,
+     "latencyFromGiftMin": 15.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 25.6,
+     "latencyFromGiftMin": 15.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 10.3,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 25.7,
+     "latencyFromGiftMin": 15.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 25.8,
+     "latencyFromGiftMin": 15.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 6,
+     "failedBefore": 19,
+     "failedPerHour": 4.07,
+     "latencyMin": 9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5-nochurn",
+   "restartMin": 0,
+   "policy": "base_5d62e64",
+   "note": "added",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.5,
+     "latencyFromGiftMin": 11.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.4,
+     "latencyFromGiftMin": 11,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.5,
+     "latencyFromGiftMin": 11.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.4,
+     "latencyFromGiftMin": 11.2,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.9,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.4,
+     "latencyFromGiftMin": 11.3,
+     "M1after": 0,
+     "storage": {
+      "runs": 92,
+      "maxGapMin": 6,
+      "minPerHour": 11
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 0,
+     "M1": 4,
+     "failedBefore": 21,
+     "failedPerHour": 4.5,
+     "latencyMin": 20.5,
+     "latencyFromGiftMin": 11.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5-nochurn",
+   "restartMin": 46,
+   "policy": "repaired",
+   "note": "added",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.8,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 45,
+      "maxGapMin": 12.3,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.6,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 8.9,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.7,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 7,
+     "failedBefore": 20,
+     "failedPerHour": 4.29,
+     "latencyMin": 9.1,
+     "latencyFromGiftMin": 0.1,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    }
+   ]
+  },
+  {
+   "case": "F5-nochurn",
+   "restartMin": 46,
+   "policy": "base_5d62e64",
+   "note": "added",
+   "runs": [
+    {
+     "seed": "dev-01",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.7,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-02",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.4,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.4,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 12.1,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-03",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.9,
+     "M1after": 0,
+     "storage": {
+      "runs": 90,
+      "maxGapMin": 6.1,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-04",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.5,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-05",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.6,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.8,
+      "minPerHour": 5
+     }
+    },
+    {
+     "seed": "dev-06",
+     "reached": true,
+     "leaks": 0,
+     "restarts": 11,
+     "M1": 8,
+     "failedBefore": 23,
+     "failedPerHour": 4.93,
+     "latencyMin": 37.5,
+     "latencyFromGiftMin": 27.8,
+     "M1after": 0,
+     "storage": {
+      "runs": 91,
+      "maxGapMin": 6.2,
+      "minPerHour": 10
+     },
+     "farm": {
+      "runs": 46,
+      "maxGapMin": 11.7,
+      "minPerHour": 5
+     }
+    }
+   ]
+  }
+ ],
+ "seconds": 285.6112801
+}
