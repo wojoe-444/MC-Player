@@ -126,6 +126,14 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       fx = FW ? FW.consider({ goal: goal.name, item: next.name, need: next.n, src }) : null
       if (fx && fx.act) { const r = await followForward(fx, goal, next, src, before); if (r !== undefined) return r }
       fxT0 = Date.now()
+      const handoff = st.mine?.ladder && !!G.ironRoute?.trip()
+      if (handoff) {
+        const shaft = M.LD.shafts().find(q => q.id === st.mine.shaft)
+        if (!shaft?.bottom || shaft.digging || shaft.by !== bot.username) {
+          why('waiting for the expedition shaft')
+          return false
+        }
+      }
       // through the established shaft first (no new surface breach), then deeper from its bottom
       if (st.mine && st.mine.bottom && Math.floor(bot.entity.position.y) > 56) { const e = v(...st.mine.entry), b = v(...st.mine.bottom); await walk(new goals.GoalNear(e.x, e.y, e.z, 2), 120000, 'shaft entry'); await walk(new goals.GoalNear(b.x, b.y, b.z, 2), 150000, 'shaft bottom') }
       if (Math.floor(bot.entity.position.y) > src.y + 6) {
@@ -134,12 +142,37 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
         const sh = st.mine && st.mine.ladder && M.LD ? M.LD.shafts().find(q => q.id === st.mine.shaft) : null
         if (sh && sh.bottom) {
           const bottom = v(...sh.bottom)
-          await M.LD.clearPlug(sh).catch(() => 0)
+          if ((sh.digging && (handoff || sh.by !== bot.username || sh.targetY != null)) ||
+              (handoff && sh.by !== bot.username)) { why('shaft in use'); return false }
+          await M.LD.clearPlug(handoff ? { ...sh, expedition: true } : sh).catch(() => 0)
           if (Math.floor(bot.entity.position.y) > sh.bottom[1] + 1) { why(`riding the shaft down to y${sh.bottom[1]}`); const ride = await M.LD.down(sh).catch(() => false); note(`pursue: ride to the shaft bottom y${sh.bottom[1]} ${ride ? 'reached' : 'not reached'} from y${Math.floor(bot.entity.position.y)}`) }
-          if (S.dist(bottom.offset(0.5, 0, 0.5)) < 4) { why(`digging the shaft down for ${next.name}`); const d = await M.LD.dig(bottom, src.y, { into: sh }); note(`pursue: the shaft goes down to y${sh.bottom ? sh.bottom[1] : '?'} for ${next.name} (${d && d.end || 'done'})`) }
+          if (S.dist(bottom.offset(0.5, 0, 0.5)) < 4) {
+            why(`digging the shaft down for ${next.name}`)
+            if (handoff) {
+              const current = M.LD.shafts().find(q => q.id === sh.id)
+              if (!current?.bottom || current.digging || current.by !== bot.username || !bottom.equals(v(...current.bottom)) ||
+                  !M.LD.inColumn(sh) || Math.floor(bot.entity.position.y) !== bottom.y || S.block(bottom)?.name !== 'ladder') {
+                why('unverified expedition shaft bottom')
+                return false
+              }
+            }
+            const d = await M.LD.dig(bottom, src.y, handoff ? { into: sh, expedition: true, handoff } : { into: sh })
+            note(`pursue: the shaft goes down to y${sh.bottom[1]} for ${next.name} (${d && d.end || 'done'})`)
+            if (handoff) {
+              const foot = d?.bottom && v(...d.bottom)
+              if (!foot || d.digging || !M.LD.inColumn(sh) || Math.floor(bot.entity.position.y) !== foot.y || S.block(foot)?.name !== 'ladder') {
+                why('expedition shaft interrupted: ' + (d?.end || 'missing rung'))
+                await M.LD.up({ ...sh, expedition: true })
+                return false
+              }
+              st.mine.bottom = d.bottom
+              G.save()
+            }
+          }
           else { why('could not reach the shaft bottom, no stairs'); note(`pursue ${goal.name}: could not reach the shaft bottom, no stairs`); G.cool.pursue = Date.now() + 10 * 60000; return false }
           if (Math.floor(bot.entity.position.y) > src.y + 6) { why(`still above y${src.y + 6} after the shaft ride`); G.cool.pursue = Date.now() + 10 * 60000; return false }
-        } else { why(`stairs down to y${src.y} for ${next.name}`); const r = await M.descend(src.y, { maxSteps: 200 }); note(`pursue: down to y${Math.floor(bot.entity.position.y)} for ${next.name} ${JSON.stringify(r)}`) }
+        } else if (handoff) { why('missing expedition shaft'); return false }
+        else { why(`stairs down to y${src.y} for ${next.name}`); const r = await M.descend(src.y, { maxSteps: 200 }); note(`pursue: down to y${Math.floor(bot.entity.position.y)} for ${next.name} ${JSON.stringify(r)}`) }
       }
       st.pursueDir = ((st.pursueDir || 0) + 1) % 4
       why(`tunnelling at y${Math.floor(bot.entity.position.y)} for ${next.name}`)

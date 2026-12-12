@@ -23,6 +23,7 @@ function rig({ ingots, shield, freeSlots = 20 }) {
   const block = (x, y, z) => { const n = name(x, y, z); return { name: n, boundingBox: n === 'air' || n === 'torch' ? 'empty' : 'block', position: new Vec3(x, y, z) } }
   const bot = new EventEmitter()
   bot.entity = { position: new Vec3(0.5, 56, 0.5), onGround: true, yaw: 0 }
+  bot.version = '1.21.6'
   bot.time = { day: 3, timeOfDay: 2000 }
   bot.health = 20; bot.food = 20; bot.username = 'fixer-test'
   bot.registry = { blocksArray: [{ name: 'torch', id: 50 }, { name: 'wall_torch', id: 51 }, { name: 'red_bed', id: 52 }], blocksByName: {}, blocksByStateId: {} }
@@ -588,10 +589,10 @@ test('446: second load through the entry plate retains the first receipt across 
 
 // The retained samples are rounded. Check the proposed contact points
 // independently with Mineflayer's collision boxes, gravity and inertia.
-for (const drop of [false, true]) test('446: prismarine physics slides off the ' + (drop ? 'branch lip' : 'entry plate'), async t => {
+for (const mode of ['delayed', 'approach', 'moving', 'drop', 'plate']) test('446: prismarine physics ' + mode + ' ' + (mode === 'drop' ? 'branch lip' : 'entry plate'), async t => {
   const { bot, S, M, clock, dispose } = rig({ ingots: 0, shield: true })
   t.after(dispose)
-  bot.version = '1.21.6'
+  const drop = mode === 'drop'
   const data = require('minecraft-data')(bot.version)
   const Block = require('prismarine-block')(bot.version)
   const { Physics, PlayerState } = require('prismarine-physics')
@@ -616,6 +617,7 @@ for (const drop of [false, true]) test('446: prismarine physics slides off the '
   bot.setControlState = (k, v) => { bot.controlState[k] = v }
   bot.clearControlStates = () => { bot.controlState = {} }
   const tick = ms => {
+    if (mode === 'delayed' && bot.controlState.forward) ms *= 2
     clock.now += ms
     for (let i = 0; i < ms; i += 50) physics.simulatePlayer(new PlayerState(bot, { forward: false, back: false, left: false, right: false, ...bot.controlState }), world).apply(bot)
   }
@@ -634,9 +636,13 @@ for (const drop of [false, true]) test('446: prismarine physics slides off the '
     await M.LD.dig(new Vec3(...sh.bottom), 27, { into: sh, expedition: true })
     assert.ok(placed, sh.end + String(bot.entity.position))
   } else {
-    tick(500)
+    if (mode !== 'plate') {
+      bot.entity.position = new Vec3(mode === 'delayed' ? 11.8 : 11.5, 64, 3.5)
+      if (mode === 'moving') bot.entity.velocity.x = -0.12
+      assert.ok(await M.LD.enterTop(sh, { expedition: true }))
+    } else tick(500)
     assert.equal(bot.entity.position.y, 64)
-    assert.ok(await M.LD.rideTo(sh, 28))
+    assert.ok(await M.LD.rideTo(sh, 28), String(bot.entity.position))
   }
   assert.deepEqual(bot.entity.position.floored(), new Vec3(10, drop ? 27 : 28, 3))
   assert.ok(!Object.values(bot.controlState).some(Boolean))
@@ -734,4 +740,92 @@ for (const fresh of [true, false]) test('446: skip a cut recess even as a fallba
     return { len: 1, mined: 1, reason: 'stop' }
   }
   assert.ok(await iron.run())
+})
+
+function handoff(t) {
+  const r = ledge(t)
+  const { G, sim, api, bot } = r
+  G.state.mine = { ...structuredClone(sim.shaft), ladder: true, shaft: sim.shaft.id, path: [] }
+  fs.writeFileSync(api.statePath('goals.json'), JSON.stringify([['raw_iron', 8]]))
+  r.pursue = G.steps.find(s => s.id === 'pursue')
+  return r
+}
+
+test('446: pursue interruption hands the last verified ladder to iron', async t => {
+  const { pursue, S, G, bot, iron, sim, column } = handoff(t)
+  const place = S.placeAgainst
+  S.placeAgainst = async (...args) => Math.floor(bot.entity.position.y) !== 29 && place(...args)
+  assert.equal(await pursue.run(), false)
+  assert.equal(sim.shaft.bottom[1], 30, G.stepWhy)
+  assert.equal(sim.shaft.digging, true)
+  assert.equal(bot._ladderWork, undefined)
+  assert.equal(column.get(29), 'air')
+  S.placeAgainst = place
+  sim.yield = 1
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.ok(sim.events.indexOf('place 29') >= 0)
+  assert.equal(sim.events.filter(e => e === 'dig stone29').length, 1)
+  assert.equal(sim.events.at(-1), 'branch 29')
+  assert.equal(G.state.ironAccess.at(-1).cachedY, 32)
+  assert.equal(G.state.ironAccess.at(-1).registered, 30)
+})
+
+test('446: pursue abort in the first break persists the pending rung before any placement', async t => {
+  const { pursue, S, iron, sim, bot, column, G } = handoff(t)
+  const dig = S.digBlock
+  S.digBlock = async b => {
+    assert.equal(bot._ladderWork.x, b.position.x)
+    await dig(b)
+    bot.entity.position.y = b.position.y
+    throw new Error('interrupted')
+  }
+  await assert.rejects(pursue.run(), /interrupted/)
+  assert.equal(bot._ladderWork, undefined)
+  assert.equal(sim.shaft.digging, true)
+  assert.equal(sim.shaft.targetY, 31)
+  assert.equal(sim.shaft.bottom[1], 32)
+  S.digBlock = dig
+  sim.yield = 1
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.equal(column.get(31), 'ladder')
+  assert.deepEqual(sim.events.slice(0, 3), ['dig stone31', 'place 31', 'branch 31'])
+})
+
+for (const obstacle of ['own', 'foreign torch', 'foreign shaft', 'water', 'missing rung', 'unrelated']) {
+  test('446: legacy failed hang requires matching owner, rung and landing: ' + obstacle, async t => {
+    const { iron, S, bot, sim, column, G } = handoff(t)
+    sim.shaft.end = obstacle === 'unrelated' ? 'target' : 'ladder would not hang at y31'
+    sim.yield = 1
+    bot.entity.position.y = 31
+    column.set(31, 'torch')
+    if (obstacle === 'foreign torch') S.placedLog.at = () => ({ by: 'other' })
+    if (obstacle === 'foreign shaft') sim.shaft.by = 'other'
+    if (obstacle === 'water') S.isWaterish = b => b.position.y === 30
+    if (obstacle === 'missing rung') column.set(32, 'air')
+    assert.equal(await iron.run(), obstacle === 'own', G.stepWhy)
+    if (obstacle === 'own') assert.deepEqual(sim.events.slice(0, 3), ['dig torch31', 'place 31', 'branch 31'])
+    else assert.ok(!sim.events.some(e => /branch|dig torch31|place 31/.test(e)))
+  })
+}
+
+test('446: pursue leaves another player’s pending shaft untouched', async t => {
+  const { pursue, sim } = handoff(t)
+  sim.shaft.by = 'other'
+  sim.shaft.digging = true
+  assert.equal(await pursue.run(), false)
+  assert.deepEqual(sim.events, [])
+})
+
+test('446: completed pursue extension feeds iron the observed new foot without credit for prior ore', async t => {
+  const { pursue, iron, G, sim, bag, trip } = handoff(t)
+  await pursue.run()
+  assert.equal(sim.shaft.digging, false)
+  assert.equal(sim.shaft.bottom[1], 16)
+  assert.equal(G.state.mine.bottom[1], 16)
+  bag.raw_iron += 2
+  sim.yield = 1
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.equal(sim.events.at(-1), 'branch 16')
+  assert.equal(trip.cargo, 1)
+  assert.equal(trip.stage, 'deliver')
 })
