@@ -968,3 +968,258 @@ test('446: repeated exposed faces add no dry evidence, lower return cost favours
   assert.ok(rank(60).value > rank(85).value)
   assert.equal(rank(60).dir, 2)
 })
+
+const revisit = require('../brain/autopilot/iron-revisit')
+function productive(y, n = 4, pickup = 1) {
+  const face = [1, y, n].join(',')
+  return { level: JSON.stringify(['shared', 0, y, 0]), dir: 1, y, len: n,
+    at: Date.now(), reason: 'stop', pickup, ores: [[-1, y, n].join(',')], views: [face] }
+}
+
+test('revisit ranks swapped yields, charges both prefix walks and rejects stale or unsafe lines', () => {
+  const shaft = { id: 'shared', bottom: [0, 35, 0], entry: [0, 65, 0], wall: [1, 0] }
+  const pick = (h, log = []) => revisit.choose(shaft, h, log, Date.now())
+  for (const y of [39, 43]) {
+    assert.equal(pick([39, 43].map(h => productive(h, 4, h === y ? 2 : 0))).y, y)
+  }
+  assert.equal(pick([productive(39, 12), productive(43, 4)]).y, 43)
+  assert.equal(pick([{ ...productive(39), ores: ['1,39,4'] }]), undefined)
+  for (const change of [{ pickup: 0 }, { ores: [] }, { views: [] }, { at: Date.now() - 1800001 },
+    { at: Date.now() + 10000 }, { reason: 'stuck' }, { floor: [{ cut: true }] }, { level: 'another' }]) {
+    assert.equal(pick([{ ...productive(39), ...change }]), undefined)
+  }
+  assert.equal(pick([productive(39), { ...productive(39), reason: 'water' }]), undefined)
+  assert.equal(pick([productive(39)], [{ id: 'shared', bottom: 35 }]), undefined)
+  assert.equal(pick([productive(39)], Array(4).fill({ id: 'shared' })), undefined)
+})
+
+function revisitRig(t) {
+  const r = searchRig(t)
+  const { shaft, bot, G, S, M, bag } = r
+  const prev = process.env.AUTOPILOT_IRON_REVISIT
+  process.env.AUTOPILOT_IRON_REVISIT = '1'
+  t.after(() => {
+    if (prev == null) delete process.env.AUTOPILOT_IRON_REVISIT
+    else process.env.AUTOPILOT_IRON_REVISIT = prev
+  })
+  shaft.by = bot.username
+  G.state.ironViews = [productive(59)]
+  const cells = new Map(), digs = []
+  const set = (x, y, z, name) => cells.set(key(x, y, z), name)
+  for (let y = 55; y < 65; y++) { set(0, y, 0, 'ladder'); set(1, y, 0, 'stone') }
+  for (let i = 1; i <= 4; i++) for (const y of [59, 60]) set(0, y, i, 'air')
+  const orig = S.block
+  S.block = p => {
+    const name = cells.get(key(p.x, p.y, p.z))
+    if (!name) return orig(p)
+    return { name, position: p, boundingBox: /air|ladder/.test(name) ? 'empty' : 'block' }
+  }
+  S.stepDeadline = Date.now() + 600000
+  S.hazardNear = () => ({})
+  S.inZone = S.canSee = S.inReach = S.canHarvest = () => true
+  S.placedLog = { at: () => null }
+  M.LD.rooms = () => []
+  const realRide = M.LD.rideTo
+  M.LD.rideTo = async (sh, y) => {
+    assert.deepEqual(sh.bottom, [0, 55, 0])
+    bot.entity.position = new Vec3(0.5, y, 0.5)
+    return true
+  }
+  M.torch = async () => {}
+  S.wait = async ms => {
+    if (ms === 50) bot.entity.position = new Vec3(0.5, 59, M.LD.inColumn(shaft) ? 1.5 : 0.5)
+  }
+  S.digBlock = async (b, { beforeDig }) => {
+    assert.ok(beforeDig())
+    assert.ok(bot.entity.onGround && !M.LD.inColumn(shaft))
+    digs.push(b.position.toArray())
+    if (b.name === 'iron_ore') bag.raw_iron++
+    set(...b.position.toArray(), 'air')
+    return true
+  }
+  return { ...r, set, digs, realRide }
+}
+
+test('revisit enters fresh rock only on a real landing, keeps the bottom and requires a home receipt', async t => {
+  const { G, iron, set, digs, shaft, trip, S, bag, smelt, walks } = revisitRig(t)
+  set(1, 59, 5, 'iron_ore')
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.deepEqual(walks, [])
+  assert.deepEqual(digs, [[1, 60, 4], [1, 59, 4], [1, 59, 5]])
+  assert.deepEqual(G.state.mine.bottom, [0, 55, 0])
+  assert.deepEqual(shaft.bottom, G.state.mine.bottom)
+  assert.equal(G.state.ironRevisits[0].stage, 'home')
+  assert.equal(trip.delivered, 0)
+  assert.equal(trip.cargo, 1)
+  S.smelt = async () => 1
+  assert.equal(await smelt.run(), false)
+  S.smelt = async () => { bag.raw_iron--; bag.iron_ingot++; return 1 }
+  assert.ok(await smelt.run())
+  assert.equal(trip.delivered, 1)
+})
+
+test('dry revisit walks back to the real foot and stays spent after reload', async t => {
+  const { G, iron, dir, bot, shaft, trip } = revisitRig(t)
+  assert.ok(await iron.run(), G.stepWhy)
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-state.json')))
+  assert.equal(saved.ironRevisits[0].len, 12)
+  assert.equal(saved.ironRevisits[0].stage, 'bottom')
+  assert.deepEqual(bot.entity.position.floored().toArray(), shaft.bottom)
+  assert.equal(revisit.choose(shaft, saved.ironViews, saved.ironRevisits, Date.now()), undefined)
+  assert.equal(G.state.mineEmpty || 0, 0)
+  assert.equal(trip.delivered, 0)
+})
+
+for (const mode of ['missing landing', 'broken prefix', 'missing rung', 'liquid', 'private', 'owner', 'late']) {
+  test('revisit falls back at bottom without moving for ' + mode, async t => {
+    const { iron, S, M, set, shaft, digs, walks } = revisitRig(t)
+    if (mode === 'missing landing') set(0, 58, 1, 'air')
+    if (mode === 'broken prefix') set(0, 60, 3, 'stone')
+    if (mode === 'missing rung') set(0, 61, 0, 'air')
+    if (mode === 'liquid') S.hazardNear = p => ({ water: p.z === 2 })
+    if (mode === 'private') M.LD.rooms = () => [{ box: { x0: 0, x1: 2, y0: 58, y1: 60, z0: 2, z1: 5 } }]
+    if (mode === 'owner') shaft.by = 'other'
+    if (mode === 'late') S.stepDeadline = Date.now() + 160000
+    M.LD.rideTo = () => assert.fail('must not climb')
+    await iron.run()
+    assert.ok(walks.length)
+    assert.deepEqual(digs, [])
+  })
+}
+
+test('stuck on a suspended rung never digs, retries, or fabricates a return', async t => {
+  const { iron, S, digs, G, trip } = revisitRig(t)
+  S.wait = async () => {}
+  assert.equal(await iron.run(), false)
+  assert.equal(G.state.ironRevisits[0].reason, 'landing')
+  assert.deepEqual(digs, [])
+  assert.equal(trip.delivered, 0)
+})
+
+test('abort during crossing releases controls and persists the attempt', async t => {
+  const { iron, S, bot, digs, dir } = revisitRig(t)
+  let released = false
+  bot.clearControlStates = () => { released = true }
+  S.wait = async () => { throw new Error('abort crossing') }
+  await assert.rejects(iron.run(), /abort crossing/)
+  assert.ok(released)
+  assert.deepEqual(digs, [])
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-state.json'))).ironRevisits[0].stage, 'climb')
+})
+
+for (const dir of [1, 2, 3]) test('revisit physically steps off and back onto a ladder, heading ' + dir, async t => {
+  const { bot, S, M, G, clock, iron, shaft, set, realRide } = revisitRig(t)
+  const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][dir]
+  const face = [dx * 4 + dz, 59, dz * 4 + dx].join(',')
+  G.state.ironViews = [{ ...productive(59), dir, views: [face], ores: [[dx * 4, 61, dz * 4].join(',')] }]
+  for (let i = 1; i <= 4; i++) for (const y of [59, 60]) set(i * dx, y, i * dz, 'air')
+  const data = require('minecraft-data')(bot.version)
+  const Block = require('prismarine-block')(bot.version)
+  const { Physics, PlayerState } = require('prismarine-physics')
+  const block = S.block
+  const world = { getBlock(p) {
+    const name = block(p.floored()).name
+    const type = data.blocksByName[name]
+    const b = name === 'ladder' ? Block.fromProperties(type.id, { facing: 'west', waterlogged: false }, 0) : Block.fromStateId(type.defaultState, 0)
+    b.position = p.floored()
+    return b
+  } }
+  const physics = Physics(data, world)
+  Object.assign(bot.entity, { velocity: new Vec3(0, 0, 0), effects: {}, pitch: 0 })
+  bot.inventory = { slots: [] }
+  bot.lookAt = async p => { const d = p.minus(bot.entity.position); bot.entity.yaw = Math.atan2(-d.x, -d.z) }
+  bot.setControlState = (k, v) => { bot.controlState[k] = v }
+  bot.clearControlStates = () => { bot.controlState = {} }
+  const tick = ms => {
+    clock.now += ms
+    for (let i = 0; i < ms; i += 50) physics.simulatePlayer(new PlayerState(bot, { forward: false, back: false, left: false, right: false, ...bot.controlState }), world).apply(bot)
+  }
+  const timer = global.setTimeout
+  global.setTimeout = (fn, ms) => { tick(ms); fn() }
+  t.after(() => { global.setTimeout = timer })
+  S.wait = async ms => tick(ms)
+  S.block = world.getBlock
+  M.LD.rideTo = realRide
+  M.LD.repair = M.LD.enterColumn = () => assert.fail('side trips cannot excavate or repair access')
+  const go = S.goto
+  S.goto = async goal => { bot.entity.velocity = new Vec3(0, 0, 0); return go(goal) }
+  S.digBlock = async () => false
+  await iron.run()
+  const a = G.state.ironRevisits[0]
+  assert.equal(a.stage, 'bottom', JSON.stringify([a, bot.entity.position]))
+  assert.equal(a.walked, 4)
+  assert.deepEqual(bot.entity.position.floored().toArray(), shaft.bottom)
+  assert.ok(!Object.values(bot.controlState).some(Boolean))
+})
+
+test('revisit loaded return after restart refuses a broken path and recovers without cutting again', async t => {
+  const { G, S, iron, digs, set, dir, trip, smelt, bag, api } = revisitRig(t)
+  set(1, 59, 5, 'iron_ore')
+  const go = S.goto
+  S.goto = async goal => {
+    if (trip.cargo) throw new Error('interrupted loaded')
+    return go(goal)
+  }
+  await assert.rejects(iron.run(), /interrupted loaded/)
+  assert.equal(trip.cargo, 1)
+  assert.equal(trip.delivered, 0)
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-state.json')))
+  G.state.ironRevisits = saved.ironRevisits
+  G.mission = require('../brain/autopilot/missions')(G, S, api, () => {})
+  G.mission.optIn(true)
+  G.mission.init()
+  S.goto = go
+  set(0, 58, 2, 'air')
+  assert.equal(await iron.run(), false)
+  assert.equal(G.mission.shipment().stage, 'return')
+  assert.equal(smelt.need(), false)
+  set(0, 58, 2, 'stone')
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.equal(G.mission.shipment().stage, 'deliver')
+  assert.equal(digs.length, 3)
+  S.smelt = async () => { bag.raw_iron--; bag.iron_ingot++; return 1 }
+  assert.ok(await smelt.run())
+  assert.equal(G.mission.shipment().delivered, 1)
+})
+
+for (const condition of ['changed owner', 'lost footing', 'blocked', 'wrong arrival', 'protected', 'spent pick', 'danger']) {
+  test('revisit rechecks the actual fork before cutting when ' + condition, async t => {
+    const { S, G, iron, digs, shaft, set, bot, trip } = revisitRig(t)
+    const go = S.goto
+    S.goto = async goal => {
+      if (goal.z !== 4) return go(goal)
+      if (condition === 'wrong arrival') return { ok: true }
+      if (condition === 'changed owner') shaft.by = 'somebody'
+      if (condition === 'lost footing') set(0, 58, 1, 'air')
+      if (condition === 'blocked') set(1, 59, 4, 'air')
+      if (condition === 'protected') S.placedLog.at = () => ({ by: 'other' })
+      if (condition === 'spent pick') S.toolTier = () => 0
+      if (condition === 'danger') bot.health = 8
+      return go(goal)
+    }
+    assert.equal(await iron.run(), false)
+    assert.deepEqual(digs, [])
+    assert.equal(trip.delivered, 0)
+    assert.equal(G.state.ironRevisits.length, 1)
+    assert.deepEqual(G.state.mine.bottom, [0, 55, 0])
+  })
+}
+
+test('revisit opt-out leaves the original bottom planner in control', async t => {
+  const { G, iron, walks, M } = revisitRig(t)
+  delete process.env.AUTOPILOT_IRON_REVISIT
+  M.LD.rideTo = () => assert.fail('unexpected revisit')
+  await iron.run()
+  assert.ok(walks.length)
+  assert.equal(G.state.ironRevisits, undefined)
+})
+
+test('revisit climb propagates an interrupt without repair or held keys', async t => {
+  const { S, bot, shaft, realRide, M } = revisitRig(t)
+  M.LD.repair = M.LD.enterColumn = () => assert.fail('no new access')
+  bot.setControlState = (k, v) => { bot.controlState[k] = v }
+  bot.clearControlStates = () => { bot.controlState = {} }
+  S.check = () => { throw new Error('climb interrupted') }
+  await assert.rejects(realRide(shaft, 59, 15000, { existingOnly: true }), /climb interrupted/)
+  assert.deepEqual(bot.controlState, {})
+})
