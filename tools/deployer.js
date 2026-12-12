@@ -218,4 +218,27 @@ if (require.main === module) {
   try { const r = o.cmd === 'deploy' ? deploy(o) : o.cmd === 'judge' ? judge(o) : status(o); if (o.cmd !== 'deploy') console.log(JSON.stringify(r, null, 1)); process.exit(o.cmd === 'deploy' && ['red', 'drift', 'diverged'].includes(r.result) ? 1 : 0) } catch (e) { console.error('deployer: ' + e.message); process.exit(1) }
 }
 
-module.exports = { dropLink, classify, weigh, verdict, liveMinutes, deploy, judge, status, RELOADABLE, LIVE_SHARE, OFFLINE_WAIT_MS }
+// Explicit sandbox adapter only. Never call deploy/judge or the offline cache.
+// Stage provisionally, verify the actual checkout, and restore on every hold
+// or exception. Failed restoration is a hard error, never a successful revert.
+function sandboxVerdict(box, pins, evidence) {
+  const { decide } = require('./offline/lib/repair-gate')
+  const baseline = box.current()
+  if (baseline !== evidence?.binding?.baseline) return { verdict: 'incomplete', promote: false, why: 'sandbox baseline drift' }
+  let keep = false
+  try {
+    box.stage()
+    const staged = box.current()
+    const decision = decide(pins, evidence, staged)
+    keep = decision.promote && box.current() === evidence.binding.candidate
+    if (decision.promote && !keep) throw Error('sandbox candidate drift')
+    return { ...decision, staged, rolledBack: !keep }
+  } finally {
+    if (!keep) {
+      box.restore()
+      if (box.current() !== baseline) throw Error('sandbox rollback failed')
+    }
+  }
+}
+
+module.exports = { sandboxVerdict, dropLink, classify, weigh, verdict, liveMinutes, deploy, judge, status, RELOADABLE, LIVE_SHARE, OFFLINE_WAIT_MS }

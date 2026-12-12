@@ -143,12 +143,15 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 21. **Measure recurrence after the first gain.** Fork each decision from the same checkpoint with fresh retry memory. Track the original failure for the full budget even when the alternative reaches its milestone early.
 
+22. **Bind the verdict to the change.** Declare the trials first. Keep the evaluator outside the proposed patch. Check the exact parent and candidate again at staging, then verify the restored revision on every hold. Separate retained-memory trials from source changes.
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| In the [#468 sandbox](../REPAIR-GATE.md), six winning seeds survived a missing trial. A different six-win change would take stock without permission. | A score counts the observations it receives. It cannot prove coverage or permission. | Compare against a fixed manifest, check rules independently and restore the parent on either failure. | Require complete evidence and authority before acting on an improvement. |
 | In the #467 simulations, waiting stopped every missing-tool failure without producing iron. Fetching iron passed the milestone every time and the original failure still returned. | A wait can silence a symptom. A one-time workaround can leave its cause intact. | Keep the unchanged policy as a paired control. Score verified inventory at the deadline and check recurrence separately over the whole window. | Require both progress and persistence before claiming a repair. |
 | In the #460 simulation all three strategies recovered the shortage, yet none chose a source on one project. | The first log hid the second at the survey point. A completion check could not tell whether the strategy had run. | Give every arm the same wider view, verify the alternatives and assert which block actually disappeared. For interrupted work require a decision by the replacement process. | Test whether the intervention can change an action in each condition. Keep failures before that action in the assigned group and flag missing exposure separately. |
 | A joint build passed when tests called its routine directly. With the normal trading tick running, both players cancelled before placing a block (#465). | Stock reconciliation saw the site reservation as an offer and withdrew it because neither bag contained a site. The continuous solo task also left no idle turn for the build. | Reconcile only trade offers. For this campaign, schedule bounded personal turns and exercise the real scheduler and trading tick together. | Test the surrounding maintenance loops alongside the feature. Give each loop explicit ownership of the records it may change. |

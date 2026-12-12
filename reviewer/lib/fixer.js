@@ -610,4 +610,22 @@ function fixState(cfg) {
     orders: Object.fromEntries(list.map(o => { const p = progress(o); return [o.key, { attempts: p.attempts.length, waiting: p.waiting, ready: p.ready ? { branch: p.ready.branch, why: p.ready.why } : null }] })) }
 }
 
-module.exports = { offlineCheck, dropLink, runFix, runFixUntilCaughtUp, MAX_PER_RUN, sh, shAsync, pick, progress, prepare, writeEvidence, gateFor, toolsFor, check, diffOf, leaks, privateWords, publish, prBody, taskPrompt, fixState, cleanEnv, mayChange, repoSlug, ghReady, workDir, fixDir, SYSTEM, SCHEMA, LIMITS, MAX_ATTEMPTS, ALLOWED, PROTECTED, REPO }
+// Offline only. The test belongs to the evaluator and sees each revision separately.
+function checkExperiment(order, binding, failure, probe) {
+  const { baseline, candidate, kind, file } = binding
+  const { reproduction } = require('../../tools/offline/lib/repair-gate')
+  if (!order || order.key !== binding.order || order.step !== failure?.symptom?.step ||
+      !order.snapshots?.includes(binding.snapshot) || binding.snapshot !== binding.bot + '/' + binding.failureId ||
+      !Object.hasOwn(order.bots || {}, binding.bot) || binding.memory !== 'reset' ||
+      pick([order]) !== order || kind !== 'source' || typeof file !== 'string' || !mayChange(file) ||
+      !/^brain\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.js$/.test(file)) return { ok: false, why: 'outside fixer remit' }
+  const why = reproduction(binding, failure)
+  if (why) return { ok: false, why }
+  const before = probe(baseline), after = probe(candidate)
+  const ok = before?.revision === baseline && after?.revision === candidate &&
+    before.test === binding.test && after.test === binding.test &&
+    before.outcome === 'missing-tool' && after.outcome === 'recovered'
+  return { ok, before, after, why: ok ? null : 'independent regression test did not go red to green' }
+}
+
+module.exports = { checkExperiment, offlineCheck, dropLink, runFix, runFixUntilCaughtUp, MAX_PER_RUN, sh, shAsync, pick, progress, prepare, writeEvidence, gateFor, toolsFor, check, diffOf, leaks, privateWords, publish, prBody, taskPrompt, fixState, cleanEnv, mayChange, repoSlug, ghReady, workDir, fixDir, SYSTEM, SCHEMA, LIMITS, MAX_ATTEMPTS, ALLOWED, PROTECTED, REPO }

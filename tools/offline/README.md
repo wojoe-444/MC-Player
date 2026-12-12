@@ -177,3 +177,7 @@ in `result.json` under `campaign.resume` (exit code 1 when they differ). A segme
 ### Decision evidence after cleanup
 
 Scored runs keep `decisions.json` beside each player?s samples. It lists episode boundaries, interruptions and retry selections since bot launch, with elapsed milliseconds. Check the manifest flags to distinguish shadow observations from active retry decisions. Selection records show policy intent. They cannot prove that a hold changed the final pick or that it reopened. Missing or rate-limited traces leave gaps. The collector scans the current trace and three rotations, skips files over 3 MiB and stops at 2,000 events. Check `files`, `skipped`, `malformed` and `truncated` before interpreting an empty list. It omits free-text reasons and raw state.
+
+## Sandbox repair gate (#468)
+
+Run `node tools/offline/repair.js` for synthetic reviewer orders, independent regression checks, paired verdicts and verified Git rollback. See [evidence, limits and reproduction](../../docs/REPAIR-GATE.md). No live workflow reads these results.

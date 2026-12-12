@@ -7,10 +7,12 @@ const { makeSources } = require('./lib/replay-demo')
 const { buildCapture } = require('./lib/replay-capture')
 const { compare } = require('./lib/counterfactual')
 
-function fixture(kind) {
+function fixture(kind, { revision, ironTarget } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'counterfactual-'))
   try {
     const { opts } = makeSources(dir, { kind, seed: 7 })
+    if (revision) opts.commit = opts.sources.snapshot.commit = revision
+    if (ironTarget) opts.sources.stepList.find(s => s.id === 'iron').due.find(d => d.bagLt).bagLt[1] = ironTarget
     const physics = opts.evaluator.physics
     physics.retrieve = { cost: 42000, effect: { bagAdd: { raw_iron: 2 } } }
     physics.revisit = { cost: 90000, fail: { unlessBag: { stone_pickaxe: 1 }, code: 'missing-tool' }, effect: { bagAdd: { raw_iron: 2 } } }
