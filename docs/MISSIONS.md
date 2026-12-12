@@ -202,7 +202,7 @@ Run: `node scripts/run-tests.js autopilot.mission autopilot.commit` (about 3 sec
   plus the `checked` outcome. Add the smelt/kit steps as phases there rather than as allies if they must be part of "done".
 * **#443 (skills with prerequisites and predictions)**: `mission.js` predicates are the same idea one level up. When skills carry `requires`/`verifies`, the templates can read them
   instead of the hard-coded `steps` lists. `skills.js` is not modified here.
-* **#456 / #460 (long-term ambitions as project dependencies)**: `parent` links and `resolve` are the dependency tree; `TEMPLATES` is where generated trees would register.
+* **#456 / #460 (long-term ambitions as project dependencies)**: done for #456 in `docs/PROJECTS.md` (`brain/autopilot/project.js`, opt-in `AUTOPILOT_PROJECTS`). The graph is its own layer above `pursue.js`, `brain/roadmap` and `brain/outcome`; it does not use the mission tree or `TEMPLATES`, and the two layers are independent. #460 (benchmarking) is still open.
 * **Dashboard / status (#459)**: `bot._ap.G.mission.status()` returns the active mission (phase, pause reason, spent and budget, prerequisites), the last five history rows, the backoff table, the ledger counts and the last revalidation report. `brain/autopilot/index.js` `status()` is not changed here.
 * **Hot reload**: `ap.reload()` re-reads `goals.js`, which re-reads `mission.js` and `missions.js` itself (`index.js`'s `FILES` list is not touched). A reload keeps the same pid, so it is
   not counted as a restart; the in-memory ledger and leg are rebuilt from the checkpoint.
