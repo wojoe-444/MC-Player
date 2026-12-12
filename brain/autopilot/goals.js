@@ -407,6 +407,8 @@ module.exports = function makeGoals(S, M, api, log) {
       // and clearing its rest timer made that pass repeat every minute while idle)
       let lhReady = false; if (lh && G.role !== 'assistant' && st.home) { try { lhReady = !!lh.need() } catch {} }
       if (lhReady && Date.now() - (G.idleLightAt || 0) > 60000) { G.idleLightAt = Date.now(); G.lastStep = 'light-home'; note('nothing to do: lighting more ground around home'); S.stepDeadline = Date.now() + 150000; try { await lh.run() } catch (e) { if (S.isAbort(e)) throw e } finally { S.stepDeadline = 0 } return }
+      // Only the daytime fallback can offer a gap to the optional board client.
+      if (api.offerTeaching?.(S.ctx)) return
       // random exploring kept walking it into the sea (drowned, 06:34) and caves: with a home, idle time is spent there, not wandering
       if (st.home) { G.lastStep = 'home'; const h = v(st.home[0], st.home[1], st.home[2]); if (S.dist(h) > 6) { note('nothing to do: back home'); const t0 = Date.now(); let w; if (G.enterShelter && st.shelterDoor && G.role !== 'assistant') w = await G.enterShelter(); else w = await S.goto(new goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, ms: 60000 }); stepEnd('home', w && w.ok ? 'ok' : 'fail', t0) } await S.wait(4000); return }
       if (G.role === 'assistant') { G.lastStep = 'home'; await S.wait(5000); return }

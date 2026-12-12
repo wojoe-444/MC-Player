@@ -40,11 +40,15 @@ function install(api) {
   const receipt = statePath('coal-check.json')
   const memory = () => bot._memory?.world
   const cell = p => memory().cellsNear(dim, p, 0, 1)[0]?.rec
+  const name = 'board.teaching'
+  const quiet = () => scheduler.now() - Math.max(scheduler.lastChatAt, scheduler.lastTalkAt) >= scheduler.idleAfterMs
 
   // Read consent again on dispatch, during navigation and before disclosure.
   function willing() {
     const ap = bot._ap, mem = memory(), t = bot.time?.timeOfDay
-    if (!ap?.active() || ap.keepTaskOff || ap.dangerUntil > Date.now() ||
+    if (!ap?.active() || ap.keepTaskOff || ap.settlement || ap.dangerUntil > Date.now() ||
+        ap.S.nightHold || ap.S.isNight?.() || ap.S.inProjectField?.() ||
+        !scheduler.isEnabled(name) || !quiet() ||
         !(t >= 0 && (t < 1800 || (t > 9000 && t < 11000))) ||
         !(bot.health >= 18 && bot.food > 14) || bot.isSleeping || bot.currentWindow ||
         bot._combat?.engaged?.() || !bot.entity || !bot.game?.dimension ||
@@ -108,7 +112,8 @@ function install(api) {
       }
     }
     // A peer never overrides my own evidence, including a depletion.
-    if (cell(p) || !needsFuel() || !api.nav?.goto || api.nav.nav?.current || bot.entity.position.distanceTo(p) > 32 ||
+    if (cell(p) || !needsFuel() || !api.nav?.goto || api.nav.nav?.current || api.nav.nav?.digDepth ||
+        bot.pathfinder?.goal || bot.pathfinder?.movements?.canDig || bot.entity.position.distanceTo(p) > 32 ||
         memory().recall({ resource: 'coal', dim }).sites.some(s => s.status === 'available')) return
     return { action: 'follow', p, created: records.find(r => r.id === lead).createdAt }
   }
@@ -145,9 +150,16 @@ function install(api) {
           !records.some(r => r.id === reply) && current(records)?.equals(p)
       } catch { return false }
     }
-    const walk = await api.nav.goto(new api.goals.GoalNear(p.x, p.y, p.z, 2), {
-      label: 'check coal sighting', ms: 15000, escalate: false, noLadders: true, isAborted: () => !valid()
-    })
+    const goal = new api.goals.GoalNear(p.x, p.y, p.z, 2)
+    const controller = new AbortController()
+    const off = ctx.onAbort(() => controller.abort())
+    let walk
+    try {
+      walk = await api.nav.goto(goal, {
+        label: 'check coal sighting', ms: 15000, escalate: false, noLadders: true,
+        pickupSignal: controller.signal, isAborted: () => !valid()
+      })
+    } catch { walk = null } finally { off() }
     ctx.checkpoint()
     if (!valid()) return
     const name = walk?.ok && observe(p)
@@ -159,8 +171,65 @@ function install(api) {
     if (name) return report(result)
   }
 
-  scheduler.routine({ name: 'board.teaching', priority: PRIORITY.IDLE, idleOnly: true,
-    intervalMs: 3000, defaultEnabled: true, due: () => scheduler.idle() && !!plan(),
-    make: () => ({ outdoor: true, run }) })
+  // One admission path for both an empty scheduler and continuous autonomy.
+  // Rate-limit even a stale sighting, busy board or unreadable private file.
+  let nextCheck = 0
+  function ready() {
+    if (scheduler.now() < nextCheck) return false
+    nextCheck = scheduler.now() + 3000
+    try { return !!plan() } catch { return false }
+  }
+  async function attempt(ctx) {
+    if (ctx.resumed) return
+    // Tasks start inside pump. Let that pump finish before a walk
+    // can itself trigger chat, a reflex or another scheduler submission.
+    await Promise.resolve()
+    try { await run(ctx) } catch (e) {
+      if (ctx.aborted) throw e
+      api.log?.('board', 'coal survey skipped')
+    } finally {
+      nextCheck = scheduler.now() + 3000
+      // Preempted tasks normally resume. This offer was for one gap only.
+      if (ctx.aborted) setImmediate(() => {
+        if (ctx.task.status === 'paused') scheduler.cancel(ctx.task.key)
+      })
+    }
+  }
+  const task = { name, priority: PRIORITY.IDLE, idleOnly: true, outdoor: true, run: attempt }
+  scheduler.routine({ ...task, intervalMs: 3000, defaultEnabled: true,
+    due: () => scheduler.idle() && ready(), make: () => task })
+
+  api.offerTeaching = ctx => {
+    if (!ctx || ctx.aborted || ctx.task !== scheduler.running || ctx.task.name !== 'autopilot' ||
+        scheduler.tasks.length !== 1 || scheduler.focuses.length || !ready()) return false
+
+    // Keep autopilot in the queue so ensureTask cannot duplicate it and stop
+    // still parks it. Its retry is a backstop if navigation never settles.
+    const parent = ctx.task
+    const wake = () => {
+      if (parent.status === 'paused' && !ctx.aborted) parent.notBefore = 0
+    }
+    const survey = scheduler.submit({ ...task, run: async child => {
+      const cancelled = t => { if (t === parent) scheduler.cancel(child.task.key) }
+      scheduler.on('ended', cancelled)
+      try {
+        if (parent.status === 'paused' && !ctx.aborted) await attempt(child)
+      } finally {
+        scheduler.off('ended', cancelled)
+        wake()
+      }
+    } })
+    ctx.idleRetry = { status: 'retry', afterMs: 17000 }
+    // Once the loop returns, let the scheduler apply all its ordinary gates.
+    // A blocked offer expires here instead of waiting to displace later work.
+    setImmediate(() => {
+      scheduler.pump()
+      if (scheduler.running === survey) return
+      if (survey.status === 'queued') scheduler.cancel(survey.key)
+      wake()
+      scheduler.pump()
+    })
+    return true
+  }
 }
 module.exports = { install }
