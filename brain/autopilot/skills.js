@@ -223,6 +223,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     return z.noDig.some(c => Math.hypot(p.x - c.x, p.z - c.z) <= c.r) }
   const gotoBase = S.goto
   S.goto = async (goal, o = {}) => {
+    if (S.inProjectField?.()) o = { ...o, dig: false, escalate: false }
     const tg = goalXZ(goal)
     if (tg && S.zoneRefuses(tg)) { log('ZONE', 'refused goto outside the work zone ' + Math.round(tg.x) + ',' + Math.round(tg.z)); return { ok: false, why: 'outside work zone' } }
     // out of the hillclimber's shelter through a doorway first, and never an escalating go-to from inside it: at 00:45 a no-path to the mine
@@ -307,6 +308,8 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Dig a block that is in reach and in view. Returns true when it is gone.
   S.digBlock = async (b, { force = false } = {}) => {
+    // Only projectsolo's checked, visible source harvest may dig in the field.
+    if (S.inProjectField?.()) return false
     S.check()
     if (!b || S.isAir(b)) return true
     if (S.noDigAt && S.noDigAt(b.position, b.name)) { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
@@ -315,7 +318,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!force && CANT_BREAK.test(b.name) && !/^(crafting_table)$/.test(b.name)) return false
     if (!(await S.equipFor(b))) return false
     try { await bot.lookAt(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5), true) } catch {}
-    if (!S.canSee(b)) return false
+    if (!S.canSee(b) || S.inProjectField?.()) return false
     let timer = setTimeout(() => { try { bot.stopDigging() } catch {} }, 25000)
     try { await bot.dig(b, true); S.stats.dug++ } catch (e) { return false } finally { clearTimeout(timer) }
     S.check()
@@ -511,6 +514,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     return false
   } catch { return false } }
   S.placeAgainst = async (ref, face, itemName, opts = {}) => {
+    if (S.inProjectField?.() && (itemName === 'chest' || !canSpend(itemName, 1))) return false
     if (/^torch$/.test(itemName || '') && ref && ref.position && face && S.torchCrowded(ref.position.plus(face))) return false
     if (/^torch$/.test(itemName || '') && ref && ref.position && face && S.isShaftCell && S.isShaftCell(ref.position.plus(face))) return false
     // never a torch on the mob farm's spawning platform: one torch lights the whole 17-wide room and nothing spawns there (see S.noTorchAt)
@@ -526,6 +530,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!bot.heldItem || bot.heldItem.name !== itemName) { log('PLACE_FAIL', `${itemName}: not in hand (holding ${bot.heldItem ? bot.heldItem.name : 'nothing'})`); return false }
     try { await bot.lookAt(v(ref.position.x + 0.5 + face.x * 0.5, ref.position.y + 0.5 + face.y * 0.5, ref.position.z + 0.5 + face.z * 0.5), true) } catch {}
     if (!bot.heldItem || bot.heldItem.name !== itemName) return false
+    if (S.inProjectField?.() && (itemName === 'chest' || !canSpend(itemName, 1))) return false
     // forced look (placeBlock's default turns the head over several ticks)
     try { if (typeof bot._placeBlockWithOptions === 'function') await bot._placeBlockWithOptions(ref, face, { forceLook: true, swingArm: 'right', ...(opts.half ? { half: opts.half } : {}) }); else await bot.placeBlock(ref, face); return true } catch (e) { log('PLACE_FAIL', `${itemName}: ${e.message}`); return false }
   }
@@ -569,6 +574,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
   S.placed = []
   S.placeWork = async (itemName) => {
+    if (S.inProjectField?.()) return null
     const b = (S.skyVisible() ? await S.placeNear(itemName) : await S.placeInNiche(itemName)) || (await S.placeNear(itemName))
     if (b) S.placed.push({ name: itemName, pos: b.position.clone() })
     return b
@@ -599,6 +605,17 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // craft(name, count): make sure the bag has at least `count` of the item, crafting intermediates (planks, sticks, ...) as needed.
+  // Check the actual recipe at every dispatch, including retries and recursive
+  // ingredients. A different wood variant can be selected after the walk.
+  function canSpend(name, qty) {
+    const held = S.projectBill()[name] || 0
+    return !held || S.count(name) >= held + qty
+  }
+  function craftBatch(recipe, times, table) {
+    if (S.inProjectField?.() && recipe.delta.some(d => d.count < 0 &&
+      !canSpend(mcData.items[d.id].name, -d.count * times))) throw Error('reserved project ingredients')
+    return bot.craft(recipe, times, table)
+  }
   S.craft = async (name, count = 1, { noTable = false, depth = 0 } = {}) => {
     const item = mcData.itemsByName[name]
     if (!item) return false
@@ -637,7 +654,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         // the planned recipe may name a different plank/log variant than the bag now holds ("missing ingredient"): re-resolve against the real inventory
         const live = bot.recipesFor(item.id, null, 1, useTable || null)
         if (live.length) { const lr = live[0]; const per = lr.result.count || 1; r = lr; times = Math.ceil((count - S.count(name)) / per) }
-        try { await bot.craft(r, times, useTable) } catch (e0) {
+        try { await craftBatch(r, times, useTable) } catch (e0) {
           // the inventory view lags a moment after the previous craft ("missing ingredient" with the items in the bag): wait, re-resolve, craft one batch at a time
           let e = e0
           if (/missing ingredient/i.test(String(e0.message))) {
@@ -646,7 +663,7 @@ module.exports = function makeSkills({ bot, api, log }) {
               await S.wait(600)
               const lv = bot.recipesFor(item.id, null, 1, useTable || null)
               if (!lv.length) break
-              try { await bot.craft(lv[0], 1, useTable); made++ } catch (e2) { e = e2; break }
+              try { await craftBatch(lv[0], 1, useTable); made++ } catch (e2) { e = e2; break }
             }
             if (made) e = null
           }
@@ -656,7 +673,7 @@ module.exports = function makeSkills({ bot, api, log }) {
             const tb = await S.ensureTable()
             if (!tb) throw e
             if (!reachOk(tb)) await S.goto(new goals.GoalLookAtBlock(tb.position, bot.world, { reach: 3.5 }), { ms: 20000 })
-            await bot.craft(r, times, tb)
+            await craftBatch(r, times, tb)
           } else throw e
           }
         }
@@ -710,9 +727,10 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
   S.fuelPlan = (n = 1, { keepLogs = 0 } = {}) => { // what to burn: junk wooden tools when they cover the job (that uses them up), then coal/charcoal, planks, logs
     const inv = {}; for (const it of bot.inventory.items()) inv[it.name] = (inv[it.name] || 0) + it.count
+    if (S.inProjectField?.()) for (const [name, qty] of Object.entries(S.projectBill())) inv[name] = Math.max(0, (inv[name] || 0) - qty)
     try { const j = (S.junk ? S.junk() : []).filter(i => /^wooden_/.test(i.name)); if (j.length && j.length >= n) return { name: j[0].name, per: 1, have: j.filter(i => i.name === j[0].name).length } } catch {}
     for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
-    for (const n of Object.keys(inv)) if (PLANK_RE.test(n)) return { name: n, per: 1.5, have: inv[n] }
+    for (const n of Object.keys(inv)) if (inv[n] && PLANK_RE.test(n)) return { name: n, per: 1.5, have: inv[n] }
     for (const n of Object.keys(inv)) if (LOG_RE.test(n) && !/stripped/.test(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
     return null
   }
@@ -722,6 +740,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (n <= 0) return 0
     const fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
     const furnaceBlock = await S.ensureFurnace(); if (!furnaceBlock) return 0
+    if (S.inProjectField?.() && (!canSpend(input, n) || S.projectBill().glass)) return 0
     S.closeWindows()
     let f
     try { f = await bot.openFurnace(furnaceBlock) } catch (e) { log('FURNACE_OPEN_FAIL', e.message); return 0 }
@@ -734,7 +753,10 @@ module.exports = function makeSkills({ bot, api, log }) {
       try { const fi = f.fuelItem(); if (fi && fi.name !== fuel.name) await f.takeFuel() } catch {}
       const need = Math.ceil(n / fuel.per)
       const fuelItem = mcData.itemsByName[fuel.name]
-      await f.putFuel(fuelItem.id, null, Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have))
+      const qty = Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have)
+      if (S.inProjectField?.() && !canSpend(fuel.name, qty)) return 0
+      await f.putFuel(fuelItem.id, null, qty)
+      if (S.inProjectField?.() && !canSpend(input, n)) return 0
       await f.putInput(inItem.id, null, n)
       // the nominal time (10 s an item) and on while the output keeps growing: on a lagging server 8 raw iron gave 1 ingot in the
       // nominal 99 s and the rest went back to the bag (17:04); give up only after 30 s with no new item, or three times the nominal time
@@ -1075,6 +1097,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         for (const want of items || []) {
           const have = bot.inventory.items().filter(i => i.name === want.name)
           let left = want.count > 0 ? want.count : Infinity
+          if (S.inProjectField?.()) left = Math.min(left, S.count(want.name) - (S.projectBill()[want.name] || 0))
           for (const it of have) { if (left <= 0) break; const n = Math.min(it.count, left); try { await box.deposit(it.type, null, n); moved += n; left -= n } catch { break } S.check() }
         }
         await S.wait(250)

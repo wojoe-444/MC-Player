@@ -1402,7 +1402,7 @@ module.exports = function plan(G, S, M, api, log) {
     const filler = () => (S.items().find(i => cobbleRe.test(i.name)) || S.items().find(i => FILL.test(i.name)) || {}).name
     const have = () => S.items().filter(i => FILL.test(i.name)).reduce((n, i) => n + i.count, 0)
     // building stone from the bot's own chests only: the ones it placed itself (the house rules allow only crop food from shared chests)
-    if (have() < 48) {
+    if (!S.inProjectField?.() && have() < 48) {
       const own = (st.placed || []).filter(q => q[3] === 'chest').map(q => v(q[0], q[1], q[2])).filter(p => p.distanceTo(home()) < 16 && /chest/.test((S.block(p) || {}).name || ''))
       for (const cp of own) {
         if (S.eye().distanceTo(cp.offset(0.5, 0.5, 0.5)) > 4.2) await S.goto(new goals.GoalNear(cp.x, cp.y, cp.z, 2), { dig: false, ms: 30000 })
@@ -1474,10 +1474,14 @@ module.exports = function plan(G, S, M, api, log) {
   steps.splice(Math.max(0, steps.findIndex(s => s.id === 'eat') + 1), 0, { id: 'rebed', budget: 90000, cool: 30000, need: () => {
     if (!st.home || Array.isArray(st.moveHome)) return false; const hb = S.block(v(...st.home)); return !!hb && !/_bed$/.test(hb.name) && bot.health > 6 }, run: async () => {   // (not while moving house: the bed is on its way)
     const h = v(...st.home)
+    // In the field only replace a carried bed on clear ground, on foot.
+    const field = S.inProjectField?.()
+    if (field && !S.items().some(i => /_bed$/.test(i.name))) return false
     if (!S.items().some(i => /_bed$/.test(i.name)) && Date.now() - (st.bedGivenAt || 0) > 120000) { st.bedGivenAt = Date.now(); api.say(`/give ${bot.username} white_bed 1`); await new Promise(r => setTimeout(r, 2500)) }
     if (!S.items().some(i => /_bed$/.test(i.name))) return false
     // far away (respawned at world spawn without a bed): teleport, the walk would eat the whole step
     const r = S.dist(h) > 48 ? { ok: false } : await S.goto(new goals.GoalNear(h.x, h.y, h.z, 2), { dig: false, ms: 40000, maxMs: 60000 })
+    if (field && (!r.ok || !S.block(h) || !S.isAir(S.block(h)))) return false
     if (!r.ok) { api.say(`/tp ${bot.username} ${h.x} ${h.y} ${h.z - 2}`); await new Promise(r => setTimeout(r, 2500)) }
     const hb = S.block(h); if (hb && !S.isAir(hb) && !/_bed$/.test(hb.name)) await S.mine(hb, { dig: false })
     let fl = S.block(h.offset(0, -1, 0))
@@ -1488,7 +1492,7 @@ module.exports = function plan(G, S, M, api, log) {
       // the bed may extend the other way: home is whichever bed cell is now at or next to the spot
       const cell = [h, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => h.offset(x, 0, z))].find(p => { const b = S.block(p); return b && /_bed$/.test(b.name) })
       if (cell) { st.home = [cell.x, cell.y, cell.z]; G.save() }
-      api.say(`/spawnpoint ${bot.username} ${st.home[0]} ${st.home[1]} ${st.home[2]}`)
+      if (!field) api.say(`/spawnpoint ${bot.username} ${st.home[0]} ${st.home[1]} ${st.home[2]}`)
       st.rebeds = (st.rebeds || 0) + 1
     }
     note(`rebed: home bed was gone, ${ok ? 'put a bed back at ' + st.home.join(',') + ' and reset the respawn point' : 'could not place the bed yet'}`)
@@ -1982,5 +1986,13 @@ module.exports = function plan(G, S, M, api, log) {
   try { for (const f of ['./whimsy', './interests', './vista']) delete require.cache[require.resolve(f)]; G.steps.push(require('./whimsy')(G, S, M, api, log)) } catch (e) { log('PLAN', 'whimsy not loaded: ' + e.message) }
   // Keep survival and sleep ahead. The field step yields explicitly when whimsy's slot is open.
   if (G.projects?.soloStep) G.steps.splice(at('pursue'), 0, G.projects.soloStep)
+  // Also protect direct calls and steps retained across a change of project.
+  if (G.allowedStep) for (const step of G.steps) {
+    const run = step.run
+    step.run = async function (...args) {
+      if (!G.allowedStep(step.id)) return false
+      return run.apply(this, args)
+    }
+  }
   log('PLAN', 'survival processes loaded: ' + G.steps.map(s => s.id).join(' > '))
 }

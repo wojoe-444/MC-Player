@@ -266,6 +266,17 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
       return [nx.leaf.item, nx.leaf.qty]
     } catch (e) { X.fault(e); return null }
   }
+  // Reservations survive a temporarily ineligible step, a missing permit and
+  // a restart. Only the executor below can turn a reservation into authority.
+  function soloRoots() {
+    if (process.env.AUTOPILOT_PROJECT_EXECUTE !== 'on' || X.mode() !== 'on') return []
+    load()
+    return P.liveProjects(graph).filter(p => !p.agents.length && (!p.owner || p.owner === identity().player))
+      .map(p => graph.nodes[p.root]).filter(Solo.physical)
+  }
+  X.inField = () => soloRoots().length > 0
+  X.fieldBill = () => Solo.supplies(S, soloRoots())
+
   // A solo permit cannot assign joint work, move a site or replace the graph's approvals.
   X.soloStep = Solo.make(G, S, () => {
     if (X.mode() !== 'on' || bot.game.dimension !== 'overworld') return null
