@@ -147,6 +147,7 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 22. **Bind the verdict to the change.** Declare the trials first. Keep the evaluator outside the proposed patch. Check the exact parent and candidate again at staging, then verify the restored revision on every hold. Separate retained-memory trials from source changes.
 
 23. **Charge an attempt before starting it.** Commit the observations and the new checkpoint together. After a crash, retry from the last committed input and keep the interrupted attempt in the denominator for costs.
+24. **Test the boundary between steps.** Replay the last verified action and the first failed one together. Check the physical result before advancing, bound corrective actions, and preserve receipts for work already completed.
 
 ## What went wrong
 
@@ -154,6 +155,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| In [#446](../OFFLINE-IRON-446-RECOVERY.md) a repaired ladder was followed by a failed drop and two long waits at the entrance. | Being in the right cell still permits contact with an edge. Two such positions reproduced the stalls offline. | Short movement pulses released both simulated contacts. An unchanged jam yielded to other work. World validation remains open. | Check progress and arrival separately. A successful repair proves only the repair. |
 | In the [#470 synthetic interruption test](../LEARNING-TRIAL.md), a worker exited after creating a world directory. | A new directory can outlive its writer without a usable checkpoint. | The ledger kept the old input, charged the attempt and required explicit resume. | Recover from verified commits, never directory order. |
 | In the [#468 sandbox](../REPAIR-GATE.md), six winning seeds survived a missing trial. A different six-win change would take stock without permission. | A score counts the observations it receives. It cannot prove coverage or permission. | Compare against a fixed manifest, check rules independently and restore the parent on either failure. | Require complete evidence and authority before acting on an improvement. |
 | In the #467 simulations, waiting stopped every missing-tool failure without producing iron. Fetching iron passed the milestone every time and the original failure still returned. | A wait can silence a symptom. A one-time workaround can leave its cause intact. | Keep the unchanged policy as a paired control. Score verified inventory at the deadline and check recurrence separately over the whole window. | Require both progress and persistence before claiming a repair. |

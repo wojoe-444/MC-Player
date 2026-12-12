@@ -204,10 +204,55 @@ module.exports = function ladder(bot, S, goals, v, log) {
     } catch {} finally { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
     return L.inColumn(sh)
   }
+  const safeLanding = c => {
+    const floor = c.offset(0, -1, 0)
+    return solid(floor) && S.block(floor)?.name !== 'magma_block' && !liquidNear(floor) && !liquidNear(c)
+  }
+  // A centre within 0.2 can still straddle a branch floor or stand on
+  // the ladder plate. Aim halfway across the usable width (0.30..0.5125
+  // for an east wall). Release between pulses so gravity can take over.
+  async function slide(sh, target, ms, drop = false) {
+    const [x, , z] = sh.entry, [dx, dz] = sh.wall || [1, 0]
+    const end = Date.now() + ms
+    let best = bot.entity.position.y, since = Date.now(), pulses = 0
+    bot.clearControlStates()
+    try {
+      while (Date.now() < end && L.inColumn(sh)) {
+        S.check()
+        const p = bot.entity.position
+        if (drop ? Math.floor(p.y) <= target : p.y <= target + 0.1) break
+        if (best - p.y >= 0.2) { best = p.y; since = Date.now() }
+        if (Date.now() - since >= 500) {
+          const below = v(x, Math.floor(p.y) - 1, z)
+          const clear = () => {
+            const b = S.block(below)
+            return b && (drop ? S.isAir(b) && safeLanding(below) : b.name === 'ladder' && !liquidNear(below))
+          }
+          if (++pulses > 3 || !clear()) break
+          bot.clearControlStates()
+          const aim = v(x + 0.5 - dx * 0.1, p.y + 1.6, z + 0.5 - dz * 0.1)
+          if (Math.hypot(aim.x - p.x, aim.z - p.z) > 0.04) {
+            await bot.lookAt(aim, true)
+            S.check()
+            if (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== below.y + 1 || !clear()) break
+            bot.setControlState('forward', true)
+            await S.wait(50)
+            bot.clearControlStates()
+          }
+          since = Date.now()
+        }
+        await S.wait(50)
+      }
+    } finally { bot.clearControlStates() }
+  }
   L.rideTo = async (sh, y, ms = 40000) => {
     // not in the column yet (or drifted out of it since the caller's check): step in first, a failed step ends the ride, logged
     if (!L.inColumn(sh) && !(await L.enterColumn(sh))) { log('LADDER', 'rideTo y' + y + ': could not get into the column from ' + bot.entity.position.floored()); return false }
     if (!L.inColumn(sh)) return false
+    if (sh.expedition && bot.entity.position.y > y + 0.2) {
+      await slide(sh, y, ms)
+      return L.inColumn(sh) && Math.floor(bot.entity.position.y) === y
+    }
     await L.centre(sh)
     const w = sh.wall || [1, 0], t0 = Date.now(), at = () => bot.entity.position.y
     try {
@@ -300,12 +345,13 @@ module.exports = function ladder(bot, S, goals, v, log) {
     // Between the break and placement the player is one below the last
     // confirmed rung. Walking to that rung can't work until the gap is fixed.
     const inGap = () => expedition && into && L.inColumn(sh) && Math.floor(bot.entity.position.y) === entry.y - 1
-    if (!inGap()) await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 30000, escalate: false })
+    const atRung = expedition && into && L.inColumn(sh) && Math.floor(bot.entity.position.y) === entry.y
+    if (!inGap() && !atRung) await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 30000, escalate: false })
     if (expedition) {
       await S.wait(250)
       if (inGap()) {
         const gap = entry.offset(0, -1, 0)
-        if (!await secureRung(sh, gap)) return null
+        if (!safeLanding(gap) || !await secureRung(sh, gap)) return null
         entry = gap
         sh.bottom = [entry.x, entry.y, entry.z]
         sh.end = 'in progress'; sh.at = Date.now(); L.putShaft(sh)
@@ -344,7 +390,10 @@ module.exports = function ladder(bot, S, goals, v, log) {
         }
         if (!dug) { why = 'could not dig y' + (y - 1); break }
       }
-      const t0 = Date.now(); while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) await sleep(100)
+      if (expedition) await slide(sh, y - 1, 3000, true)
+      else {
+        const t0 = Date.now(); while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) await sleep(100)
+      }
       if (Math.floor(bot.entity.position.y) > y - 1) { why = 'did not drop'; break }
       y -= 1
       if (!(expedition ? await secureRung(sh, below) : await hang(below, wall))) { why = 'ladder would not hang at y' + y; break }
