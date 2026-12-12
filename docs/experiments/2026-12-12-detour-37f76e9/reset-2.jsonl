@@ -1,0 +1,15 @@
+{"kind":"ready","obstacles":{},"routes":{},"world":"campaign:1f662a7184ed7370:1","player":"ozogo444","segments":[],"t":0}
+{"kind":"sample","action":"probe","pos":[-27.5,64,0.5],"during":true,"t":0.0006669000000001688}
+{"kind":"dispatch","n":1,"waypoint":[28,64,0],"stage":"plain","t":0.08536040000000139}
+{"kind":"sample","action":"probe","pos":[-26.144839418639123,64,0.49999999999977585],"during":true,"t":0.46101650000000155}
+{"kind":"sample","action":"probe","pos":[-23.347591278363915,64,0.49999999999940226],"during":true,"t":0.9134595000000009}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"during":true,"t":1.3692707000000008}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"during":true,"t":1.8346962000000022}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"during":true,"t":2.285588100000001}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"during":true,"t":2.7424136}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"during":true,"t":3.1960849000000016}
+{"kind":"settled","n":1,"ok":false,"err":"no path","t":3.2463019000000024}
+{"kind":"decision","prior":0,"hits":1,"from":[-22.5,64,0.49999999999932754],"plain":"no path","stats":{"mode":"on","considered":1,"notRecurring":1,"cooling":0,"noRoute":0,"missing":0,"late":0,"shadow":0,"tried":0,"arrived":0,"replans":0,"invalidated":0,"handedBack":0,"last":{"why":"first time: the normal way","at":1797055701867,"hits":1}},"t":3.2483496000000014}
+{"kind":"done","action":"probe","ok":false,"err":"aborted","verified":[],"obstacles":{"-2,0>2,0":{"n":1,"first":1797055701866,"from":[-22,64,0],"to":[28,64,0],"last":1797055701866,"err":"no path"}},"routes":{},"t":3.2491501000000027}
+{"kind":"sample","action":"probe","pos":[-22.5,64,0.49999999999932754],"t":3.6499773000000024}
+{"kind":"obstacle","edge":"A-B","outcome":"blocked","why":"aborted","t":3.650194300000003}

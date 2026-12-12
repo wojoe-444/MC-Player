@@ -20,6 +20,10 @@ node --test test/offline.experience.test.js                  40 tests, about 40 
 Opt-in and standalone: `bed.js`, the scenarios, the curriculum file, the run cache and the deployer's verdict history do not know it exists (a test pins that `bed.js` and the files the bot and the bed run from are
 unchanged since the base commit). It is not level 4 of `curriculum.js` because a level-4 trial cannot start from a fresh fixture: it starts from a *checkpoint with a history*, which is what a campaign (#452) is.
 
+## Opt-in recurring obstacle challenge
+
+See [the pocket protocol](DETOUR.md) for the separate development command, qualification rules and evidence. The original wall command below remains the controlled follower test.
+
 ## One disposable Minecraft route pair
 
 Use the committed checkout with the offline bed already set up. For a worktree without dependencies, supply the main checkout's node_modules directory.
