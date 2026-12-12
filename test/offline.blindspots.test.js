@@ -230,3 +230,36 @@ test('the code fingerprint does not depend on line endings', () => {
     assert.notEqual(C.codeFingerprint(root), lf, 'a real change still changes it')
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test('replay restores globals even when the player throws during boot', async () => {
+  const random = Math.random, now = Date.now
+  const before = [process.env.AUTOPILOT_RETRY, process.env.BOT_REGISTRY]
+  await assert.rejects(Sim.play(D.scenario(), { playerRandom: () => { throw new Error('boot failed') } }), /boot failed/)
+  assert.strictEqual(Math.random, random)
+  assert.strictEqual(Date.now, now)
+  assert.deepStrictEqual([process.env.AUTOPILOT_RETRY, process.env.BOT_REGISTRY], before)
+})
+
+test('replay rejects persistent checkpoint failures, including final disposal', async () => {
+  const rename = fs.renameSync
+  try {
+    fs.renameSync = function (src, dest) {
+      if (path.basename(dest) === 'autopilot-retry.json') throw Object.assign(new Error('locked'), { code: 'EPERM' })
+      return rename(src, dest)
+    }
+    const scn = D.scenario()
+    scn.steps = scn.steps.filter(s => s.id === 'storage')
+    await assert.rejects(Sim.play(scn, { maxSteps: 1 }), /checkpoint save failed: EPERM/)
+  } finally { fs.renameSync = rename }
+})
+
+test('a missing retry checkpoint after a restart invalidates replay', async () => {
+  const read = fs.readFileSync
+  try {
+    fs.readFileSync = function (file, ...args) {
+      if (path.basename(file) === 'autopilot-retry.json') throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return read(file, ...args)
+    }
+    await assert.rejects(Sim.play(D.scenario(), { restartEveryMs: MIN }), /retry checkpoint lost at restart 1/)
+  } finally { fs.readFileSync = read }
+})

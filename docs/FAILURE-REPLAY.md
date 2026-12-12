@@ -76,8 +76,11 @@ not already a capture store and not empty is never adopted.
 **Rebuild.** `rebuild` turns a capture into a scenario: a start state, the picker's step list (supplied, or inferred from the history), what each step does when run (the evaluator's physics when the capture carries them, otherwise inferred from the
 attempts), the retry/mission switches, a horizon. **A rebuilt scenario is a hypothesis about the failure, not the failure.** The report says which parts were supplied and which inferred (`scenario.provenance`, `scenario.notes`).
 
-**Simulator.** The real picker runs on a plain-object world with a fake clock (a few hundred picks for three hours). Since #469 `play(..., { restartEveryMs })` can play the horizon as campaign segments: the brain is disposed and rebuilt from its own state folder each time, the world, clock and ledger carry on (default 0: one segment, as before). Each run of a step costs a seeded, jittered time, so repeats are different clocks over one world. `Date.now`, two environment
-variables and the temp folder are restored on every path, including a failure before the run starts (a test found that this was not so at first).
+**Simulator.** The real picker runs on a plain-object world with a fake clock. With `restartEveryMs` the simulator rebuilds the brain from its state folder between segments. The world, clock, ledger and random streams continue. Zero means a single segment.
+
+Step costs keep the original Mulberry stream seeded with `seed`. Player choices such as leash targets use another stream seeded with `seed ^ 0x9e3779b9`. An extra walk can change the schedule without consuming duration draws. For sensitivity tests, `play` accepts a `playerRandom` function. Use fresh fixtures and run serially in each process. The simulator restores `Date.now`, `Math.random` and both environment variables even on exceptions and attempts to remove its temporary directory.
+
+Replay rejects reported retry layer errors and missing or discarded checkpoints when an initialized retry layer reloads after restart. A valid checkpoint can restore zero holds. The evaluator still measures the symptom from the ledger. See the [E1 investigation](experiments/retry-445-replay.md).
 
 **Symptoms** (`replay-oracle.js`), both documented failures of this project:
 

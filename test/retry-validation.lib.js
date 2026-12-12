@@ -176,9 +176,9 @@ function chore(ledger, step, from, to) {
 }
 
 // plays one world on one seed -> { ledger, reachedHorizon, restarts, leaks }
-async function play(policy, w, { seed, horizonMs, restartEveryMs = 0 }) {
+async function play(policy, w, { seed, horizonMs, restartEveryMs = 0, playerRandom }) {
   const Sim = sim(policy)
-  const r = await Sim.play({ ...w.scenario, horizonMs }, { seed, restartEveryMs, maxSteps: Math.ceil(horizonMs / MIN) * 40 })
+  const r = await Sim.play({ ...w.scenario, horizonMs }, { seed, playerRandom, restartEveryMs, maxSteps: Math.ceil(horizonMs / MIN) * 40 })
   const note = r.notes.find((x) => x && 'reachedHorizon' in x) || {}
   return { ledger: r.ledger, reachedHorizon: !!note.reachedHorizon, restarts: note.restarts || 0, leaks: r.boundary.leaks.length }
 }

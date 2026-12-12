@@ -415,3 +415,40 @@ test('a failed sighting stays spent through expiry and restart, even when the ne
     assert.equal(r.retry.holds('wood'), null)
   })
 })
+
+test('a persistent checkpoint read error leaves the original intact, including on dispose', async () => {
+  const a = await solo({ steps: ironNeedsPickaxe }, async r => { r.on(); await r.G.step() })
+  const file = a.api.statePath('autopilot-retry.json'), original = fs.readFileSync(file)
+  const read = fs.readFileSync
+  let attempts = 0
+  try {
+    fs.readFileSync = function (src, ...args) {
+      if (src === file) { attempts++; throw Object.assign(new Error('locked'), { code: 'EACCES' }) }
+      return read(src, ...args)
+    }
+    await solo({ steps: ironNeedsPickaxe, dir: a.dir, clock: a.clock }, async r => {
+      r.on(); await r.G.step()
+      assert.equal(r.count('iron'), 1, 'the picker fails open')
+      assert.deepEqual(r.retry.status().lastLoad, { readError: 'EACCES' })
+    })
+  } finally { fs.readFileSync = read }
+  assert.equal(attempts, 2)
+  assert.deepEqual(fs.readFileSync(file), original)
+  assert.ok(!fs.existsSync(file + '.corrupt'))
+})
+
+test('one sharing violation during checkpoint replacement does not lose the new hold', async () => {
+  await solo({ steps: ironNeedsPickaxe }, async r => {
+    const rename = fs.renameSync
+    let attempts = 0
+    try {
+      fs.renameSync = function (src, dest) {
+        if (dest === r.api.statePath('autopilot-retry.json') && ++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+        return rename(src, dest)
+      }
+      r.on(); await r.G.step()
+      assert.equal(attempts, 2)
+      assert.equal(r.file().policy.keys[0].step, 'iron')
+    } finally { fs.renameSync = rename }
+  })
+})
