@@ -238,6 +238,19 @@ A log is not a memory. `brain/memory/consolidate` folds the journal into four sm
 *Minecraft-specific:* the subject names (`route:a->b`, `site:x`, `step:mine`), the nearest-named-place placement (48 blocks, overworld) and the journal kinds are this game's; the rules above are not.
 
 **Proven vs unproven.** Proven (fixtures, fake clock, real checkpoint store on synthetic folders): items 1 to 8 as tests. Unproven: any effect on play (nothing reads the lessons to decide yet; #445 and #453), an isolated-bed run, real producers (only `result`, `death` and `alarm` events exist today, so `why` of a real run is mostly `unknown`), and whether the half-lives and the three-failure rule are right.
+## Two agents in one world (2026-12-11, issue #461)
+
+Adding a second actor to a harness built for one is mostly about **what must stay separate** and **what one actor's trouble must not do to the other**. Ozo and Smeo now play one campaign world (offline, localhost), each with its own account, folder, process, bag and memory. What the work taught:
+
+1. **Isolation is a check that runs before the actors start, not a convention (transferable).** `assertIsolated` throws if two agents would share a folder, an account name or a private path, or if an environment holds a credential-like variable; `findSecrets` throws if a folder holds a sign-in file. A refactor that later forgets a path fails at start, not as a quiet leak.
+2. **Key the identity by the thing that differs, share the thing that does not (transferable, Minecraft-flavoured).** One world id for the pair, a player id per bot: each memory file name is a function of both, so one folder can never hold, or be read as, the other's map. The resume check also fails if another player's file turns up in a folder.
+3. **Verify per actor, so one cannot hide behind the other (transferable).** The first-moment resume check is one bag check per agent, named after it. A pooled check ("a bag was restored") would pass with one agent reset.
+4. **The supervisor of N actors is its own small, injectable unit (transferable).** Spawn and kill are parameters, so "restart only Smeo; Ozo's pid, folder and sampling are unchanged" is a unit test with fake processes, and the real run only has to confirm it (it did: pids, sampling gaps, bag before and after).
+5. **Judge each actor by its own record, and say what is shared (transferable).** Per-player stats, flags and samples are the player's; block counts and probes are the world's and credit both. The write-up lists that as a gap rather than pretending the split is clean.
+6. **A role-blind scenario scores a role-specific actor unfairly (Minecraft, but general).** The grove scenario's checks are Ozo's job; Smeo (an assistant) fails them by design. Per-player scoring needs per-role checks before it can compare the two.
+7. **Do not tie a long run to the call that starts it.** My own smoke's second segment died when its shell call timed out. The bed's guard, stale-lock handling and "previous segment did not finish" log made that a recoverable non-event, which is the best argument for having built them.
+
+**Proven vs unproven.** Proven on a real server: two bots concurrent for 3 min, distinct accounts and memory files, resume with all six checks (two bags, clock, terrain, two memories), a restart of one bot with the other untouched, a deliberate abort that tore down both bots and kept the previous checkpoint. Unproven: anything longer than a few minutes, any role-aware scenario, cooperation (that is #462 onward), and the real (non-injected) guard against Walter's client with two bots.
 
 ## Caps and budgets
 

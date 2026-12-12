@@ -54,6 +54,7 @@ const crafted = (ctx, id) => ((ctx.stats && ctx.stats['minecraft:crafted']) || {
 const firstT = (ctx, pred) => { const s = ctx.samples.find(pred); return s ? s.t : null }
 const flagCount = (ctx, re) => (ctx.flags || []).filter(f => re.test(f.kind || '')).length
 const check = (id, ok, value, want) => ({ id, ok: !!ok, value, want })
+const worldCheck = (ctx, ...args) => ctx.multiplayer ? { ...check(...args), scope: 'world' } : check(...args)
 const near = (s, x, z, r) => s.pos && Math.hypot(s.pos[0] - x, s.pos[2] - z) <= r
 
 // a home: bed, crafting table, furnace and a chest on the grass east of the spawn (the bot finds a bed within 64 blocks and makes it home)
@@ -73,12 +74,12 @@ const scenarios = [
       const t = treesLeft((ctx.world || LEGACY).grove, ctx.probes), partial = t.filter(x => x.partial).length, floating = t.filter(x => x.floating).length
       return [
         check('got a log', has(ctx, /_log$/), has(ctx, /_log$/), true),
-        check('crafting table', crafted(ctx, 'crafting_table') || has(ctx, /^crafting_table$/) || (ctx.placed['minecraft:crafting_table'] || 0) > 0, true, true),
+        check('crafting table', crafted(ctx, 'crafting_table') || has(ctx, /^crafting_table$/) || (!ctx.multiplayer && (ctx.placed['minecraft:crafting_table'] || 0) > 0), true, true),
         check('wooden pickaxe', crafted(ctx, 'wooden_pickaxe') || has(ctx, /^wooden_pickaxe$/), crafted(ctx, 'wooden_pickaxe'), true),
         check('stone pickaxe', crafted(ctx, 'stone_pickaxe') || has(ctx, /^stone_pickaxe$/), crafted(ctx, 'stone_pickaxe'), true),
-        check('trees left half felled', partial <= 1, partial, '<= 1 (the one it is on when time is up)'),
-        check('floating logs', floating === 0, floating, 0),
-        check('new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
+        worldCheck(ctx, 'trees left half felled', partial <= 1, partial, '<= 1 (the one it is on when time is up)'),
+        worldCheck(ctx, 'floating logs', floating === 0, floating, 0),
+        worldCheck(ctx, 'new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
         check('deaths', ctx.deaths === 0, ctx.deaths, 0)
       ]
     }
@@ -124,7 +125,7 @@ const scenarios = [
         check('went down', deepest <= 50, Math.round(deepest), '<= 50'),
         check('raw iron', firstIron != null || minedIron, firstIron != null ? `at ${Math.round(firstIron)} s` : minedIron, true),
         check('back on the surface after the iron', back, back, true),
-        check('new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
+        worldCheck(ctx, 'new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
         check('deaths', ctx.deaths === 0, ctx.deaths, 0)
       ]
     }
@@ -181,7 +182,7 @@ const scenarios = [
         check('step ping-pong (A,B,A,B in 10 min)', pingPong === 0, pingPong, 0),
         check('oscillating flags', flagCount(ctx, /oscillat/) === 0, flagCount(ctx, /oscillat/), 0),
         check('standing still outside free time', ctx.stallPct <= 50, ctx.stallPct, '<= 50%'),
-        check('new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
+        worldCheck(ctx, 'new pillars left standing', ctx.newPillars.length === 0, ctx.newPillars.length, 0),
         check('deaths', ctx.deaths === 0, ctx.deaths, 0)
       ]
     }

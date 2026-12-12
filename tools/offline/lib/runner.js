@@ -1,6 +1,8 @@
 // One scenario run: a fresh flat world on the bed's own localhost server, the stage built over RCON, the real bot (join.js + brain/ of the code under test, forced
 // to offline auth and to this server by tools/bench/offline-preload.js) let loose for the scenario's minutes, then judged from the server's side.
 // It stops at once, and calls the run aborted, if Walter's game or a live bot starts while it runs. It kills only the processes it started.
+// Two agents (issue #461, a campaign only): each bot has its own offline account, its own folder (profile, state, logs, memory, shared files) and its own process; they play at the same
+// time in one world, are sampled and scored one by one, and one can be restarted without touching the other (lib/supervisor.js). One agent is exactly what it always was.
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -15,9 +17,11 @@ const C = require('./code')
 const Fx = require('./fixture')
 const Stg = require('./stages')
 const CI = require('./campaign-identity')
+const Ag = require('./agents')
+const { createSupervisor } = require('./supervisor')
 const { generatorSettings, SURF, R } = require('../scenarios')
 
-const NAME = 'OzoOffline'                // an offline-mode name: never one of the bots' Microsoft accounts
+const NAME = Ag.SINGLE_NAME             // an offline-mode name: never one of the bots' Microsoft accounts (the name of a single-bot run; two bots each have their own, lib/agents.js)
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return d } }
@@ -26,13 +30,13 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 
 // sharedDir (a campaign only): where the brain's shared files live. A disposable run keeps them in the run folder and drops them with it; a campaign puts them inside the bot's own state
 // folder, so they are checkpointed and restored with the bot's memory (placed blocks, ledgers) instead of starting empty on every resume.
-function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null } = {}) {
+function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
-  return { ...env, BOT_WORLD_ID: campaign ? `campaign:${campaign.id}:${campaign.epoch}` : `offline:${path.basename(runDir)}`, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+  return { ...env, BOT_WORLD_ID: campaign ? `campaign:${campaign.id}:${campaign.epoch}` : `offline:${path.basename(runDir)}`, MC_EMAIL: name, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: name, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
     // brain/survival's harness resets a night-start life to day with "/time set 1000" (Walter's exception, join.js). The bed's bot is not op, so the server refuses
     // it anyway; switching it off keeps a night scenario a night and the bot's log free of refused commands.
     SURVIVAL_TIME_RESET: '0',
@@ -46,10 +50,10 @@ function startBot(botDir, env) {
 }
 function killTree(child) { try { if (child && child.pid && child.exitCode == null) { if (process.platform === 'win32') cp.execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-child.pid) } } catch { /* gone */ } }
 
-async function sampleOnce(rc) {
-  const g = async (what) => { try { const r = await rc.cmd(`data get entity ${NAME} ${what}`); return /No entity|Found no/.test(r) ? null : r } catch { return null } }
+async function sampleOnce(rc, who = NAME) {
+  const g = async (what) => { try { const r = await rc.cmd(`data get entity ${who} ${what}`); return /No entity|Found no/.test(r) ? null : r } catch { return null } }
   const pos = await g('Pos'); if (!pos) return null
-  const [inv, hp, food, dm, dth] = [await g('Inventory'), await g('Health'), await g('foodLevel'), await rc.cmd('time query daytime').catch(() => ''), await rc.cmd(`scoreboard players get ${NAME} deaths`).catch(() => '')]
+  const [inv, hp, food, dm, dth] = [await g('Inventory'), await g('Health'), await g('foodLevel'), await rc.cmd('time query daytime').catch(() => ''), await rc.cmd(`scoreboard players get ${who} deaths`).catch(() => '')]
   const num = (s) => { const m = /(-?\d+(\.\d+)?)[fdb]?\s*$/.exec(String(s || '').trim()); return m ? +m[1] : null }
   const d = /has (\d+)/.exec(dth)
   return { pos: BSc.parseNums(pos.replace(/^[^\[]*/, '')).map(v => +v.toFixed(2)), hp: num(hp), food: num(food), inv: inv ? BSc.parseInventory(inv) : {}, deaths: d ? +d[1] : 0, day: num(dm) }
@@ -67,24 +71,30 @@ async function waitLoaded(rc, pts, ms = 60000) {
 }
 
 // -> a scenario result (score.scenarioResult) with aborted / error when it did not finish. o: { sc, codeDir, commit, bedDir, jar, java, modules, vendorModules, ports,
-//    ignoreWorld, keep, log, minutesScale, world (a worlds.js world; default the legacy one), manifest (lib/manifest.js; bed.js builds it), botRandom,
-//    campaign (an open segment of lib/campaign-run.js: resume from its checkpoint, save a new one at the end; absent = a disposable run exactly as before) }
+//    ignoreWorld, keep, log, minutesScale, world (a worlds.js world; default the legacy one), manifest (lib/manifest.js; bed.js builds it), botRandom, bot (profile id) or bots (two profile ids: a campaign only),
+//    campaign (an open segment of lib/campaign-run.js: resume from its checkpoint, save a new one at the end; absent = a disposable run exactly as before),
+//    worldUp / guardEveryMs (tests: the "is Walter's game up" probe and how often it runs; default guard.worldUp every 30 s) }
 async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
-  const id = `${sc.name}-${stamp()}`, runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server'), botDir = path.join(runDir, 'bot')
+  const roster = Ag.roster(o.bots && o.bots.length ? o.bots : [o.bot || 'ozo']), many = roster.length > 1, camp = o.campaign || null
+  if (many && !camp) throw new Error('two agents play only in a campaign (bed.js campaign create NAME --bot ozo,smeo)')
+  const worldUp = o.worldUp || G.worldUp, guardMs = o.guardEveryMs || 30000
+  const id = `${sc.name}-${stamp()}`, runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server')
+  const folders = Ag.botFolders(runDir, roster)
+  const A = roster.map(a => ({ ...a, botDir: folders[a.id], stateDir: Ag.stateDirOf(folders[a.id]) }))     // the agents of this run, each with its own folder
   const minutes = sc.minutes * (o.minutesScale || 1)
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
   const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
-  const camp = o.campaign || null
   const base = { scenario: sc.name, id, commit: o.commit || null, code: o.codeLabel || null, minutes, world: { id: wspec.id, seed: wspec.seed, terrain: wspec.terrain }, manifest,
+    ...(many ? { agents: A.map(a => ({ id: a.id, username: a.username })) } : {}),
     ...(camp ? { campaign: { name: camp.name, id: camp.id, epoch: camp.epoch, segment: camp.index, resumesFrom: camp.from } } : {}) }
   if (manifest) fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
-  let srv = null, bot = null, aborted = null
+  let srv = null, sup = null, aborted = null
   const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; r.outcome = Fx.outcome(r); fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
   // a fixture that cannot measure the bot: recorded as such, and the bot is never started
   const fixtureFail = (why, fx) => { const r = { ...base, error: ('fixture-invalid: ' + why.join('; ')).slice(0, 300), fixtureInvalid: true, fixture: fx, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0, outcome: 'fixture-invalid' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
-  // a campaign that has a checkpoint resumes it: the world and the bot's saved state come back (the stage is NOT built again), or the run is refused / aborted and nothing else happens
+  // a campaign that has a checkpoint resumes it: the world and every bot's saved state come back (the stage is NOT built again), or the run is refused / aborted and nothing else happens
   const world = path.join(serverDir, 'world'), box = [-R, -R, R - 1, R - 1]
   let resumed = null, unsaved = false
   if (camp) {
@@ -98,6 +108,7 @@ async function runScenario(o) {
   }
   const pre = resumed ? { ok: true, problems: [] } : Fx.preCheck(plan)
   if (!pre.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid before the server started: ${pre.problems.join('; ')}`); return fixtureFail(pre.problems, { stage: 'plan', ok: false, problems: pre.problems }) }
+  const samplesBy = Object.fromEntries(A.map(a => [a.id, []])), lifecycle = []
   try {
     // a resumed world's terrain as the checkpoint left it, read from the files before any server touches them (the proof later that nothing was rebuilt)
     let startCounts = null, startPillars = null, resumeCheck = null, stopReason = null, saved = null
@@ -131,62 +142,89 @@ async function runScenario(o) {
     wb = W.blocks(world); pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     }
 
-    C.prepareBot(botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: o.bot || undefined })
-    if (resumed) { const a = camp.applyState(path.join(botDir, 'brain', 'state')); log(`  ${sc.name}: campaign ${camp.name}: the bot's saved state is back (${a.files} files, checkpoint ${resumed.seq})`) }
-    const env = botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, ...(camp ? { campaign: camp, sharedDir: path.join(botDir, 'brain', 'state', 'campaign-shared') } : {}) })
-    bot = startBot(botDir, env)
-    let s = null
-    for (let i = 0; i < 90 && !s; i++) { await sleep(2000); s = await sampleOnce(rc); if (bot.exitCode != null) throw new Error('the bot exited before it joined (see join.log in ' + runDir + ')') }
-    if (!s) throw new Error('the bot never joined')
+    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id })
+    // no account, token or key file in any bot folder, whatever the checkout held (prepareBot leaves them out; this is the proof, before a bot starts)
+    for (const a of A) { const s = Ag.findSecrets(a.botDir); if (s.length) throw new Error(`secret-looking file in the bot folder of ${a.id}: ${s.slice(0, 3).join(', ')}`) }
+    // each bot's world memory (#448) is named by (world, player): the world is the campaign's, the player is the bot's profile name. What a resumed bot starts with is read here, before it runs.
+    const worldId = camp ? `campaign:${camp.id}:${camp.epoch}` : null
+    for (const a of A) a.player = Ag.playerOf(a.stateDir)
+    if (resumed) for (const a of A) {
+      const x = camp.applyState(a.stateDir, a.id)
+      a.player = Ag.playerOf(a.stateDir)
+      a.memoryAtResume = Ag.memorySummary(a.stateDir, worldId, a.player)
+      log(`  ${sc.name}: campaign ${camp.name}: ${many ? `${a.id}'s` : 'the bot\'s'} saved state is back (${x.files} files, checkpoint ${resumed.seq})`)
+    }
+    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}) })]))
+    Ag.assertIsolated(envs, folders)
+    sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
+      requests: () => camp ? camp.restartRequests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
+    sup.startAll()
+    const first = {}
+    for (let i = 0; i < 90 && A.some(a => !first[a.id]); i++) {
+      await sleep(2000)
+      for (const a of A) if (!first[a.id]) first[a.id] = await sampleOnce(rc, a.username)
+      for (const a of A) if (!first[a.id] && sup.exited(a.id)) throw new Error(`the bot${many ? ' ' + a.id : ''} exited before it joined (see join.log in ${runDir})`)
+    }
+    if (A.some(a => !first[a.id])) throw new Error(`the bot${many ? ' ' + A.filter(a => !first[a.id]).map(a => a.id).join(', ') : ''} never joined`)
     if (resumed) {
-      // the first moment of the resumed life, the world still frozen: the bag, the clock and the terrain are the checkpoint's, or this run says they are not
+      // the first moment of the resumed life, the world still frozen: every bag, the clock, the terrain and each bot's world memory are the checkpoint's, or this run says they are not
       const gt = /(\d+)\s*$/.exec(await rc.cmd('time query gametime').catch(() => ''))
       await c('save-all flush')
-      resumeCheck = camp.verifyResume({ inventory: s.inv, gameTime: gt ? +gt[1] : null, blocks: T.blockCounts(world, ...box) })
-      log(`  ${sc.name}: resume check from checkpoint ${resumed.seq}: ${resumeCheck.ok ? 'bag, clock and terrain are the saved ones' : 'MISMATCH ' + JSON.stringify(resumeCheck.checks.filter(x => !x.ok))}`)
+      resumeCheck = camp.verifyResume({ inventory: first[A[0].id].inv, inventories: Object.fromEntries(A.map(a => [a.id, first[a.id].inv])), gameTime: gt ? +gt[1] : null, blocks: T.blockCounts(world, ...box), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtResume])) })
+      log(`  ${sc.name}: resume check from checkpoint ${resumed.seq}: ${resumeCheck.ok ? 'bag, clock, terrain and memory are the saved ones' : 'MISMATCH ' + JSON.stringify(resumeCheck.checks.filter(x => !x.ok))}`)
       if (!resumeCheck.ok) {
         base.campaign.resume = resumeCheck
         throw new Error('resume verification failed before unfreeze, previous checkpoint preserved')
       }
       await c('tick unfreeze')
     } else {
-    await c(`clear ${NAME}`); await c(`effect clear ${NAME}`)
-    for (const [item, n] of sc.items || []) await c(`give ${NAME} minecraft:${item} ${n}`)
-    await c(`spawnpoint ${NAME} ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
-    await c(`tp ${NAME} ${sx} ${sy} ${sz} ${syaw || 0} 0`)
+    for (const a of A) {
+      await c(`clear ${a.username}`); await c(`effect clear ${a.username}`)
+      for (const [item, n] of sc.items || []) await c(`give ${a.username} minecraft:${item} ${n}`)
+      await c(`spawnpoint ${a.username} ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
+      await c(`tp ${a.username} ${sx} ${sy} ${sz} ${syaw || 0} 0`)
+    }
     await c(`time set ${sc.time}`)
     await c('tick unfreeze')
     }
-    const t0 = Date.now(), end = t0 + minutes * 60000, samples = [], after = resumed ? [] : [...(sc.after || [])]
-    log(`  ${sc.name}: bot in, clock started (${minutes} min)`)
-    let lastGuard = Date.now(), restarts = 0
+    const t0 = Date.now(), end = t0 + minutes * 60000, after = resumed ? [] : [...(sc.after || [])]
+    for (const [aid, rr] of Object.entries(sup.report())) for (const e of rr.events) lifecycle.push({ id: aid, ...e, t: +((e.at - t0) / 1000).toFixed(1) })      // how each bot began (its pid), so a restart of one can be read against the other's
+    log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
+    let lastGuard = Date.now()
     while (Date.now() < end) {
       await sleep(3000)
       const t = (Date.now() - t0) / 1000
       for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
-      let row = null; try { row = await sampleOnce(rc) } catch (e) { if (/closed/.test(e.message)) throw e }
-      samples.push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
-      if (!o.ignoreWorld && Date.now() - lastGuard > 30000) { lastGuard = Date.now(); const w = G.worldUp({ bedDir }); if (w.up) { aborted = `Walter's world came up: ${w.reasons.join('; ')}`; break } }
+      for (const a of A) {
+        let row = null; try { row = await sampleOnce(rc, a.username) } catch (e) { if (/closed/.test(e.message)) throw e }
+        samplesBy[a.id].push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
+      }
+      if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) { lastGuard = Date.now(); const w = worldUp({ bedDir }); if (w.up) { aborted = `Walter's world came up: ${w.reasons.join('; ')}`; break } }
       if (camp && !aborted) { const why = camp.stopRequested(); if (why) { stopReason = why; log(`  ${sc.name}: orderly stop (${why}); the checkpoint is next`); break } }
-      if (bot.exitCode != null) { if (++restarts > 5) break; log(`  ${sc.name}: the bot's supervisor exited (${bot.exitCode}); restart ${restarts}`); bot = startBot(botDir, env) }
+      for (const ev of sup.tick()) lifecycle.push({ ...ev, t: +((ev.at - t0) / 1000).toFixed(1) })        // a bot that exited starts again; a requested restart touches only the bot it names
+      if (sup.allGone()) break
     }
     const seconds = (Date.now() - t0) / 1000
     const probes = {}
     if (!aborted) for (const p of (sc.probes ? sc.probes() : [])) probes[p.id] = await rc.cmd(p.cmd).catch(e => 'error ' + e.message)
-    killTree(bot); bot = null
+    sup.stopAll()                                                                       // every bot this run started, and only those
     await sleep(500)
     await srv.stop(); srv = null
-    if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
+    if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted', ...(many ? { lifecycle } : {}) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
-    // ---- judge, from the saved world, the server's stats and the bot's own records
+    // ---- judge, from the saved world, the server's stats and each bot's own records
     const afterCounts = T.blockCounts(world, ...box)
-    // a campaign segment: the server is stopped (the world is flushed) and the bot is gone, so this is the moment of the checkpoint. It comes BEFORE the judging, so a bug in the judging cannot lose the segment.
+    // a campaign segment: the server is stopped (the world is flushed) and every bot is gone, so this is the moment of the checkpoint. It comes BEFORE the judging, so a bug in the judging cannot lose the segment.
     if (camp) {
       try {
-        const pd = CI.readPlayerData(world, S.offlineUuid(NAME)), d0 = samples.find(x => x.deaths != null)
-        saved = camp.save({ worldDir: world, stateDir: path.join(botDir, 'brain', 'state'), run: { id, seconds, startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
+        const pds = Object.fromEntries(A.map(a => [a.id, CI.readPlayerData(world, a.uuid)])), d0 = (a) => samplesBy[a.id].find(x => x.deaths != null)
+        const deathsOf = (a) => ({ start: d0(a) ? d0(a).deaths : null, end: Math.max(0, ...samplesBy[a.id].map(x => x.deaths || 0)) })
+        for (const a of A) a.memoryAtStop = Ag.memorySummary(a.stateDir, worldId, a.player)
+        saved = camp.save({ worldDir: world, ...(many ? { stateDirs: Object.fromEntries(A.map(a => [a.id, a.stateDir])) } : { stateDir: A[0].stateDir }),
+          run: { id, seconds, startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
           bedVersion: manifest && manifest.bedVersion, code: manifest && manifest.code, profile: manifest && manifest.profile, deps: manifest && manifest.dependencies && manifest.dependencies.resolved, stop: stopReason || 'time',
-          deaths: { start: d0 ? d0.deaths : null, end: Math.max(0, ...samples.map(x => x.deaths || 0)) }, inventory: pd.ok ? pd.inventory : null, blocks: afterCounts, manifest } })
+          deaths: many ? Object.fromEntries(A.map(a => [a.id, deathsOf(a)])) : deathsOf(A[0]), inventory: pds[A[0].id].ok ? pds[A[0].id].inventory : null,
+          ...(many ? { inventories: Object.fromEntries(A.map(a => [a.id, pds[a.id].ok ? pds[a.id].inventory : null])) } : {}), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtStop])), blocks: afterCounts, manifest } })
       } catch (e) { saved = { ok: false, code: 'error', reason: String(e && e.message || e) } }
       if (saved.ok) log(`  ${sc.name}: campaign ${camp.name}: checkpoint ${saved.seq} saved (${Math.round(saved.bytes / 1048576)} MB)`)
       else { unsaved = true; log(`  ${sc.name}: campaign ${camp.name}: NOT saved (${saved.code}: ${saved.reason}); the world and the bot folder are kept in ${runDir}`) }
@@ -194,43 +232,74 @@ async function runScenario(o) {
     const placed = {}; for (const [k, v] of Object.entries(afterCounts)) { const d = v - (before[k] || 0); if (d > 0) placed[k] = d }
     wb = W.blocks(world); const pillarsAfter = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     const newPillars = pillarsAfter.filter(p => !pillarsBefore.some(q => q.x === p.x && q.z === p.z && q.h >= p.h))
-    let stats = {}; try { stats = JSON.parse(fs.readFileSync(path.join(world, 'stats', S.offlineUuid(NAME) + '.json'), 'utf8')).stats || {} } catch { /* none */ }
-    const st = path.join(botDir, 'brain', 'state')
-    const flags = readJsonl(path.join(st, 'telemetry', 'flags.jsonl')).filter(f => Date.parse(f.at) >= t0)
-    const steps = readJsonl(path.join(st, 'runlog', 'steps.jsonl')).filter(x => x.t >= t0 - 60000)
-    const loops = readJson(path.join(st, 'runlog', 'step-loops.json'), {})
-    const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
-    const stall = Sc.stall(samples, steps, t0)
-    const ctx = { samples, stats, flags, steps, loops, probes, placed, newPillars, deaths, stallPct: stall.pct, world: plan }
-    const checks = resumed ? [] : sc.judge(ctx)                       // the scenario's checks are about its own start: a resumed life is recorded, not judged by them
-    const stg = Stg.stageTimes(sc, ctx), stepSec = Stg.stepSeconds(steps, t0, t0 + seconds * 1000)
-    const bench = BSc.analyze({ samples, seconds, stats, placedDelta: placed, deathLog: [] })
-    const r = Sc.scenarioResult({ scenario: sc.name, checks, flags, seconds, extra: { ...base, stall, restarts, newPillars, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
-      depsDiffer: o.depsDiffer || undefined, stages: stg.stages, furthestStage: stg.furthest, stalledBefore: stg.stalledBefore, stepSeconds: stepSec, fixture: { ok: true, checks: fx ? fx.checks : null, ironCells: plan.ironCells, ironReachable: plan.ironReachable } } })
+    const rep = sup.report()
+    // one bot's score: its own samples, its own server stats (by its account's uuid), its own telemetry, steps and loops (from its own folder). The world's probes and block deltas are the one world's, so they are the same for both.
+    const judgeOne = (a) => {
+      const samples = samplesBy[a.id]
+      let stats = {}; try { stats = JSON.parse(fs.readFileSync(path.join(world, 'stats', a.uuid + '.json'), 'utf8')).stats || {} } catch { /* none */ }
+      const st = a.stateDir
+      const flags = readJsonl(path.join(st, 'telemetry', 'flags.jsonl')).filter(f => Date.parse(f.at) >= t0)
+      const steps = readJsonl(path.join(st, 'runlog', 'steps.jsonl')).filter(x => x.t >= t0 - 60000)
+      const loops = readJson(path.join(st, 'runlog', 'step-loops.json'), {})
+      const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
+      const stall = Sc.stall(samples, steps, t0)
+      const ctx = { samples, stats, flags, steps, loops, probes, multiplayer: many, placed: many ? {} : placed, newPillars, deaths, stallPct: stall.pct, world: plan }
+      const checks = resumed ? [] : sc.judge(ctx)                       // the scenario's checks are about its own start: a resumed life is recorded, not judged by them
+      const stg = Stg.stageTimes(sc, ctx), stepSec = Stg.stepSeconds(steps, t0, t0 + seconds * 1000)
+      const bench = BSc.analyze({ samples, seconds, stats, placedDelta: ctx.placed, deathLog: [] })
+      const extra = { stall, restarts: rep[a.id].restarts, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
+        stages: stg.stages, furthestStage: stg.furthest, stalledBefore: stg.stalledBefore, stepSeconds: stepSec }
+      return { a, samples, flags, checks, extra, deaths }
+    }
+    const J = A.map(judgeOne)
+    const fxInfo = { ok: true, checks: fx ? fx.checks : null, ironCells: plan.ironCells, ironReachable: plan.ironReachable }
+    let r
+    if (!many) {
+      const j = J[0]
+      r = Sc.scenarioResult({ scenario: sc.name, checks: j.checks, flags: j.flags, seconds, extra: { ...base, ...j.extra, newPillars, depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
+    } else {
+      // two bots: each one's own result is whole under players[id]; the top level is their sum (a check id carries the bot it belongs to)
+      const players = {}, sharedChecks = J[0].checks.filter(c => c.scope === 'world')
+      for (const j of J) {
+        const own = Sc.scenarioResult({ scenario: sc.name, checks: j.checks.filter(c => c.scope !== 'world'), flags: j.flags, seconds, extra: {} })
+        players[j.a.id] = { username: j.a.username, player: j.a.player, pass: own.pass, failed: own.failed, checks: own.checks, flags: own.flags, weightPerHour: own.weightPerHour, deaths: j.deaths, ...j.extra,
+          requestedRestarts: rep[j.a.id].requested, pid: rep[j.a.id].pid, outcome: Fx.outcome({ pass: own.pass }) }
+      }
+      const m = Ag.mergePlayers(players, sharedChecks)
+      r = Sc.scenarioResult({ scenario: sc.name, checks: m.checks, flags: J.flatMap(j => j.flags.map(f => ({ ...f, agent: j.a.id }))), seconds, extra: { ...base, players, sharedChecks, newPillars, restarts: J.reduce((n, j) => n + j.extra.restarts, 0), depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
+    }
     r.outcome = Fx.outcome(r)
     if (camp) {
-      if (resumed) { r.pass = null; r.failed = []; r.judged = false; r.outcome = 'campaign-segment' }
+      if (resumed) { r.pass = null; r.failed = []; r.judged = false; r.outcome = 'campaign-segment'; if (many) for (const id of Object.keys(r.players)) { r.players[id].pass = null; r.players[id].failed = []; r.players[id].outcome = 'campaign-segment' } }
+      const lifeOf = (id) => ({ pid: rep[id].pid, restarts: rep[id].restarts, requestedRestarts: rep[id].requested, gone: rep[id].gone })
       r.campaign = { ...base.campaign, resumed: !!resumed, resumedFromCheckpoint: resumed ? resumed.seq : null, fellBack: resumed ? resumed.fellBack : null, resume: resumeCheck, stop: stopReason || 'time',
-        saved: saved && (saved.ok ? { seq: saved.seq, bytes: saved.bytes, files: saved.files, pruned: saved.pruned, clock: saved.clock } : { ok: false, code: saved.code, reason: saved.reason }), unsavedWorld: unsaved ? path.join(runDir, 'unsaved-world') : undefined }
+        saved: saved && (saved.ok ? { seq: saved.seq, bytes: saved.bytes, files: saved.files, pruned: saved.pruned, clock: saved.clock } : { ok: false, code: saved.code, reason: saved.reason }), unsavedWorld: unsaved ? path.join(runDir, 'unsaved-world') : undefined,
+        agents: Object.fromEntries(A.map(a => [a.id, { username: a.username, player: a.player, ...lifeOf(a.id), worldMemory: { atResume: a.memoryAtResume || null, atStop: a.memoryAtStop || null } }])),
+        ...(many || lifecycle.some(e => e.event === 'restart-requested') ? { lifecycle: lifecycle.map(e => ({ ...e })), restartEvidence: Ag.restartEvidence(lifecycle, samplesBy, t0) } : {}) }
     }
-    // keep the small records of the run; the world and the bot folder go (disk)
-    for (const [f, to] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, path.join(runDir, to)) } catch { /* none */ } }
-    try { const j = fs.readFileSync(path.join(botDir, 'join.log'), 'utf8'); fs.writeFileSync(path.join(runDir, 'join-tail.log'), j.slice(-200000)) } catch { /* none */ }
+    // keep the small records of the run; the world and the bot folders go (disk). One bot: where they always were. Two: one folder each.
+    for (const a of A) {
+      const st = a.stateDir, to = many ? path.join(runDir, 'players', a.id) : runDir, tag = (n) => path.join(to, n)
+      fs.mkdirSync(to, { recursive: true })
+      for (const [f, name] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, tag(name)) } catch { /* none */ } }
+      try { const j = fs.readFileSync(path.join(a.botDir, 'join.log'), 'utf8'); fs.writeFileSync(tag('join-tail.log'), j.slice(-200000)) } catch { /* none */ }
+      fs.writeFileSync(many ? tag('samples.jsonl') : path.join(runDir, 'samples.jsonl'), samplesBy[a.id].map(x => JSON.stringify(x)).join('\n') + '\n')
+    }
     try { fs.copyFileSync(path.join(serverDir, 'logs', 'latest.log'), path.join(runDir, 'server.log')) } catch { /* none */ }
-    fs.writeFileSync(path.join(runDir, 'samples.jsonl'), samples.map(x => JSON.stringify(x)).join('\n') + '\n')
     fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1))
     cleanup()
     return r
   } catch (e) {
     log(`  ${sc.name}: error: ${e.message}`)
-    killTree(bot); if (srv) await srv.stop().catch(() => {})
+    if (sup) sup.stopAll()
+    if (srv) await srv.stop().catch(() => {})
     cleanup()
     return finishFail(e)
   }
   function cleanup() {
-    // a campaign segment that could not be checkpointed keeps its world (moved into the run folder, so the next run cannot clear it) and its bot folder: nothing is deleted that is not saved somewhere
+    // a campaign segment that could not be checkpointed keeps its world (moved into the run folder, so the next run cannot clear it) and its bot folders: nothing is deleted that is not saved somewhere
     if (unsaved) { try { fs.renameSync(path.join(serverDir, 'world'), path.join(runDir, 'unsaved-world')) } catch { /* it stays where it is until the next run */ } return }
-    if (!o.keep) { C.removeTree(botDir); try { fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true }) } catch { /* next run clears it */ } }
+    if (!o.keep) { for (const a of A) C.removeTree(a.botDir); if (many) { try { fs.rmdirSync(path.join(runDir, 'bots')) } catch { /* not empty or gone */ } } try { fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true }) } catch { /* next run clears it */ } }
   }
 }
 
