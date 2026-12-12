@@ -159,12 +159,15 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 29. **Measure what extra time bought.** When a scheduling fix frees time for a search, compare the distinct places or options examined and the verified yield. More work can leave the search almost unchanged.
 30. **Record what the search revealed before filtering it.** Keep bounded samples of distinct observations, then count eligible targets, acquisitions and verified deliveries separately. A search can expose a useful option that the actor must leave alone.
 
+31. **Test how the actor reaches a prerequisite.** A fixture that starts in the ideal pose can prove the next action works while a real approach consistently stops short. Record the exact failed check and the measured state at decision time.
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| [The floor iron trial](../OFFLINE-IRON-446-FLOOR.md) passed dev-01 with two ingots despite declining both floor targets. | The positive test started centered. Actual movement failed the stance check twice. | Separate receipts by source. Recovery remains unproven. Replay the approach with realistic stopping offsets before changing movement. | A passing scenario can bypass the behavior under test. |
 | In the [closer-level trials](../OFFLINE-IRON-446-FRESH-LEVELS.md), one agent saw four ore blocks and delivered two. Another saw none across 1,231 sampled blocks. | Two visible targets lay below the protected landing height. Empty inventory alone obscured the difference between discovery and eligibility. | Record visible targets before the safety filter and compare with actual pickups and receipts. Keep the protection in place. | Diagnose the stage that lost the opportunity before changing the search or its constraints. |
 | In [the iron trial](../OFFLINE-IRON-446-9e82655-vs-428741e.md), a one-second cooldown let a 235-second construction job start. | The picker granted an incidental turn before checking the remaining wait. | Recheck after the short success cooldown. The paired candidate spent 26 more seconds mining but searched only two additional cells in the relevant band and still found nothing. | Track search coverage separately from time on task. |
 | Both [restart controls](../OFFLINE-PROJECT-456-LEDGER.md) passed with one missing roof placement each. | The actor could exit with confirmed events still in its five-second queue. | Append pending rows when a new placement is confirmed. Both repeats retained the first plank. | Verify the action record separately from the final result. |
