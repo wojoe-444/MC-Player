@@ -45,4 +45,14 @@ function readLevelDat(worldDir) {
     clock: { gameTime: num(data.Time), dayTime: num(data.DayTime) } }
 }
 
-module.exports = { parseNbt, readLevelDat }
+// what a saved player carries and where it stands, from <world>/playerdata/<uuid>.dat (the file the server wrote), so a resumed run can be checked against the save and not against
+// what the harness hopes: -> { ok: true, inventory: { name: count }, pos: [x, y, z] | null } | { ok: false, reason }
+function readPlayerData(worldDir, uuid) {
+  let raw; try { raw = fs.readFileSync(path.join(worldDir, 'playerdata', uuid + '.dat')) } catch { return { ok: false, reason: 'no playerdata for ' + uuid } }
+  let d; try { d = parseNbt(zlib.gunzipSync(raw)) } catch (e) { return { ok: false, reason: 'playerdata unreadable: ' + e.message } }
+  const inventory = {}
+  for (const it of Array.isArray(d.Inventory) ? d.Inventory : []) { const n = String(it.id || '').replace(/^minecraft:/, ''); if (n) inventory[n] = (inventory[n] || 0) + Number(it.count != null ? it.count : it.Count != null ? it.Count : 1) }
+  return { ok: true, inventory, pos: Array.isArray(d.Pos) && d.Pos.length === 3 ? d.Pos.map(Number) : null }
+}
+
+module.exports = { parseNbt, readLevelDat, readPlayerData }

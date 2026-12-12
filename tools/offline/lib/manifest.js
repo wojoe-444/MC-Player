@@ -23,8 +23,10 @@ const hash = (v, n = 16) => sha(canonical(v), n)
 const fileSha = (f) => { try { return sha(fs.readFileSync(f), 12) } catch { return null } }
 
 // the initial conditions of one (scenario, world) at one time limit
-function conditions({ sc, world, plan, timeLimitSec }) {
-  return { scenario: sc.name, world: { seed: world.seed, terrain: world.terrain, ores: world.ores && sc.ores ? world.ores : null }, fixture: plan.fixtureHash, timeLimitSec: Math.round(timeLimitSec) }
+// campaign (a campaign segment only): { id, epoch, from } = the campaign, its timeline and the checkpoint the segment resumes from (null: it starts the world). It is part of the initial
+// conditions, so a resumed run never shares a key with a fresh run of the same seed; without a campaign the keys are exactly what they always were.
+function conditions({ sc, world, plan, timeLimitSec, campaign }) {
+  return { scenario: sc.name, world: { seed: world.seed, terrain: world.terrain, ores: world.ores && sc.ores ? world.ores : null }, fixture: plan.fixtureHash, timeLimitSec: Math.round(timeLimitSec), ...(campaign ? { campaign } : {}) }
 }
 
 // the bot profile the run plays with: which bot, and the hashes of its profile.json and seed files (a candidate that changes the profile is an intervention, and shows)
@@ -61,7 +63,7 @@ function runManifest({ cond, code, profile, deps, repeatIndex = 0, botRandom = n
   const conditionKey = hash(cond)
   const runKey = hash({ conditionKey, commit: code.commit, dirty: !!code.dirty, profile, deps, repeatIndex, botRandom, bedVersion, schema: SCHEMA })
   return { schema: SCHEMA, conditionKey, runKey, world: { id: world.id, set: world.set || set, seed: world.seed, terrain: world.terrain }, conditions: cond, code: { commit: code.commit, label: code.label, dirty: !!code.dirty }, profile, dependencies: deps,
-    timeLimitSec: cond.timeLimitSec, repeatIndex, botRandom, bedVersion, fresh: !!fresh }
+    timeLimitSec: cond.timeLimitSec, repeatIndex, botRandom, bedVersion, fresh: !!fresh, ...(cond.campaign ? { campaign: cond.campaign } : {}) }
 }
 
 module.exports = { SCHEMA, canonical, hash, conditions, profileInfo, depsInfo, runManifest, fileSha, jarSha, javaVersion }

@@ -1,13 +1,14 @@
 # Offline campaigns: resumable, isolated long-running worlds (issue #452)
 
-Status 2026-12-11: **persistence foundation only.** The store, its safety rules and its tests exist; nothing in `bed.js` or `lib/runner.js` calls it yet (that waits for #440's
-runner changes). Every scenario run is still disposable. Read "Gaps" before trusting any of this.
+Status 2026-12-11: **the store is wired into the bed, opt-in.** `bed.js campaign create | run | stop | status | verify | cleanup | reset | destroy` creates a named world, resumes it segment by
+segment and checkpoints it; without the word `campaign` every run is disposable exactly as before. Proven end to end on a real localhost 1.21.6 server by one smoke trial (below); read "Gaps" before trusting more.
 
 A **campaign** is an optional, named, long-running offline world that can be stopped and resumed. A **checkpoint** is one unit of: the world folder, each agent's state folder,
 the clock, the configuration and a provenance record (seed, profile, commit, versions: whatever #440 puts in artifact keys). Without a campaign name, behaviour is unchanged.
 
 Code: `tools/offline/lib/campaign.js` (the store and its API), `campaign-fs.js` (safe copy, hash, delete), `campaign-lock.js` (one writer), `campaign-identity.js` (reads
-`level.dat`). Tests: `test/offline.campaign.test.js` (25 tests, synthetic temp folders only; no server, no Minecraft, no network).
+`level.dat` and the saved player), `campaign-run.js` (a segment: resume or start, verify, save, stop request), the hooks in `lib/runner.js` and the `campaign` command in `bed.js`.
+Tests: `test/offline.campaign.test.js` (store, 25 tests) and `test/offline.campaign-run.test.js` (segments, keys, locks, CLI guards, 10 tests); both use synthetic temp folders only (no server, no Minecraft, no network).
 
 ## Layout
 
@@ -19,6 +20,7 @@ Code: `tools/offline/lib/campaign.js` (the store and its API), `campaign-fs.js` 
     status.json                          ready | suspended (why, which operation, when)
     campaign.lock                        one writer: { pid, host, token, purpose, at }
     restore-intent.json                  only while a restore is swapping folders
+    segment.lock, segment-open.json      one running segment (bed.js campaign run); stop-request.json = an orderly stop was asked; segments.jsonl = the log of every segment
     checkpoints/
       000001/ manifest.json, world/..., agents/<id>/...      a finished checkpoint (renamed into place whole)
       .tmp-<seq>-<hex>/                                       a save in progress or killed
@@ -73,24 +75,59 @@ Codes: `invalid-name`, `invalid`, `no-campaign`, `exists`, `locked`, `suspended`
   unknown files are reported, not removed; `reset` and `destroy` need the campaign's name as confirmation; `destroy` refuses a store root that lacks its marker. Sources with
   links, account files (`auth-cache`, `*.key`, `bot.local.env`, `lan-port.txt`, `launcher_accounts*.json`, `*.pem`, `.env`) or in `.minecraft`, `saves/`, `MC-Player-live` are refused.
 
-## Integration points for the runner (once #440 lands)
+## How a campaign run works (wired 2026-12-11)
 
-None of this is wired. Suggested wiring, all behind `--campaign <name>` so the default stays disposable:
+```
+bed.js campaign create NAME --scenario S [--set legacy|dev --world ID] [--bot ozo|smeo]
+bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--bot-random-seed N] [--allow-config-change] [--keep]
+bed.js campaign stop NAME      (or Ctrl+C / SIGTERM in the running process)
+bed.js campaign status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
+```
 
-1. `bed.js`: `const camp = campaignFromArgs(); if (!camp) -> exactly today's path`. Create the store with the bed's `guard` (already the default `worldUp`).
-2. `runner.js` start: today it deletes `serverDir/world` for a fresh flat world. In campaign mode, call `store.restore(camp, { worldDir: serverDir/world, agents: { <id>: botDir/brain/state }, identity })`
-   instead of `rmSync` + scenario build, or `store.create` plus the scenario build when `no-valid-checkpoint` (first run). Restore returns the clock to hand to `time set` and the config to compare.
-3. `runner.js` end (after `srv.stop()`, which flushes the world): `store.save(camp, { worldDir, agents, identity, clock, config, provenance })`, where `provenance` is #440's
-   run record (seed, terrain, profile, dependency versions, time limit, repeat index) and `config` is the feature-flag set. Periodic saves mid-run need `save-off` + `save-all flush`
-   over RCON first (the store detects a changing world but cannot quiesce one).
-4. `cleanup()` of a campaign run must skip the world and bot folders it just saved to a campaign (they may be deleted afterwards as today; the checkpoint is the copy).
-5. `bed.js status`: `store.usage()` and `store.info(name)`; `scheduled` should call `store.cleanup(name)` for stale `.corrupt-*`.
-6. Agent state folder: pass only the brain's memory/state (not `join.log`, not auth). The store refuses secrets but does not know which bot files are worth keeping.
-7. #440 cache keys should include `campaign.id` + `epoch` + checkpoint `seq` so a resumed run is never mistaken for a fresh-seed run.
+* **create** records the identity once: seed and terrain of the chosen world (never the held-out acceptance set), game version 1.21.6, level name `world`, the agent (`ozo` -> offline account `OzoOffline`, never a live name),
+  and the config the store fingerprints: `{ scenario, fixture hash (the exact stage), world spec, bot }`.
+* **run = one segment.** It takes the bed lock, the preflight (game closed, memory, disk, ports) and the 30 s guard like any run (`--ignore-world` is refused), then the campaign's `segment.lock` (one segment per campaign; a dead
+  owner's lock is stale at once and the leftover `segment-open.json` is logged as an interrupted segment: its progress after the last checkpoint is gone).
+  * **No checkpoint yet** (first segment): the scenario's stage is built exactly as in a disposable run, on a world started with the campaign's fixed seed (only in campaign mode; disposable worlds keep a random seed).
+  * **A checkpoint exists:** `store.restore` puts the newest verified checkpoint's world into the bed's `server/world` and the bot's state into a staging folder (never over a folder that is not empty and not ours); the server starts
+    on it and is frozen at once. **Nothing of the stage is rebuilt**: no stage commands, no mob kill, no timed `after` commands, no `clear`/`give`/`tp`/`time set`/`spawnpoint`. The bot's saved memory replaces the seed files of its fresh
+    folder (`brain/state`, and the brain's shared files, which a campaign keeps inside it at `brain/state/campaign-shared` so they travel too); `profile.json` and `zone.json` stay what the bed wrote (they belong to the code and the arena and are
+    not saved). A campaign that had checkpoints but has no valid one **is never started over**: `no-valid-checkpoint` until `campaign reset` starts a new timeline on purpose.
+  * **First moment of a resume** (bot joined, world still frozen): the run compares the bag with `playerdata/<uuid>.dat` of the restored world, the game time with the checkpoint's (it may be later by the few ticks the server ran before the freeze,
+    at most 6000), and the arena's block counts with those recorded at the previous stop. The result is `campaign.resume` in `result.json`; a mismatch exits 1 before play resumes and leaves the previous checkpoint intact. The map identity uses the campaign ID and epoch so it survives resumes and changes on reset.
+  * **Stop.** When the minutes are up, or `campaign stop` / a signal asks, the bot is killed, the server stopped (world flushed) and the checkpoint saved: world, bot state, clock (from `level.dat`, plus the wall-clock play time carried on),
+    config and provenance. The save comes **before** the judging. If it cannot be saved (disk, suspended, lock) the world is kept in `runs/<id>/unsaved-world` with the bot folder, nothing is deleted.
+  * **Judging.** The scenario's checks describe its own start, so only a first segment is judged by them; later segments end as `outcome: campaign-segment` with `pass: null`.
+* **Provenance** (in the manifest, `result.json` and each checkpoint): campaign id and epoch, checkpoint resumed from, segment number, code commit/label/dirty, bot profile hashes, dependency versions, bed version, scale, bot random seed,
+  condition and run keys, deaths, the bag and block counts at stop, the stop reason. The campaign's `segments.jsonl` lists every segment with its outcome.
+* **No cache reuse.** A campaign run never goes through `cachedOrRun`, never touches `run-cache.jsonl`, `results.jsonl` or `verdicts.jsonl`, and `CACHEABLE` refuses any manifest that carries `campaign` (and `campaign` is part of the
+  condition key, so no key can equal a fresh run's). `--campaign` on `run`, `compare`, `baseline` and `scheduled` is an error, not ignored.
+
+### Smoke trial (2026-12-11, this machine, game closed, commit 4488f44, one throwaway campaign `smoke-452-a`, since destroyed)
+
+Scenario `grove-fresh-start`, legacy world (seed 7), bot Ozo, Java 21 server on 127.0.0.1:25630.
+
+| segment | what happened | evidence |
+| --- | --- | --- |
+| 1 (2 min, new world) | stage built, bag empty at the start, ended after 123 s with 4 oak logs | checkpoint 1 saved: 6.2 MB, 90 files, clock 2364 ticks, level.dat seed 7 / 1.21.6 / "world" |
+| 2 (resume 1, `campaign stop` after 43 s) | resumed; bag `oak_log:4` equal to the saved one, clock 2370 vs 2364 (+6 ticks), terrain counts equal, no stage rebuilt; stopped on request, 10 s later checkpoint 2 | bag at the end: crafting table, pickaxe, sticks, planks, ladders (it used the logs: the state really continued) |
+| 3 (resume 2, 1 min) | same three checks pass again from the checkpoint a stop made; first sample position equals the last position of segment 2 | checkpoint 3 saved (8.6 MB), `campaign verify`: all three checkpoints hash clean |
+
+`run-cache.jsonl` (3 lines), `results.jsonl` and `verdicts.jsonl` were not touched. No other trial or live game was running; the bed lock was held throughout and released.
 
 ## Gaps (honest list)
 
-* **Runner integration pending.** The reader successfully extracted the seed, version, level name and clock from a real 1.21.6 offline-bed level.dat. Automated tests use synthetic worlds. Full stop, checkpoint and resume still need an end-to-end server trial.
+* **One short smoke trial, not a soak.** Three segments of 1 to 2 minutes on one scenario and one world, one machine. Nothing yet about multi-hour campaigns, many checkpoints, retention under real sizes, the dev worlds with hills, or Smeo.
+* **Checkpoints only at the end of a segment.** A segment that dies (server crash, bot never joined, the runner killed, Walter's game opening and aborting it) loses everything since the previous checkpoint; the log names it as interrupted or aborted. Periodic checkpoints would
+  need the bot stopped, `save-off` + `save-all flush`, a copy and a restart; not built.
+* **Aborted by the game opening means no checkpoint.** The store would refuse the save anyway (suspended), and the bed discards the world of an aborted run as it always did. The previous checkpoint is intact.
+* **Only the `ozo`/`smeo` single-agent shape.** One agent per campaign, the account name is the bed's `OzoOffline` (the same for `--bot smeo`); two agents in one world (#461) are not wired.
+* **The config is the scenario and the world, not feature flags.** A changed scenario file (its stage hash) is refused on resume unless `--allow-config-change`; the bot's own feature flags/env are not part of the config yet (they would be provenance only).
+* **Terrain proof is the 96x96 arena's block counts**, compared exactly; leaves or grass that change in the second before the freeze could in principle show as a difference. None did in two resumes. Bag and clock checks are exact / bounded.
+* **The Windows timing quirks of a large copy** (hashing, fsync) were not stressed: the worlds here are 6 to 9 MB.
+* **`bed.js scheduled` does not call `store.cleanup`** for stale `.corrupt-*` folders; `campaign cleanup NAME` does it by hand.
+* **`bedVersion` changed** (`lib/runner.js` is part of its hash): cached suites and runs of earlier bed versions are not reused, as with every runner change.
+* **(older, still true)** The store was first tested with synthetic worlds; the level.dat reader was checked on a real 1.21.6 save before and again by the smoke trial above.
 * **Quiescence is detected, not enforced.** `changed-during-save` compares file sizes and mtimes before and after the copy; a same-size write within the filesystem's mtime
   resolution would be missed. The caller must stop the server (or `save-off` + `save-all flush`).
 * **Lock recovery limits.** A reused PID, unreadable owner, or crash while holding campaign.lock.recovery can delay recovery. Verify no writer or recovery process is active before manually clearing an abandoned lock. A live writer never loses ownership based on elapsed time.
@@ -105,9 +142,13 @@ None of this is wired. Suggested wiring, all behind `--campaign <name>` so the d
 * **Not covered:** concurrent saves from two OS processes on one campaign beyond the lock race test; case-insensitive filename collisions across platforms; very long Windows paths;
   live-account aliases beyond OzoGo444 and Smeo444 unless provided through liveAccounts.
 
-## Transferable lessons (for `docs/guides/hands-off-loop-guide.md`, not yet added there so as not to touch shared docs from this branch)
+## Transferable lessons (the runner-side ones are in `docs/guides/hands-off-loop-guide.md`, "Stop and resume a long-lived world")
 
 * A checkpoint is real only when one atomic step says so (a rename), and everything before that step must be safe to find half-done and delete.
+* Resuming is the dangerous half of persistence: the proof is not "the files came back" but "the run's first moment shows the same bag, clock and terrain as the save, and none of the setup ran again". Make the harness check that itself and record it.
+* A resumed run is a different experiment from a fresh run of the same seed. Put the campaign and the checkpoint into the cache key, and also refuse the cache outright: two defences for the mistake that would poison every later comparison.
+* Never fall back to "start fresh" when a long-lived thing has history but nothing valid to resume; stop and make a person (or a deliberate reset) choose.
+* Checkpoint before you judge: a bug in the scoring must not be able to lose the work.
 * Verify identity from the artifact itself, not from the caller's say-so; keep the weaker mode, but write it into the record.
 * A delete helper that checks "strictly inside this root" and "has a name only I give my leftovers" is cheap, and it is what makes a cleanup button safe to hand to an unattended loop.
 * Never follow a link while copying or deleting (the project already lost 20 packages to a junction on 2026-11-11).

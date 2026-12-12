@@ -13,6 +13,9 @@
 //   node tools/offline/bed.js worlds [--set dev|legacy|acceptance]    the world sets (the frozen acceptance set shows only its pin unless --allow-acceptance)
 //   node tools/offline/bed.js scheduled                                what Task Scheduler runs: stays out of the way while Walter's world is up, else judges main
 //   node tools/offline/bed.js install-task [--minutes 120] | uninstall-task | task-status       the "MC-Player Offline Tests" entry
+//   node tools/offline/bed.js campaign create NAME --scenario S [--set legacy|dev] [--world ID] [--bot ozo|smeo]      an opt-in named world that can be stopped and resumed (docs/OFFLINE-CAMPAIGN.md)
+//   node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change]      one segment: resume the last checkpoint (or build the stage the first time), play, stop, checkpoint
+//   node tools/offline/bed.js campaign stop NAME | status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
 // Worlds and caching (run, compare, baseline): --set legacy|dev|acceptance (default legacy: the original world), --world ids, --limit N (the first N worlds), --allow-acceptance (needed for the
 //   held-out set; each use is logged), --fresh (ignore every cached run, run it anew and store it), --bot-random-seed N (seed the bot's Math.random), --bot ozo|smeo (profile), --modules PATH / --vendor-modules PATH
 //   (node_modules to borrow when this checkout has none, e.g. a worktree; or MC_OFFLINE_MODULES / MC_OFFLINE_VENDOR_MODULES)
@@ -33,7 +36,10 @@ const M = require('./lib/manifest')
 const Pr = require('./lib/pairing')
 const Bl = require('./lib/baseline')
 const Wd = require('./worlds')
-const { runScenario } = require('./lib/runner')
+const Cp = require('./lib/campaign')
+const CR = require('./lib/campaign-run')
+const { runScenario, NAME: BOT_NAME } = require('./lib/runner')
+const { offlineUuid } = require('../bench/lib/server')
 const { scenarios, forOrder } = require('./scenarios')
 
 const REPO = path.resolve(__dirname, '..', '..')
@@ -211,15 +217,91 @@ function worldsCmd() {
   console.log('terrains: ' + Object.entries(Fx.TERRAINS).map(([k, v]) => `${k} (${v.about})`).join('; '))
 }
 
+// ---- campaigns (issue #452): optional, named, long-running worlds. Nothing above this line knows about them; without `campaign` on the command line the bed is exactly what it was.
+// A campaign run is a SEGMENT: resume the last checkpoint (the first time: build the scenario's stage), play, stop the server, save a checkpoint. It never reads or writes the run cache,
+// the suites or the verdicts, and it never runs while the game is open (the preflight, the guard every 30 s, and the store's own checks at the save).
+const needName = (n) => { if (!n || n.startsWith('--')) throw new Error('campaign commands need the campaign\'s name: bed.js campaign <create|run|stop|status|verify|cleanup|reset|destroy> NAME'); return n }
+const show = (o) => console.log(JSON.stringify(o, null, 1))
+const refused = (r) => { console.log(`not done: ${r.code}: ${r.reason}`); return 2 }
+
+async function campaignRun(store, name) {
+  if (flag('ignore-world')) throw new Error('a campaign never runs with the game open: --ignore-world is refused')
+  const release = St.lock(bedDir)
+  if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
+  try {
+    const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
+    const pf = await G.preflight({ bedDir }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
+    const info = store.info(name); if (!info.ok) return refused(info)
+    const cfg = info.config || {}, sc = scenarios.find(s => s.name === cfg.scenario), bot = cfg.bot, world = cfg.world
+    if (!sc || !world || !['ozo', 'smeo'].includes(bot)) throw new Error(`campaign ${name} does not name a scenario, world and bot this bed knows (${JSON.stringify(cfg).slice(0, 200)})`)
+    let codeDir, commit, label, dirty = false
+    if (opt('dir')) { codeDir = path.resolve(opt('dir')); label = 'dir:' + path.basename(codeDir); dirty = true; try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { commit = null } }
+    else { const m = C.fromCommit(bedDir, REPO, opt('commit', 'HEAD')); codeDir = m.dir; commit = m.sha; label = opt('commit', 'HEAD') }
+    if (!fs.existsSync(path.join(codeDir, 'bots', bot, 'profile.json'))) throw new Error('missing bot profile ' + bot)
+    const scale = opt('minutes') != null ? Number(opt('minutes')) / sc.minutes : Number(opt('scale', 1)), botRandom = opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
+    if (!Number.isFinite(scale) || scale <= 0 || scale > 24 * 60 / sc.minutes || (botRandom !== null && !Number.isSafeInteger(botRandom))) throw new Error('invalid --minutes, --scale or --bot-random-seed')
+    const plan = Fx.plan(sc, world), config = CR.configOf({ sc, world, plan, bot })
+    const opened = CR.openSegment(store, name, { bot, username: BOT_NAME, uuid: offlineUuid(BOT_NAME), config, allowConfigChange: flag('allow-config-change') })
+    if (!opened.ok) return refused(opened)
+    const seg = opened.seg
+    if (seg.interrupted) log(`campaign ${name}: the previous segment (pid ${seg.interrupted.pid}, started ${seg.interrupted.startedAt}) did not finish; its progress after the last checkpoint is gone`)
+    const onSignal = (s) => () => { log(`${s}: stopping in an orderly way (the checkpoint is next)`); seg.requestStop(s) }
+    const sigs = ['SIGINT', 'SIGTERM'].map(s => [s, onSignal(s)]); for (const [s, h] of sigs) process.on(s, h)
+    let r = null
+    try {
+      log(`campaign ${name}: segment ${seg.index}, ${seg.fresh ? 'a new world (the scenario\'s stage)' : `resuming checkpoint ${seg.from.seq}`}, ${(sc.minutes * scale).toFixed(1)} min, ${label}`)
+      const code = { commit, label, dirty }, profile = M.profileInfo(codeDir, bot), deps = M.depsInfo({ codeDir, modules: e.modules, jar: e.jar, java: e.java })
+      const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60, campaign: { id: seg.id, epoch: seg.epoch, from: seg.from ? seg.from.seq : null } }), code, profile, deps, repeatIndex: 0, botRandom, bedVersion: VERSION, world })
+      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot, campaign: seg })
+    } finally {
+      for (const [s, h] of sigs) process.removeListener(s, h)
+      const c = r && r.campaign || {}
+      seg.close({ run: r && r.id, outcome: !r ? 'error' : r.aborted ? 'aborted' : r.error ? 'error' : c.saved && c.saved.seq ? 'saved' : 'unsaved', seq: c.saved && c.saved.seq || null, seconds: r && r.seconds, stop: c.stop || null, resumeOk: c.resume ? c.resume.ok : null, reason: r && (r.aborted || r.error) || (c.saved && c.saved.reason) || null })
+    }
+    const c = r.campaign || {}
+    show({ campaign: name, run: r.id, outcome: r.outcome, aborted: r.aborted, error: r.error, segment: c.segment, resumedFromCheckpoint: c.resumedFromCheckpoint, resume: c.resume, stop: c.stop, saved: c.saved, unsavedWorld: c.unsavedWorld, seconds: r.seconds, result: path.join(bedDir, 'runs', r.id, 'result.json') })
+    if (c.resume && !c.resume.ok) return 1
+    if (r.aborted || r.error) return 2
+    return c.saved && c.saved.seq && (!c.resume || c.resume.ok) ? 0 : 1
+  } finally { release() }
+}
+
+async function campaignCmd() {
+  const sub = argv[1], store = Cp.createStore({ bedDir })
+  if (sub === 'status' && !(argv[2] && !argv[2].startsWith('--'))) { show(store.usage()); return 0 }
+  const name = needName(argv[2])
+  if (sub === 'create') {
+    const sc = scenarios.find(s => s.name === opt('scenario')); if (!sc) throw new Error('campaign create needs --scenario ' + scenarios.map(s => s.name).join('|'))
+    const set = opt('set', 'legacy'); if (set === 'acceptance') throw new Error('the held-out acceptance worlds are never used for a campaign')
+    const worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: 0, allowAcceptance: false })
+    if (worlds.length !== 1) throw new Error(`pick exactly one world (--set legacy, or --set dev --world dev-01); ${worlds.length} matched`)
+    const bot = opt('bot', 'ozo'); if (!['ozo', 'smeo'].includes(bot)) throw new Error('unknown bot')
+    const { set: _s, ...world } = worlds[0], r = CR.create(store, name, { sc, world, plan: Fx.plan(sc, world), bot, username: BOT_NAME })
+    if (!r.ok) return refused(r)
+    show({ created: name, id: r.id, scenario: sc.name, world, bot, folder: r.dir, next: `node tools/offline/bed.js campaign run ${name} --minutes 2` }); return 0
+  }
+  if (sub === 'run') return campaignRun(store, name)
+  if (sub === 'stop') { const r = CR.requestStop(store, name); if (!r.ok) return refused(r); console.log(r.running ? `stop requested: the segment (pid ${r.holder.pid}) checkpoints and ends within a few seconds` : r.reason); return 0 }
+  if (sub === 'status') { const r = CR.describe(store, name); if (!r.ok) return refused(r); show(r); return 0 }
+  if (sub === 'verify') { const r = store.verify(name, { deep: true }); show(r); return r.ok ? 0 : 1 }
+  const guarded = (fn) => { const r = CR.exclusive(store, name, fn); if (!r.ok) return refused(r); show(r); return 0 }
+  if (sub === 'cleanup') return guarded(() => store.cleanup(name))
+  if (sub === 'reset') return guarded(() => store.reset(name, { confirm: opt('confirm') }))
+  if (sub === 'destroy') return guarded(() => store.destroy(name, { confirm: opt('confirm') }))
+  throw new Error('usage: bed.js campaign create|run|stop|status|verify|cleanup|reset|destroy NAME   (see the top of this file)')
+}
+
 async function status() {
   const e = await env({ needServer: false }), pf = await G.preflight({ bedDir })
   const st = St.readJson(path.join(bedDir, 'status.json'), {})
   console.log(JSON.stringify({ bedDir, java: e.java, jar: e.jar, missing: e.missing, usableNow: pf.ok && !e.missing.length, notNow: pf.ok ? undefined : pf.reason, scenarioVersion: VERSION, ports: G.PORTS, cachedRuns: St.readJsonl(path.join(bedDir, 'run-cache.jsonl')).length, acceptanceUses: St.readJsonl(path.join(bedDir, 'acceptance-use.jsonl')).length,
-    lastRun: st.lastRun || null, skipStreak: st.skip || null, verdicts: St.readJsonl(path.join(bedDir, 'verdicts.jsonl')).slice(-5).map(v => ({ at: v.at, candidate: (v.candidate || '').slice(0, 9), baseline: (v.baseline || '').slice(0, 9), verdict: v.verdict, why: v.why })) }, null, 1))
+    campaigns: (() => { try { return Cp.createStore({ bedDir }).usage().campaigns } catch { return null } })(), lastRun: st.lastRun || null, skipStreak: st.skip || null, verdicts: St.readJsonl(path.join(bedDir, 'verdicts.jsonl')).slice(-5).map(v => ({ at: v.at, candidate: (v.candidate || '').slice(0, 9), baseline: (v.baseline || '').slice(0, 9), verdict: v.verdict, why: v.why })) }, null, 1))
 }
 
 ;(async () => {
   try {
+    // campaigns are their own command: the disposable commands refuse the flag instead of ignoring it (a "--campaign" that did nothing would look like a resumed world)
+    if (argv.includes('--campaign') && cmd !== 'campaign') throw new Error('--campaign is not an option of ' + cmd + ': use "bed.js campaign run NAME" (see the top of this file)')
     if (cmd === 'setup') { const j = SU.findJava(); console.log('java: ' + (j || 'NOT FOUND (needs Java 21)')); const jar = await SU.ensureJar(bedDir, { log }); console.log('jar: ' + jar + '\nRunning a scenario accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this private localhost test server.'); process.exit(j ? 0 : 2) }
     if (cmd === 'status') { await status(); process.exit(0) }
     if (cmd === 'list') { for (const s of scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
@@ -235,6 +317,7 @@ async function status() {
     }
     if (cmd === 'baseline') process.exit(await baseline())
     if (cmd === 'worlds') { worldsCmd(); process.exit(0) }
+    if (cmd === 'campaign') process.exit(await campaignCmd())
     if (cmd === 'scheduled') process.exit(await scheduled())
     if (['install-task', 'uninstall-task', 'task-status'].includes(cmd)) {
       const schedule = require('../../reviewer/lib/schedule')
@@ -245,7 +328,7 @@ async function status() {
       console.log(r.ok ? `installed "${job.name}": every ${r.minutes} min while you are logged in, hidden; it runs ${r.nodeExe} ${path.resolve(__filename)} scheduled (launcher ${r.vbsPath})` : 'could not install: ' + r.error)
       process.exit(r.ok ? 0 : 2)
     }
-    console.log('usage: bed.js setup | status | list | worlds | run | compare | baseline | scheduled | install-task | uninstall-task | task-status   (see the top of this file)'); process.exit(2)
+    console.log('usage: bed.js setup | status | list | worlds | run | compare | baseline | campaign | scheduled | install-task | uninstall-task | task-status   (see the top of this file)'); process.exit(2)
   } catch (e) { console.error('offline bed: ' + (e && e.stack || e)); process.exit(2) }
 })()
 

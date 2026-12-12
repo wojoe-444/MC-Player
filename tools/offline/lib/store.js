@@ -57,12 +57,13 @@ function lock(dir) {
 }
 
 // the run-level cache: a finished run (it says something about the bot: pass or bot-failure) by its runKey. The latest line for a key wins, so a --fresh run replaces the entry.
-const CACHEABLE = (r) => !!r && !r.aborted && !r.error && !r.fixtureInvalid && !!(r.manifest && r.manifest.runKey)
+// (a campaign segment starts from a checkpoint, not from the scenario's fixture: it is never cached, never replayed from the cache, whatever its keys say)
+const CACHEABLE = (r) => !!r && !r.aborted && !r.error && !r.fixtureInvalid && !!(r.manifest && r.manifest.runKey) && !(r.manifest && r.manifest.campaign)
 function cachedRun(dir, runKey) { return readJsonl(path.join(dir, 'run-cache.jsonl')).reverse().find(x => x.runKey === runKey) || null }
 function saveRun(dir, result) { if (!CACHEABLE(result)) return false; append(path.join(dir, 'run-cache.jsonl'), { runKey: result.manifest.runKey, conditionKey: result.manifest.conditionKey, at: new Date().toISOString(), fresh: !!result.manifest.fresh, result }); return true }
 // run it, unless this exact run (same runKey) is cached. fresh: always run, and the new result replaces the entry. dirty (a working copy that is not a commit): never cached either way.
 async function cachedOrRun(dir, { manifest, fresh = false, dirty = false, run }) {
-  const hit = !dirty && !fresh && manifest ? cachedRun(dir, manifest.runKey) : null
+  const hit = !dirty && !fresh && manifest && !manifest.campaign ? cachedRun(dir, manifest.runKey) : null
   if (hit) return { result: { ...hit.result, cached: true }, cached: true, at: hit.at }
   const result = await run()
   if (!dirty) saveRun(dir, result)

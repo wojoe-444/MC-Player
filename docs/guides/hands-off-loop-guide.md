@@ -200,6 +200,20 @@ The offline bed could say "this commit is not worse than the last one" from one 
 
 **Proven vs unproven.** Proven on the machine: a pinned baseline of main `8846944` on two development worlds with the game closed (guard on), one flat and one with hills; fixtures verified exactly; both runs finished as bot failures (0 of 2, 95% interval 0% to 66%; the bot reached the ground at 47 to 67 s, y 50 at 406 s in one world and never in the other, and no iron, so the trip stalls well before the ore). That is two runs: it shows the pipeline and a first stage timeline, not a rate. Unproven: that the three terrains are varied enough to matter, that the 20 acceptance worlds are solvable by any code (none has been played; only their fixtures are validated), how much of the run-to-run noise `--bot-random-seed` removes (not measured), and that stage timings are stable across repeats.
 
+## Stop and resume a long-lived world (2026-12-11, issue #452)
+
+Disposable trials hide a whole class of failures: anything that only shows after hours, or after a restart. `tools/offline` now has an opt-in **campaign**: a named world that can be stopped and resumed (docs/OFFLINE-CAMPAIGN.md). What it taught:
+
+1. **A checkpoint is one atomic step, and everything before it must be safe to find half-done (transferable, unit-tested and killed-process tested).** Copy to a temp folder, hash, then rename; a crash leaves the previous checkpoint and a leftover the next run deletes.
+2. **Prove the resume from the resumed run's first moment (transferable, proven in one smoke trial).** At the instant the actor joined the restored world (frozen), the harness compared its bag with the saved player file, the clock with the checkpoint and the terrain with the last stop. Three segments passed it (bag 4 logs equal, +6 and +3 ticks, 0 block differences) and the bot's later bag shows it carried on (logs became a table, pickaxe and ladders).
+3. **Resuming means not setting up again (transferable).** The first thing a harness wants to do on start (build the stage, clear and give the bag, teleport, set the clock) is exactly what destroys a resumed state. Every one of those steps is guarded by "fresh start only"; the guard is the feature.
+4. **Never start over silently (transferable).** If the campaign has had checkpoints and none verifies, the run is refused until a person resets it on purpose.
+5. **A resumed run is not a fresh run (transferable).** The campaign, its epoch and the checkpoint are part of the conditions key and the cache refuses them outright, so a resumed life can never be mistaken for the fresh-seed baseline.
+6. **Checkpoint before judging (transferable).** The save sits before the scoring, so a scoring bug cannot lose the segment; a save that fails keeps the world instead of deleting it.
+7. **Orderly stop is a request, not a kill (transferable).** `campaign stop` (a file the running segment polls) and Ctrl+C end the segment through the same save path as the timer.
+
+**Proven vs unproven.** Proven: three real segments on a localhost 1.21.6 server (2 min new, resume with a stop request, resume of the stop-made checkpoint), deep verification of all checkpoints, no cache or verdict files touched, and 35 unit tests (store plus runner side) including interrupted saves, a killed writer, suspension while the game is open, identity and config refusals. Unproven: multi-hour campaigns, periodic mid-segment checkpoints (a segment that dies loses its progress), two agents in one world, the dev terrains, and behaviour when Walter's game opens in the middle of a real server run (the guard and the store's own refusal are tested, not that exact moment).
+
 ## Caps and budgets
 
 Caps are what make "hands-off" safe. Every number here is one line in a config file or a constant in code, never a sentence in a prompt.

@@ -408,7 +408,7 @@ function createStore(opts = {}) {
   function info(name) {
     const r = readCampaign(name); if (!r.ok) return r
     const { camp, p } = r, s = scan(p, camp), lock = F.readJson(p.lock)
-    return { ok: true, name, id: camp.id, epoch: camp.epoch, world: camp.world, agents: camp.agents, agentStateVersion: camp.agentStateVersion, limits: limitsOf(camp), pins: camp.pins || [], status: F.readJson(p.status, { state: 'ready' }),
+    return { ok: true, name, id: camp.id, epoch: camp.epoch, nextSeq: camp.nextSeq || 1, config: camp.config, configFingerprint: camp.configFingerprint, world: camp.world, agents: camp.agents, agentStateVersion: camp.agentStateVersion, limits: limitsOf(camp), pins: camp.pins || [], status: F.readJson(p.status, { state: 'ready' }),
       checkpoints: s.valid.map(c => summary(c, camp)), corrupt: s.corrupt.map(c => ({ seq: c.seq, reason: c.reason })), leftovers: { tmp: s.tmp, quarantined: s.quarantined, unknown: s.unknown }, restoreInterrupted: fs.existsSync(p.intent),
       lock: lock && { pid: lock.pid, purpose: lock.purpose, at: lock.at }, bytes: F.dirBytes(p.dir) }
   }

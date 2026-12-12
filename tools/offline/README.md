@@ -111,3 +111,21 @@ no Walter, a fresh start every run, a few minutes rather than days. A pass says 
 at playing in Walter's world. Thresholds (which scenarios, how many minutes, what passes) are first guesses and need calibrating against runs.
 
 Manual runs share the exclusive bed lock with baseline, compare and scheduled trials. Only complete, standard legacy comparisons with the usual guard, Ozo profile, full duration and native bot randomness can enter the automatic deployer verdict history. Save experimental comparisons separately with --json.
+
+## Campaigns: a world that can be stopped and resumed (issue #452, opt-in)
+
+Everything above is disposable: a fresh world every run. A **campaign** is the optional exception, a named world that keeps its terrain, the bot's bag and memory, and the clock between runs.
+Without the word `campaign` on the command line nothing changes (`--campaign` on `run`, `compare`, `baseline` or `scheduled` is refused, not ignored). Full rules and gaps: `docs/OFFLINE-CAMPAIGN.md`.
+
+```
+node tools/offline/bed.js campaign create NAME --scenario grove-fresh-start [--set legacy|dev --world ID] [--bot ozo]   records seed, game version, bot account, the scenario's exact stage
+node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change]   one SEGMENT: resume the last checkpoint (the first one builds the stage), play, stop the server, checkpoint
+node tools/offline/bed.js campaign stop NAME           ask the running segment to stop in an orderly way (it checkpoints first); Ctrl+C does the same
+node tools/offline/bed.js campaign status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
+```
+
+A segment takes the same bed lock as every other run, the preflight and the 30 s guard (it never runs, and is aborted, while Walter's game or a live bot is up; `--ignore-world` is refused) and one segment lock per campaign.
+It never reads or writes the run cache, `results.jsonl` or `verdicts.jsonl`: a resumed run is not a fresh-seed run, and its manifest carries `campaign { id, epoch, from }` in the conditions so the keys can never match one.
+A resumed segment does not rebuild the stage: no stage commands, no mob kill, no `clear`/`give`/`tp`/`time set`; the bot's saved memory replaces the seed files. The scenario's pass/fail checks are about its own start, so only the
+first segment is judged by them; later segments report `outcome: campaign-segment`. At the first moment of a resume (bot joined, world frozen) the run compares the bag, the clock and the terrain with the checkpoint and records the result
+in `result.json` under `campaign.resume` (exit code 1 when they differ). A segment whose checkpoint could not be saved keeps its world (`runs/<id>/unsaved-world`) and bot folder.
