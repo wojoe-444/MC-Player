@@ -405,3 +405,19 @@ test('bed.js list and curriculum: the default list is the five originals, the cu
     assert.deepStrictEqual(fs.readdirSync(tmp), ['suite.json'], 'nothing was written to the bed folder')
   } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
 })
+
+test('assessment withholds comparisons without matched usable controls and observed progress', () => {
+  const challenge = rec('clean-return', false, { home: null }, { world: { id: 'a' } })
+  const control = rec('clean-return-control', true, { home: 1 }, { world: { id: 'a' } })
+  const row = (c, k) => Cu.assess([c, k]).rows[0]
+  assert.strictEqual(row(challenge, { ...control, pass: false, outcome: 'bot-failure' }).obstacleCost, null)
+  for (const extra of [{ world: { id: 'b' } }, { manifest: { repeatIndex: 1 } }]) {
+    const r = row(challenge, { ...control, ...extra })
+    assert.match(r.say, /^unmatched/)
+    assert.strictEqual(r.obstacleCost, null)
+  }
+  const missing = row({ ...challenge, stages: {} }, control)
+  assert.strictEqual(missing.challenge.progress, null)
+  assert.strictEqual(missing.obstacleCost, null)
+  assert.strictEqual(Cu.grade({ scenario: 'clean-return', error: 'no server' }).counts, false)
+})

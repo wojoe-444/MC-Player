@@ -626,19 +626,19 @@ const GOOD = new Set(['pass', 'bot-failure'])
 // one run record (a suite's slim run, or result.json) -> { scenario, pass, progress: { reached, total, fraction, furthest, stalledBefore }, outcome }
 function grade(run, sc = byName(run && run.scenario)) {
   if (!run) return null
-  const counts = !run.outcome || GOOD.has(run.outcome)
+  const counts = typeof run.pass === 'boolean' && !run.error && !run.aborted && !run.fixtureInvalid && (!run.outcome || GOOD.has(run.outcome))
   const ids = Object.keys(run.stages || {}), reached = ids.filter(id => run.stages[id] != null)
   const progress = ids.length ? { reached: reached.length, total: ids.length, fraction: +(reached.length / ids.length).toFixed(2), furthest: run.furthestStage || (reached.length ? reached[reached.length - 1] : null), stalledBefore: run.stalledBefore || ids.find(id => run.stages[id] == null) || null } : null
   let outcome
   if (!counts) outcome = 'not-measured'
   else if (run.pass) outcome = sc && sc.kind === 'challenge' && sc.expectedOutcome === 'decline' ? 'declined-cleanly' : sc && sc.kind === 'control' ? 'control-ok' : 'solved'
   else outcome = sc && sc.kind === 'control' ? 'control-failed' : progress && progress.reached > 0 ? 'partial' : 'no-progress'
-  return { scenario: run.scenario, family: sc && sc.family, kind: sc && sc.kind, level: sc && sc.level, world: run.world && run.world.id, counts, pass: counts ? !!run.pass : null, progress: counts ? progress : null, outcome, failed: run.failed || [] }
+  return { scenario: run.scenario, family: sc && sc.family, kind: sc && sc.kind, level: sc && sc.level, world: run.world?.id ?? run.manifest?.world?.id, repeat: run.manifest?.repeatIndex ?? run.repeatIndex ?? 0, counts, pass: counts ? !!run.pass : null, progress: counts ? progress : null, outcome, failed: run.failed || [] }
 }
 const mean = (xs) => xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(2) : null
 function side(runs) {
   const g = runs.filter(r => r.counts), passes = g.filter(r => r.pass).length
-  return { runs: g.length, ignored: runs.length - g.length, passes, pass: g.length > 0 && passes * 2 > g.length, progress: mean(g.map(r => r.progress ? r.progress.fraction : 0)), outcomes: g.map(r => r.outcome) }
+  return { runs: g.length, ignored: runs.length - g.length, passes, pass: g.length > 0 && passes * 2 > g.length, progress: mean(g.filter(r => r.progress).map(r => r.progress.fraction)), outcomes: g.map(r => r.outcome) }
 }
 // run records -> one row per family: the challenge, its control and what the pair says. Runs that measured nothing (fixture-invalid, infra-error, aborted) are counted apart and never read.
 function assess(runs) {
@@ -648,13 +648,17 @@ function assess(runs) {
     const ch = graded.filter(g => g.family === fam && g.kind === 'challenge'), co = graded.filter(g => g.family === fam && g.kind === 'control')
     if (!ch.length && !co.length) continue
     const c = side(ch), k = side(co), sc = byName(fam)
+    const keys = rs => rs.filter(r => r.counts).map(r => JSON.stringify([r.world, r.repeat])).sort()
+    const paired = JSON.stringify(keys(ch)) === JSON.stringify(keys(co))
     let say
     if (!k.runs) say = 'no-control: no usable control run, so a challenge result cannot be read'
     else if (!k.pass) say = 'control-failed: the winnable control failed, the stage or the basics are broken; the challenge says nothing'
     else if (!c.runs) say = 'not-run: no usable challenge run'
+    else if (!paired) say = 'unmatched: world or repeat differs between challenge and control'
     else if (c.pass) say = sc.expectedOutcome === 'decline' ? 'declined-cleanly: the impossible goal was left alone without harm' : 'solved'
+    else if (c.progress == null) say = 'unknown progress: no milestones recorded'
     else say = c.progress > 0 ? 'partial: failed but made progress' : 'no-progress: failed and reached no stage'
-    rows.push({ family: fam, level: sc.level, challenge: c, control: k, obstacleCost: c.progress != null && k.progress != null ? +(k.progress - c.progress).toFixed(2) : null, say })
+    rows.push({ family: fam, level: sc.level, challenge: c, control: k, obstacleCost: paired && k.pass && [...ch, ...co].every(r => !r.counts || r.progress) && c.progress != null && k.progress != null ? +(k.progress - c.progress).toFixed(2) : null, say })
   }
   return { rows, notMeasured: graded.filter(g => !g.counts).map(g => ({ scenario: g.scenario, outcome: g.outcome })) }
 }
