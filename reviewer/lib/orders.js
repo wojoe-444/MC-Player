@@ -289,4 +289,14 @@ function botCommits(bot, limit = 40) {
   return out.slice(-limit)
 }
 
-module.exports = { candidates, undecided, sync, record, list, load, ledger, readLedger, toMarkdown, botCommits, slug, fileOf, dirOf, DEATH_MIN, QUIET_DREAMS, MIN_LOSS }
+// Sandbox events deliberately cannot close the live order or mark a PR ready.
+function recordExperiment(loopDir, key, stage, evidence, now) {
+  const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(evidence)).digest('hex')
+  const { baseline, candidate, failureId, kind } = evidence.binding
+  if (key !== evidence.binding.order || load(loopDir, key)?.key !== key) throw Error('experiment order mismatch')
+  const fields = { stage, baseline, candidate, failureId, kind, digest }
+  if (evidence.decision) Object.assign(fields, { verdict: evidence.decision.verdict, active: evidence.active })
+  return record(loopDir, key, 'sandbox', fields, now)
+}
+
+module.exports = { recordExperiment, candidates, undecided, sync, record, list, load, ledger, readLedger, toMarkdown, botCommits, slug, fileOf, dirOf, DEATH_MIN, QUIET_DREAMS, MIN_LOSS }
