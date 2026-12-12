@@ -25,7 +25,7 @@ async function run({ sc, world, commit, bedDir, ports, guard }) {
     cond: M.conditions({ sc, world, plan: Fx.plan(sc, world), timeLimitSec: sc.minutes * 60 }),
     code: { commit, label: commit }, profile: M.profileInfo(codeDir, 'ozo'), world, fresh: true,
     deps: M.depsInfo({ codeDir, ...env }),
-    bedVersion: 'queue-' + M.hash(['scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js', 'experiments.js'].map(f => M.fileSha(path.join(__dirname, f))))
+    bedVersion: 'queue-' + M.hash(['../bench/offline-preload.js', 'scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js', 'experiments.js'].map(f => M.fileSha(path.join(__dirname, f))))
   })
   const pf = await G.preflight({ bedDir, ports })
   if (!pf.ok || guard().up) return { aborted: pf.reason || 'guard suspended dispatch' }
