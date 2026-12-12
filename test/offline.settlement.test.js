@@ -8,7 +8,7 @@ const H = require('./negotiate.helpers')
 const { Scheduler } = require('../brain/scheduler')
 const Ag = require('../tools/offline/lib/agents')
 const S = require('../tools/offline/lib/settlement')
-const { score } = require('../tools/offline/lib/settlement-score')
+const { score, rescoreHandoff } = require('../tools/offline/lib/settlement-score')
 const { describe } = require('../tools/offline/joint-bakery')
 const { botEnv } = require('../tools/offline/lib/runner')
 const agents = Ag.roster(['ozo', 'smeo'])
@@ -242,6 +242,53 @@ test('two scheduled volunteers negotiate, play, restart and leave independently 
   assert.deepEqual(failed(), ['supplier rejoined with bag while baker continued'])
   data.board.writers.ozo.hellos = 2
   assert.deepEqual(failed(), [])
+  // The baseline omits unused stat groups. Explicit zeros and unrelated
+  // pickups must have the same meaning as the sparse save.
+  const transfer = input => score(input).shared.find(c => c.id === 'two measured handoffs leading to bread')
+  const zero = structuredClone(data)
+  zero.evidence.smeo.stats['minecraft:picked_up'] = { 'minecraft:wheat_seeds': 1 }
+  zero.evidence.ozo.stats['minecraft:dropped'] = { 'minecraft:wheat': 0 }
+  assert.equal(transfer(zero).ok, true)
+  for (const [who, change, reason] of [
+    ['ozo', e => { delete e.inv }, 'inventory'],
+    ['smeo', e => { e.stats = null }, 'stats'],
+    ['ozo', e => { e.inv.wheat = 1 }, 'wheat'],
+    ['smeo', e => { e.inv.wheat = null }, 'wheat'],
+    ['smeo', e => { delete e.inv.bread }, 'bread'],
+    ['ozo', e => { e.stats['minecraft:dropped'] = null }, 'dropped.wheat'],
+    ['smeo', e => { e.stats['minecraft:dropped'] = { 'minecraft:wheat': 1 } }, 'dropped.wheat'],
+    ['smeo', e => { e.stats['minecraft:mined'] = { 'minecraft:wheat': 1 } }, 'mined.wheat'],
+    ['smeo', e => { e.stats['minecraft:picked_up'] = { 'minecraft:wheat': 1 } }, 'picked_up.wheat'],
+    ['ozo', e => { e.stats['minecraft:custom']['minecraft:open_barrel'] = '4' }, 'openBarrel']
+  ]) {
+    const input = structuredClone(data)
+    change(input.evidence[who])
+    const check = transfer(input)
+    assert.equal(check.ok, false, reason)
+    assert.ok(check.value.failed.includes(who + '.' + reason), reason)
+  }
+  assert.equal(transfer({ ...data, records: null }).ok, false)
+  assert.equal(transfer({ ...data, site: {} }).ok, false)
+
+  const atStop = require('../tools/offline/lib/board').summarize(w.boardDir)
+  const savedResult = { settlement: score(data), campaign: { board: { atStop } } }
+  const file = path.join(w.dir, 'result.json')
+  const journal = path.join(w.boardDir, 'board.jsonl')
+  const originalBoard = fs.readFileSync(journal)
+  fs.writeFileSync(file, JSON.stringify(savedResult))
+  assert.equal(rescoreHandoff(w.dir).revised.ok, true)
+  // Simulate an old pass where the supplier actually retained wheat.
+  savedResult.settlement.players.ozo.inv = { ...evidence.ozo.inv, wheat: 6 }
+  const bytes = JSON.stringify(savedResult)
+  fs.writeFileSync(file, bytes)
+  const report = rescoreHandoff(w.dir)
+  assert.equal(report.original, true)
+  assert.equal(report.revised.ok, false)
+  assert.equal(fs.readFileSync(file, 'utf8'), bytes)
+  assert.deepEqual(fs.readFileSync(journal), originalBoard)
+  savedResult.campaign.board.atStop = { ...atStop, head: 'different' }
+  fs.writeFileSync(file, JSON.stringify(savedResult))
+  assert.throws(() => rescoreHandoff(w.dir), /mismatched stop journal/)
   data.records.find(r => r.id === 'smeo/' + fixture.id + '.take').body = {}
   site.crops.pop()
   site.barrelItems = [{ id: 'minecraft:wheat' }]

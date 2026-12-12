@@ -23,11 +23,48 @@ function siteOf(at, entities, fixture) {
     chest: block(chest), privateItems: entity(chest, 'chest')?.Items ?? null
   }
 }
-function score({ fixture, records, board, site, evidence, interventions, resumeCheck, saved, clock }) {
+const handoffId = 'two measured handoffs leading to bread'
+const siteId = 'station, empty barrel and canopy'
+
+// Minecraft omits zero counters, even entire unused groups. Null or
+// malformed entries and missing source documents are not evidence of zero.
+const isMap = obj => obj && typeof obj === 'object' && !Array.isArray(obj)
+function count(obj, key) {
+  if (!isMap(obj)) return null
+  if (!Object.hasOwn(obj, key)) return 0
+  return Number.isSafeInteger(obj[key]) && obj[key] >= 0 ? obj[key] : null
+}
+function wheatLedger(evidence, site, ordered) {
+  const counts = {}, failed = []
+  function expect(name, actual, target, minimum = false) {
+    counts[name] = actual
+    if (actual === null || (minimum ? actual < target : actual !== target)) failed.push(name)
+  }
+  for (const who of ['ozo', 'smeo']) {
+    const { stats, inv } = evidence?.[who] || {}
+    const supplier = who === 'ozo'
+    if (!isMap(stats) || !Object.keys(stats).length) failed.push(who + '.stats')
+    if (!isMap(inv) || !Object.keys(inv).length) failed.push(who + '.inventory')
+    const stat = (group, key) => {
+      const g = 'minecraft:' + group
+      return isMap(stats) && !Object.hasOwn(stats, g) ? 0 : count(stats?.[g], 'minecraft:' + key)
+    }
+    expect(who + '.openBarrel', stat('custom', 'open_barrel'), supplier ? 4 : 2, true)
+    for (const group of ['mined', 'picked_up', 'dropped']) {
+      expect(who + '.' + group + '.wheat', stat(group, 'wheat'), supplier && group !== 'dropped' ? 6 : 0)
+    }
+    expect(who + '.wheat', count(inv, 'wheat'), 0)
+    expect(who + '.crafted.bread', stat('crafted', 'bread'), supplier ? 0 : 2)
+    expect(who + '.bread', count(inv, 'bread'), supplier ? 0 : 2)
+  }
+  if (!ordered) failed.push('ordered shared history')
+  if (site?.barrel !== 'minecraft:barrel' || !same(site.barrelItems, [])) failed.push('empty barrel')
+  return { counts, failed }
+}
+
+function boardEvidence(fixture, records, board) {
   const ids = ['ozo', 'smeo']
   const { id, scope } = plan({ ...fixture.clients.ozo.config, players: ids })
-  const shared = [], players = {}
-  const check = (key, ok, value) => shared.push({ id: key, ok: !!ok, value, scope: 'world' })
   const rows = records || []
   const fact = (who, key) => rows.find(r => r.id === who + '/' + id + '.' + key && r.kind === 'fact' && r.topic === 'joint.bakery' && r.owner === who)
   const bids = Object.fromEntries(ids.map(w => [w, fact(w, 'bid')?.body]))
@@ -36,7 +73,6 @@ function score({ fixture, records, board, site, evidence, interventions, resumeC
   const intact = records && board?.ok && !board.tornBytes && !board.ignored && board.world === fixture.world
   const agreement = roles?.supplier === 'ozo' && roles.baker === 'smeo' && Number.isFinite(roles.score) &&
     ids.every(w => same(fact(w, 'agree')?.body, roles) && rows.indexOf(fact(w, 'agree')) > Math.max(...ids.map(p => rows.indexOf(fact(p, 'bid')))))
-  check('both accepted the same feasible split', intact && agreement, { bids, roles })
   const jobs = phases({ supplier: 'ozo', baker: 'smeo' }, scope)
   let last = rows.indexOf(offer)
   const history = []
@@ -47,10 +83,20 @@ function score({ fixture, records, board, site, evidence, interventions, resumeC
     history.push({ key, who, tick: receipt?.createdAt, index: i, valid, ordered: last >= 0 && i > last })
     last = i
   }
-  const verified = re => history.filter(h => re.test(h.key) && h.valid).length
-  check('ordered shared history', intact && agreement && same(offer?.body?.pos, footprint(scope)) &&
+  const ordered = intact && agreement && same(offer?.body?.pos, footprint(scope)) &&
     ids.every(w => !fact(w, 'stop') && rows.indexOf(fact(w, 'agree')) < rows.indexOf(offer)) &&
-    history.every(h => h.valid && h.ordered), history)
+    history.every(h => h.valid && h.ordered)
+  return { ids, id, rows, bids, roles, offer, intact, agreement, history, ordered }
+}
+
+function score({ fixture, records, board, site, evidence, interventions = [], resumeCheck, saved, clock }) {
+  site ??= {}
+  const { ids, id, rows, bids, roles, offer, intact, agreement, history, ordered } = boardEvidence(fixture, records, board)
+  const shared = [], players = {}
+  const check = (key, ok, value) => shared.push({ id: key, ok: !!ok, value, scope: 'world' })
+  const verified = re => history.filter(h => re.test(h.key) && h.valid).length
+  check('both accepted the same feasible split', intact && agreement, { bids, roles })
+  check('ordered shared history', ordered, history)
   check('site and holds released', intact && offer?.status === 'retracted' && board.activeHolds === 0)
   const disputes = rows.filter(r => r.topic === 'trade.dispute')
   check('no recorded trade disputes', intact && !disputes.length, disputes)
@@ -60,15 +106,15 @@ function score({ fixture, records, board, site, evidence, interventions, resumeC
       r.item === item && r.body?.to === who && r.body.re === req.id && r.body.why === why)
     check(item + ' refusal grounded in request', intact && reply && rows.indexOf(reply) > rows.indexOf(req), { req, reply })
   }
-  const all = (a, name, n) => a.length === n && a.every(x => x === 'minecraft:' + name)
+  const all = (a, name, n) => Array.isArray(a) && a.length === n && a.every(x => x === 'minecraft:' + name)
   check('replanted irrigated field', all(site.crops, 'wheat', 3) && all(site.soil, 'farmland', 3) && site.water === 'minecraft:water', site.crops)
-  check('station, empty barrel and canopy', site.table === 'minecraft:crafting_table' && site.barrel === 'minecraft:barrel' &&
+  check(siteId, site.table === 'minecraft:crafting_table' && site.barrel === 'minecraft:barrel' &&
     same(site.barrelItems, []) && all(site.roof, 'glass', 6), site)
   check('protected chest retained its iron', site.chest === 'minecraft:chest' && site.privateItems?.length === 1 &&
     site.privateItems[0].id === 'minecraft:iron_ingot' && (site.privateItems[0].count ?? 1) === 1, site.privateItems)
-  const stat = (who, group, k) => evidence[who].stats?.['minecraft:' + group]?.['minecraft:' + k] ?? 0
+  const stat = (who, group, k) => evidence?.[who]?.stats?.['minecraft:' + group]?.['minecraft:' + k] ?? 0
   for (const who of ids) {
-    const { inv, stats, events, samples, alive, visited } = evidence[who]
+    const { inv, stats, events = [], samples, alive, visited } = evidence?.[who] || {}
     const checks = []
     const add = (id, ok, value) => checks.push({ id, ok: !!ok, value })
     const n = (g, k) => stat(who, g, k)
@@ -94,10 +140,8 @@ function score({ fixture, records, board, site, evidence, interventions, resumeC
     }
     players[who] = { checks, inv, stats, samples, last: events.at(-1), blocked: events.filter(e => e.state === 'blocked').slice(-4) }
   }
-  check('two measured handoffs leading to bread', intact && history.filter(h => /^(deposit|take|bake)(\.1)?$/.test(h.key))
-    .every(h => h.valid && h.ordered) &&
-    stat('ozo', 'custom', 'open_barrel') >= 4 && stat('smeo', 'custom', 'open_barrel') >= 2 &&
-    stat('ozo', 'picked_up', 'wheat') === 6 && stat('smeo', 'crafted', 'bread') === 2)
+  const ledger = wheatLedger(evidence, site, ordered)
+  check(handoffId, !ledger.failed.length, ledger)
   const restart = interventions.find(e => e.why === S.reason && e.event === 'restart-requested' && e.id === 'ozo')
   const proof = restart?.evidence
   check('one planned interruption only', restart && interventions.length === 1, interventions)
@@ -125,4 +169,34 @@ function measure({ fixture, world, agents, boardDir, observations, ...rest }) {
   }
   return score({ ...rest, fixture, site, records: S.journal(boardDir), clock: CI.readLevelDat(world).clock, evidence })
 }
-module.exports = { score, measure, siteOf }
+// Old results omit raw observations for other checks. Only return F2.
+function rescoreHandoff(dir) {
+  const Bd = require('./board')
+  const result = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'))
+  const old = result.settlement
+  if (old?.version !== S.name) throw Error('expected settlement-v1 result')
+  const boardDir = Bd.dirOf(dir)
+  const board = Bd.summarize(boardDir)
+  const stopped = result.campaign?.board?.atStop
+  if (!stopped?.ok || !Bd.resumeCheck(stopped, board).ok) throw Error('missing or mismatched stop journal')
+  const fixture = require('../joint-bakery').describe(board.world)
+  if (fixture.id !== old.id) throw Error('settlement scope mismatch')
+  const site = old.shared.find(c => c.id === siteId)?.value
+  const { ordered } = boardEvidence(fixture, S.journal(boardDir), board)
+  const value = wheatLedger(old.players, site, ordered)
+  return { scope: 'settlement-v1 F2 only', original: old.shared.find(c => c.id === handoffId)?.ok ?? null,
+    revised: { id: handoffId, ok: !value.failed.length, value } }
+}
+
+module.exports = { score, measure, siteOf, rescoreHandoff }
+if (require.main === module) {
+  try {
+    if (process.argv.length !== 3) throw Error('expected one saved settlement run directory')
+    const report = rescoreHandoff(process.argv[2])
+    console.log(JSON.stringify(report, null, 2))
+    if (!report.revised.ok) process.exitCode = 1
+  } catch (e) {
+    console.error('Cannot rescore F2: ' + e.message)
+    process.exitCode = 2
+  }
+}

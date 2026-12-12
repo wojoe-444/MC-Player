@@ -83,8 +83,9 @@ module.exports = function register(api) {
     if (optionsAdded || !api.pilot || typeof api.pilot.addOption !== 'function') return
     api.pilot.addOption({
       id: 'trade-ask', desc: 'ask the teammate for something I decided I need (one short line, one board request)', instant: true, auto: true, risk: 'low', cooldownMs: 60000, weight: 1,
-      eligible: () => engine.hasWantToAsk() || 'nothing wanted',
-      async run() { const r = engine.ask(); return { ok: !!r.ok, note: r.ok ? `asked for ${r.quantity} ${r.item}` : String(r.why) } }
+      eligible: ({ st, snap } = {}) => engine.hasWantToAsk() ||
+        (st && !st.running && !st.queue?.length && snap?.health >= 12 && engine.paneShortage() > 0) || 'nothing wanted',
+      async run() { const r = engine.ask({ pilot: true }); return { ok: !!r.ok, note: r.ok ? `asked for ${r.quantity} ${r.item}` : String(r.why) } }
     })
     api.pilot.addOption({
       id: 'trade-handover', desc: 'hand the agreed items to the teammate who is standing right here', auto: true, risk: 'low', cooldownMs: 20000, weight: 3,
