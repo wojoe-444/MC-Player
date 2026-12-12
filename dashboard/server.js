@@ -392,6 +392,16 @@ function progress() {
   return v;
 }
 
+// Missions page: per-agent mission, route knowledge, decisions with their evidence, beliefs, commitments and open failures (dashboard/missioncast.js). GET only, read-only, cached for 3 s.
+const { buildMissions } = require('./missioncast');
+let missionsCache = null;
+function missions() {
+  if (missionsCache && Date.now() - missionsCache.at < 3000) return missionsCache.v;
+  const v = buildMissions({ bots: Object.values(BOTS), now: Date.now() });
+  missionsCache = { at: Date.now(), v };
+  return v;
+}
+
 // Item icons: the prismarine-viewer texture pack for 1.21.6 already on disk (read-only), items first, then block faces.
 // Bases page: the ant-farm cast of a base (dashboard/basecast.js). The base list and the dug-block log live next to the registry in bot-shared/.
 const basecast = require('./basecast');
@@ -504,6 +514,10 @@ http.createServer((req, res) => {
       else return send(res, 404, 'not found');
       return send(res, out.ok ? 200 : 400, JSON.stringify(out), 'application/json');
     });
+  }
+  if (p === '/api/missions') {
+    if (req.method !== 'GET') return send(res, 405, 'read only', 'text/plain');       // the viewer has no way to change anything; this route answers GET and nothing else
+    return send(res, 200, JSON.stringify(missions()), 'application/json');
   }
   if (p === '/api/progress') return send(res, 200, JSON.stringify(progress()), 'application/json');
   if (p === '/api/acquired') return send(res, 200, JSON.stringify(acquired(u.searchParams.get('window'))), 'application/json');

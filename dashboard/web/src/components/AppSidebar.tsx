@@ -1,7 +1,7 @@
 import { NavLink } from "react-router-dom"
 import {
   BotIcon, BrainCircuitIcon, ClapperboardIcon, DatabaseIcon, EyeIcon, LayoutDashboardIcon, MountainIcon, NetworkIcon, BoxesIcon, PackageIcon,
-  ScrollTextIcon, SettingsIcon, FlaskConicalIcon, RepeatIcon, SparklesIcon, TrendingUpIcon,
+  ScrollTextIcon, SettingsIcon, TargetIcon, FlaskConicalIcon, RepeatIcon, SparklesIcon, TrendingUpIcon,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -17,6 +17,7 @@ export const GROUPS: { label: string; items: Omit<Entry, "dot" | "badge">[] }[] 
   { label: "Monitor", items: [
     { to: "/", label: "Dashboard", icon: LayoutDashboardIcon },
     { to: "/progress", label: "Progress", icon: TrendingUpIcon },
+    { to: "/missions", label: "Missions", icon: TargetIcon },
     { to: "/bases", label: "Bases", icon: MountainIcon },
     { to: "/schematics", label: "Schematics", icon: BoxesIcon },
     { to: "/arenas", label: "Test arenas", icon: FlaskConicalIcon },
