@@ -38,7 +38,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o))
 const fail = (code, why) => { const e = new Error(why); e.code = code; return e }
 
 function codeFingerprint(root = ROOT) {
-  const parts = CODE_FILES.map((f) => { try { return f + ':' + F.hashFile(path.join(root, f)) } catch { return f + ':missing' } })
+  // line endings are normalised: a checkout with CRLF (core.autocrlf on Windows) must give the same fingerprint as one with LF
+  const parts = CODE_FILES.map((f) => { try { return f + ':' + sha(fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n')) } catch { return f + ':missing' } })
   return sha(parts.join('\n')).slice(0, 16)
 }
 

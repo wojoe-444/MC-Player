@@ -7,7 +7,7 @@ blind spots: 1   caught by a short test: 0   uncovered: 0   excluded (held out):
     reason? horizon: the failure became visible at 145 min; the longest covering test stops at 120 min
     reason? restarts: the campaign restarted the brain 15 times; no covering test restarts it
 challenge bc-e582f99e146e v1: generated quarantined
-calibration cal-b872da9a1b on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code 6c74b38a9dc54424)
+calibration cal-9cf578ab8b on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code ec24d7190cabf99f)
   candidate: short run shows it in 0/6 seeds, campaign in 6/6  -> blind spot confirmed
   ablation horizon: the campaign cut to the short horizon (120 min): 0/6 -> necessary
   ablation restarts: the campaign without restarts: 6/6 -> not necessary
@@ -15,15 +15,15 @@ calibration cal-b872da9a1b on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (co
   positive control retry-shadow: fails the check in 6/6 seeds (worst window: 24 23 24 24 24 23 runs)
   negative control no-bag-churn: fails the check in 0/6 seeds (worst window: 2 2 2 2 2 2 runs)
   negative control wood-works: fails the check in 0/6 seeds (worst window: 0 0 0 0 0 0 runs)
-  status: calibrated (calibrated 2026-12-12T05:35:07.240Z on 6 development seeds; awaiting an independent review)
-stored under <scratch>\bs-store
+  status: calibrated (calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review)
+stored under <scratch>/bs-store
 exit 0
 
 # node tools/offline/blindspots.js generate --spec spec-unstable.json --root <scratch>/bs-store
 generated bc-bcf6b3f55588 v2 (quarantined) -> <scratch>/bs-store\quarantined\bc-bcf6b3f55588.json
 
 # node tools/offline/blindspots.js calibrate bc-bcf6b3f55588 --by calibrator-2
-calibration cal-8164894fcd on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code 6c74b38a9dc54424)
+calibration cal-4c33411f44 on dev-01, dev-02, dev-03, dev-04, dev-05, dev-06 (code ec24d7190cabf99f)
   candidate: short run shows it in 0/6 seeds, campaign in 0/6  -> blind spot absent
   ablation horizon: the campaign cut to the short horizon (120 min): 0/6 -> unknown (the campaign does not show the failure on every seed, or the ablation is mixed)
   ablation restarts: the campaign without restarts: 0/6 -> unknown (the campaign does not show the failure on every seed, or the ablation is mixed)
@@ -51,4 +51,4 @@ exit 2
 
 # node tools/offline/blindspots.js list
 bc-bcf6b3f55588 v2 quarantined unstable threshold: 24 wood runs an hour  [unstable, unstable, not-reproduced]
-bc-e582f99e146e v1 calibrated  wood retried for ever once the first failing episode is two hours old  [calibrated 2026-12-12T05:35:07.240Z on 6 development seeds; awaiting an independent review]
+bc-e582f99e146e v1 calibrated  wood retried for ever once the first failing episode is two hours old  [calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review]

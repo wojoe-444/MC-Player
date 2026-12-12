@@ -208,3 +208,15 @@ test('cli: scan exits 1 on a blind spot, 0 without, and lists held-out records a
     await assert.rejects(run('calibrate', 'bc-000000000000', '--root', path.join(dir, 'nostore')), (e) => e.code === 'no-store', 'no store is a refusal (exit 2 from the command line)')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('the code fingerprint does not depend on line endings', () => {
+  const root = tmp('bs-fp-')
+  try {
+    for (const [i, f] of C.CODE_FILES.entries()) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), `line ${i}\nnext\n`) }
+    const lf = C.codeFingerprint(root)
+    for (const f of C.CODE_FILES) fs.writeFileSync(path.join(root, f), fs.readFileSync(path.join(root, f), 'utf8').replace(/\n/g, '\r\n'))
+    assert.equal(C.codeFingerprint(root), lf)
+    fs.appendFileSync(path.join(root, C.CODE_FILES[0]), 'changed\n')
+    assert.notEqual(C.codeFingerprint(root), lf, 'a real change still changes it')
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

@@ -9,7 +9,7 @@
  "lineage": "bs-eaec7eaefaff",
  "version": 2,
  "title": "unstable threshold: 24 wood runs an hour",
- "createdAt": "2026-12-12T05:35:07.363Z",
+ "createdAt": "2026-12-12T05:40:04.593Z",
  "generatedBy": "blindspots-demo",
  "source": {
   "blindSpot": "bs-eaec7eaefaff",
@@ -22,7 +22,7 @@
    "horizon",
    "restarts"
   ],
-  "codeFingerprint": "6c74b38a9dc54424"
+  "codeFingerprint": "ec24d7190cabf99f"
  },
  "scenario": {
   "v": 1,
@@ -228,10 +228,10 @@
  "statusWhy": "unstable, unstable, not-reproduced",
  "calibrations": [
   {
-   "id": "cal-8164894fcd",
-   "at": "2026-12-12T05:35:44.114Z",
+   "id": "cal-4c33411f44",
+   "at": "2026-12-12T05:40:45.748Z",
    "by": "calibrator-2",
-   "codeFingerprint": "6c74b38a9dc54424",
+   "codeFingerprint": "ec24d7190cabf99f",
    "generatorVersion": "1.0.0",
    "seeds": [
     "dev-01",

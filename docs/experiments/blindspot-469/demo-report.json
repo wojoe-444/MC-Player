@@ -225,13 +225,13 @@
   "lineage": "bs-eaec7eaefaff",
   "generatedStatus": "quarantined",
   "status": "calibrated",
-  "statusWhy": "calibrated 2026-12-12T05:35:07.240Z on 6 development seeds; awaiting an independent review"
+  "statusWhy": "calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review"
  },
  "calibration": {
-  "id": "cal-b872da9a1b",
-  "at": "2026-12-12T05:35:07.240Z",
+  "id": "cal-9cf578ab8b",
+  "at": "2026-12-12T05:40:04.447Z",
   "by": "blindspots-calibrator",
-  "codeFingerprint": "6c74b38a9dc54424",
+  "codeFingerprint": "ec24d7190cabf99f",
   "generatorVersion": "1.0.0",
   "seeds": [
    "dev-01",
@@ -608,7 +608,7 @@
   "lineage": "bs-eaec7eaefaff",
   "version": 1,
   "title": "wood retried for ever once the first failing episode is two hours old",
-  "createdAt": "2026-12-12T05:34:30.309Z",
+  "createdAt": "2026-12-12T05:39:27.246Z",
   "generatedBy": "blindspots-demo",
   "source": {
    "blindSpot": "bs-eaec7eaefaff",
@@ -621,7 +621,7 @@
     "horizon",
     "restarts"
    ],
-   "codeFingerprint": "6c74b38a9dc54424"
+   "codeFingerprint": "ec24d7190cabf99f"
   },
   "scenario": {
    "v": 1,
@@ -824,13 +824,13 @@
    "adoption": "a reviewed challenge may be proposed for the suite in a separate, independently reviewed change to tools/offline/lib/score.js; this tool never edits scoring"
   },
   "status": "calibrated",
-  "statusWhy": "calibrated 2026-12-12T05:35:07.240Z on 6 development seeds; awaiting an independent review",
+  "statusWhy": "calibrated 2026-12-12T05:40:04.447Z on 6 development seeds; awaiting an independent review",
   "calibrations": [
    {
-    "id": "cal-b872da9a1b",
-    "at": "2026-12-12T05:35:07.240Z",
+    "id": "cal-9cf578ab8b",
+    "at": "2026-12-12T05:40:04.447Z",
     "by": "blindspots-calibrator",
-    "codeFingerprint": "6c74b38a9dc54424",
+    "codeFingerprint": "ec24d7190cabf99f",
     "generatorVersion": "1.0.0",
     "seeds": [
      "dev-01",

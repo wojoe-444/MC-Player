@@ -44,7 +44,7 @@ that the failure named before an escalated hold reopens. Either one changes docu
 | `tools/offline/lib/blindspot-challenge.js` | Challenges: `generate` (content-addressed, versioned, quarantined), `calibrate` (candidate, ablations, controls, problems), `review`, the store, the seed guard, the patch vocabulary. |
 | `tools/offline/lib/blindspot-demo.js` | The demonstration above: the world, the check, the controls, and the run from records to a calibrated challenge. |
 | `tools/offline/lib/replay-sim.js` | One additive option, `restartEveryMs`, plays a horizon as campaign segments: the brain is disposed and rebuilt from its own state folder, while the world, clock and ledger carry on. The default (0) leaves every earlier replay unchanged. |
-| `test/offline.blindspots.test.js` | 12 tests (below). |
+| `test/offline.blindspots.test.js` | 13 tests (below). |
 | `docs/experiments/blindspot-469/` | Evidence: the CLI transcript, the demo report, the calibrated challenge and the quarantined one. |
 
 ## Commands
@@ -116,11 +116,11 @@ the differences between the passing tests and the campaign. They are hypotheses,
 
 Local, no Minecraft, 2026-12-12, worktree at c8c15bf plus this change, `NODE_PATH` pointing at the main checkout's `node_modules`:
 
-* `node --test test/offline.blindspots.test.js`: **12 tests, 12 pass** (about 40 s): the mechanism on the pure core; the scan (blind spot and reasons, caught, uncovered, other commits, held-out excluded, invalid, seeds,
+* `node --test test/offline.blindspots.test.js`: **13 tests, 13 pass** (about 40 s): the mechanism on the pure core; the scan (blind spot and reasons, caught, uncovered, other commits, held-out excluded, invalid, seeds,
   unexplained); seed refusal; generation (content-addressed ids, refusals); the pure control verdicts; the demo end to end on 3 seeds over 6 h (short passes, campaign fails on every seed after 2 h, horizon necessary, restarts not,
-  controls as required, calibrated, review independence, flaky history); real vacuous and oversensitive calibrations; store safety and versioning; campaign segments in the simulator; no scoring imports; CLI exit codes.
+  controls as required, calibrated, review independence, flaky history); real vacuous and oversensitive calibrations; store safety and versioning; campaign segments in the simulator; no scoring imports; CLI exit codes; a code fingerprint that ignores line endings.
 * `node scripts/run-tests.js offline. autopilot.retry autoretry trace-replay`: **21 files, 21 pass** (including the #466 replay suite, which runs on the changed simulator).
-* `docs/experiments/blindspot-469/transcript.txt`: the full demo on 6 development seeds (table above). Calibration `cal-b872da9a1b`, code fingerprint `6c74b38a9dc54424`, challenge `bc-e582f99e146e` calibrated. Also in the transcript:
+* `docs/experiments/blindspot-469/transcript.txt`: the full demo on 6 development seeds (table above). Calibration `cal-9cf578ab8b`, code fingerprint `ec24d7190cabf99f`, challenge `bc-e582f99e146e` calibrated. Also in the transcript:
   * a second challenge with an **unstable** threshold (24 runs an hour, which the retry-off control reaches on 4 of 6 seeds) is **quarantined** (`unstable`, `not-reproduced`);
   * a review of the quarantined challenge is refused (`not-calibrated`);
   * calibration on `acc-01` is refused (`held-out`);
@@ -157,6 +157,7 @@ Transferable to any hillclimber (copied into `docs/guides/hands-off-loop-guide.m
   never reaches the suite.
 * **Keep the generator, the calibrator and the reviewer apart, and keep all of them away from scoring.** A loop that can write its own tests and adopt them can also tune itself into passing. Proposals go in one folder; adoption is a reviewed change somewhere else.
 * **Mine only the development partition.** A challenge built from a held-out failure carries the held-out set into tuning.
+* **A fingerprint that ties a result to code must survive a checkout.** The first version hashed raw bytes; with `core.autocrlf` the same commit checked out elsewhere would have hashed differently, and "the same code gave different results" (flaky history) or "the source code no longer reproduces it" would have fired falsely. Hash normalised content.
 
 Specific to this project: the retry layer's escalation is reset by the 2-hour episode window whenever a failure that named nothing sees a new kind of item in the bag. On a treeless map with normal bag churn, `wood` is
 retried and explored for about five times an hour, indefinitely, instead of at most two.
