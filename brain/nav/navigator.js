@@ -41,6 +41,7 @@ class Navigator extends EventEmitter {
     this.current = null           // the goto in flight
     this.attached = false
     this.lastGoto = null
+    this.travel = null            // the learned travel network (brain/nav/travel), set by brain/nav/index.js; null = no recording, no verified-route decision
     this.digDepth = 0             // enterDigMode() nesting: the dig-capable Movements stay on until the last go-to that asked for them is done
     this._dig = null
     this.reach = new Reach({ nav: this, bot, goals, log, persist, config: this.cfg.reach, saved })
@@ -208,6 +209,13 @@ class Navigator extends EventEmitter {
   // The public go-to never answers "I can't get there": when the plain attempt fails it escalates (brain/nav/reach.js): digging planner,
   // hand-driven tunnel / bridge / pillar, sidesteps, and it puts back what it broke. It ends only on arrival, an abort, or after maxMs.
   async goto(goal, opts = {}) {
+    // the travel network (brain/nav/travel) learns from the journeys that end well: it samples the bot's own position while this go-to runs and keeps the trip if it arrived
+    const rec = this.travel && this.travel.begin ? this.travel.begin(goal, opts) : null
+    let res = null
+    try { res = await this._goto(goal, opts) } finally { if (rec) { try { rec.end(res) } catch { /* bookkeeping never breaks a go-to */ } } }
+    return res
+  }
+  async _goto(goal, opts = {}) {
     if (opts.escalate === false || opts.dynamic || this.cfg.escalate === false) return this.gotoOnce(goal, opts)
     if (!this.attached) this.attach()
     return this.reach.goto(goal, opts)

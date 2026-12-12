@@ -42,6 +42,15 @@ function register(api) {
 
   const nether = makeNether({ api, nav, book, cfg, log })
 
+  // The learned travel network (brain/nav/travel, issue #449): records the journeys that arrive, plans over the verified ones and, only when switched on (BOT_ROUTES), prefers a
+  // verified route over digging past an obstacle the bot has met before. Needs a named world and player (like the world memory); without them it is simply absent.
+  let travel = null
+  try {
+    const dir = path.join(path.dirname(api.statePath('memory/x')), 'travel')
+    const r = require('./travel').attach({ api, bot, nav, goals: api.goals, dir, log: (m) => log(m), cfg: cfg.travel || {} })
+    if (r.net) { travel = r; nav.travel = r; log(`travel network on: ${r.world.id} for ${r.player}`) } else log(`travel network off: ${r.reason}`)
+  } catch (e) { log('travel network did not start: ' + e.message) }
+
   // ---------- xaero map (overworld only: the other layers are caves/roofs) ----------
   let map = null, mapWorld = null
   function getMap() {
@@ -298,11 +307,11 @@ function register(api) {
   const handle = {
     name: 'nav',
     provides: ['nav'], navigate,
-    start() { nav.attach(); nether.start() },
-    stop() { unwatch(); try { nether.stop() } catch { /* ignore */ } try { nav.detach() } catch { /* ignore */ } },
-    status() { return { ...nav.status(), waypoints: { total: book.all().length, ...book.sources }, nether: nether.status(), trip: trip ? { label: trip.label, step: trip.idx, of: trip.steps.length } : null, lastTrip } },
+    start() { nav.attach(); nether.start(); if (travel) travel.start() },
+    stop() { unwatch(); try { if (travel) travel.stop() } catch { /* ignore */ } try { nether.stop() } catch { /* ignore */ } try { nav.detach() } catch { /* ignore */ } },
+    status() { return { ...nav.status(), waypoints: { total: book.all().length, ...book.sources }, nether: nether.status(), trip: trip ? { label: trip.label, step: trip.idx, of: trip.steps.length } : null, lastTrip, travel: travel ? travel.status() : null } },
     // for other modules (api.nav is set below): same result shape as join.js tryGoto()
-    nav, book, nether, reach: nav.reach,
+    nav, book, nether, reach: nav.reach, travel,
     rebuildPending: (o) => nav.reach.rebuildPending(o),
     goto: (goal, o) => nav.goto(goal, o),
     approachBlock: (pos, o) => nav.approachBlock(pos, o),
