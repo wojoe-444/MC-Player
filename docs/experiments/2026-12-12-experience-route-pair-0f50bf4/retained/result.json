@@ -1,0 +1,137 @@
+{
+ "schema": 1,
+ "pairId": "route-revisit.route-1.r1",
+ "arm": "retained",
+ "probe": "route-revisit",
+ "limitSeconds": 480,
+ "status": "completed",
+ "start": {
+  "stateTreeHash": "ebec64754222a87fd80faec184bf9a94faa5633424bec2347f5a3f347c91f9e2",
+  "worldKey": "world:c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+  "pos": [
+   -26.5,
+   64,
+   0.499800820096558
+  ],
+  "inventory": {
+   "bread": 8
+  },
+  "worldId": "campaign:114b41420492d363:1",
+  "player": "ozogo444"
+ },
+ "events": [
+  {
+   "kind": "memory-used",
+   "key": "s3",
+   "waypoint": [
+    -28,
+    64,
+    0
+   ],
+   "t": 0.0939971000000005
+  },
+  {
+   "kind": "traverse",
+   "edge": "s3",
+   "t": 11.516650200000004
+  },
+  {
+   "kind": "goal",
+   "pos": [
+    27.5,
+    64,
+    0.4999999999999003
+   ],
+   "source": "RCON Pos",
+   "t": 11.813875400000004
+  }
+ ],
+ "trace": [
+  {
+   "kind": "ready",
+   "world": "campaign:114b41420492d363:1",
+   "player": "ozogo444",
+   "segments": [
+    "s3",
+    "s4"
+   ],
+   "t": 0
+  },
+  {
+   "kind": "decision",
+   "keys": [
+    "s3"
+   ],
+   "reason": null,
+   "t": 0.002356000000007043
+  },
+  {
+   "kind": "memory-used",
+   "key": "s3",
+   "waypoint": [
+    -28,
+    64,
+    0
+   ],
+   "t": 0.0939971000000005
+  },
+  {
+   "kind": "traverse",
+   "edge": "s3",
+   "t": 11.516650200000004
+  },
+  {
+   "kind": "done",
+   "action": "probe",
+   "ok": true,
+   "verified": [],
+   "recorder": {
+    "attached": false,
+    "active": false,
+    "sessions": 1,
+    "kept": 0,
+    "discarded": 1,
+    "why": {
+     "too short": 1
+    },
+    "samples": 1
+   },
+   "t": 11.767850600000004
+  },
+  {
+   "kind": "sample",
+   "action": "probe",
+   "pos": [
+    27.5,
+    64,
+    0.4999999999999003
+   ],
+   "t": 11.813453800000003
+  },
+  {
+   "kind": "goal",
+   "pos": [
+    27.5,
+    64,
+    0.4999999999999003
+   ],
+   "source": "RCON Pos",
+   "t": 11.813875400000004
+  }
+ ],
+ "seconds": 11.814193700000004,
+ "verified": [],
+ "build": {
+  "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+  "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68",
+  "digestAfter": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68"
+ },
+ "harness": {
+  "startedAt": "2026-12-12T05:56:45.033Z",
+  "endedAt": "2026-12-12T05:57:07.504Z",
+  "stateTreeHashBeforeRun": "ebec64754222a87fd80faec184bf9a94faa5633424bec2347f5a3f347c91f9e2",
+  "worldTreeHashBeforeRun": "c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+  "buildDigestAfterRun": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68",
+  "executor": "minecraft-route-wall-v1"
+ }
+}

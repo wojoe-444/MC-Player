@@ -1,0 +1,46 @@
+{
+ "at": "2026-12-12T05:56:44.724Z",
+ "ok": true,
+ "checks": [
+  {
+   "id": "reset arm holds exactly the first-life state",
+   "ok": true,
+   "now": "4e6ccf4b51f6",
+   "fresh": "4e6ccf4b51f6"
+  },
+  {
+   "id": "retained arm holds exactly the checkpoint's state",
+   "ok": true
+  },
+  {
+   "id": "no learned file (by content) in the reset arm",
+   "ok": true
+  },
+  {
+   "id": "no learned string in the reset arm (33 strings only the learned files carry)",
+   "ok": true
+  },
+  {
+   "id": "the arms' worlds are byte-identical and are the recorded checkpoint world",
+   "ok": true
+  },
+  {
+   "id": "arm folders are separate",
+   "ok": true
+  },
+  {
+   "id": "nothing in the fork is a link or a secret",
+   "ok": true
+  }
+ ],
+ "learnedCount": 1,
+ "exposure": {
+  "status": "verified",
+  "keys": [
+   {
+    "key": "s3",
+    "found": true
+   }
+  ]
+ }
+}

@@ -1,0 +1,4 @@
+./goals.json
+./profile.json
+./strategy.md
+./zone.json

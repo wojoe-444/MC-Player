@@ -1,0 +1,231 @@
+{
+ "marker": "mc-offline-checkpoint",
+ "schema": 1,
+ "campaign": "114b41420492d363",
+ "name": "route",
+ "epoch": 1,
+ "seq": 1,
+ "createdAt": "2026-12-12T05:56:42.974Z",
+ "label": null,
+ "world": {
+  "levelName": "world",
+  "seed": "453001",
+  "gameVersion": "1.21.6",
+  "dataVersion": 4435
+ },
+ "agents": {
+  "ozo": {
+   "username": "OzoOffline",
+   "files": 3,
+   "bytes": 2982
+  }
+ },
+ "agentStateVersion": 1,
+ "clock": {
+  "gameTime": 457,
+  "dayTime": 1000,
+  "wallMs": null
+ },
+ "config": {
+  "scenario": "route-wall-v1",
+  "seed": 453001,
+  "A": {
+   "x": -28,
+   "y": 64,
+   "z": 0
+  },
+  "B": {
+   "x": 28,
+   "y": 64,
+   "z": 0
+  },
+  "bag": {
+   "bread": 8
+  },
+  "bot": "ozo"
+ },
+ "configFingerprint": "c4426164d8767bddd33198ac65fe6028eb61ca594098cad301ab7ed27365f1d1",
+ "provenance": {
+  "scenario": "route-wall-v1",
+  "segment": 1,
+  "code": {
+   "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+   "dirty": false,
+   "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68"
+  },
+  "dependencies": {
+   "node": "v22.23.5",
+   "java": "openjdk version \"21.0.7\" 2025-04-15 LTS",
+   "serverJarSha1": "6e64dcabba3c01a7271b4fa6bd898483b794c59b",
+   "minecraft": "1.21.6",
+   "declaredHash": "7ddb9d009374",
+   "lockHash": "55a84d27d577",
+   "resolved": {
+    "canvas": "3.2.3",
+    "minecraft-data": "3.117.0",
+    "minecraft-protocol": "1.68.0",
+    "mineflayer": "4.39.0",
+    "mineflayer-pathfinder": "2.4.5",
+    "playwright-core": "1.64.1",
+    "prismarine-chunk": "1.41.0",
+    "prismarine-viewer": "1.33.0"
+   }
+  },
+  "worldId": "campaign:114b41420492d363:1",
+  "botRandom": 453001,
+  "profile": {
+   "bot": "ozo",
+   "flags": {},
+   "profile": "b7b67a868b2a",
+   "seedFiles": 4,
+   "seed": "5fb0484c687c"
+  },
+  "seconds": 22.366900499999996,
+  "verified": [
+   "s3"
+  ],
+  "stop": {
+   "inventory": {
+    "bread": 8
+   }
+  }
+ },
+ "bytes": 8332209,
+ "files": {
+  "world/DIM-1/data/chunks.dat": {
+   "size": 48,
+   "sha256": "1796fe0ca7ea67ae2a5b90c687799ec6ed7d35bae8656a29d4957d03c647b099"
+  },
+  "world/DIM-1/data/raids.dat": {
+   "size": 73,
+   "sha256": "fc812c1067431353146459e87f2e602cbef7d4bf58c11f9483339c277ec669dd"
+  },
+  "world/DIM1/data/chunks.dat": {
+   "size": 48,
+   "sha256": "1796fe0ca7ea67ae2a5b90c687799ec6ed7d35bae8656a29d4957d03c647b099"
+  },
+  "world/DIM1/data/raids_end.dat": {
+   "size": 73,
+   "sha256": "fc812c1067431353146459e87f2e602cbef7d4bf58c11f9483339c277ec669dd"
+  },
+  "world/advancements/d4f37012-407e-327e-93d2-d5379f8c5beb.json": {
+   "size": 325,
+   "sha256": "1c18199cebab78d5aedb37ea697186499e9450cc98c9c29a0ad866ebdf049f78"
+  },
+  "world/data/chunks.dat": {
+   "size": 169,
+   "sha256": "8238a69055ffc92b133bdb7f8d80ebe56707428edcea17e4bfa9d7fee0c56d0a"
+  },
+  "world/data/raids.dat": {
+   "size": 73,
+   "sha256": "fc812c1067431353146459e87f2e602cbef7d4bf58c11f9483339c277ec669dd"
+  },
+  "world/data/random_sequences.dat": {
+   "size": 70,
+   "sha256": "0db14c9ac33047545ea5ba0536408ed5e8c1287505bab289c562c3a65f3802f1"
+  },
+  "world/data/scoreboard.dat": {
+   "size": 48,
+   "sha256": "1796fe0ca7ea67ae2a5b90c687799ec6ed7d35bae8656a29d4957d03c647b099"
+  },
+  "world/entities/r.-1.-1.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/entities/r.-1.0.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/entities/r.0.-1.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/entities/r.0.0.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/level.dat": {
+   "size": 1648,
+   "sha256": "859572f8957c0771d72adf33eba4168b5a2dd6bdbf0d17af61ee58536efd7bf1"
+  },
+  "world/level.dat_old": {
+   "size": 1650,
+   "sha256": "6c1cc5b6157ad9367f373d7de4da5831ce2902683aec689a0a9ae763b46cd138"
+  },
+  "world/playerdata/d4f37012-407e-327e-93d2-d5379f8c5beb.dat": {
+   "size": 850,
+   "sha256": "0d3470cf4fe3588458446b0d6ad3cf1e7bd81b383d46695738a425e26fac630d"
+  },
+  "world/playerdata/d4f37012-407e-327e-93d2-d5379f8c5beb.dat_old": {
+   "size": 850,
+   "sha256": "a1f74cae7cbfbd58d076c05bd2922ce4fa7ea402abf86dff236555e66e0c009a"
+  },
+  "world/poi/r.-1.-1.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/poi/r.-1.0.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/poi/r.0.-1.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/poi/r.0.0.mca": {
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "world/region/r.-1.-1.mca": {
+   "size": 2080768,
+   "sha256": "db5698352ed884cae23d9a5bf12dc586bca2afcdaf219feaf6eff4ddf819bf27"
+  },
+  "world/region/r.-1.0.mca": {
+   "size": 2080768,
+   "sha256": "e9ff34fb05b98a0e6d53f58947d8e2e22ed868431a9aeec263b7cc3f0236cd11"
+  },
+  "world/region/r.0.-1.mca": {
+   "size": 2080768,
+   "sha256": "488c00ced078e97ebf066c5337a44d4a012cd9921b42528f1ff0a8eb81f8654f"
+  },
+  "world/region/r.0.0.mca": {
+   "size": 2080768,
+   "sha256": "f06f0f68231ff82a48c7bb65858afd1829bfd29e86620bea41e8248cda02256b"
+  },
+  "world/stats/d4f37012-407e-327e-93d2-d5379f8c5beb.json": {
+   "size": 230,
+   "sha256": "1b52dc6b4f1af5f3616fc963d314988d3357065a55542e3c70443a287ad5b95d"
+  },
+  "agents/ozo/goals.json": {
+   "size": 41,
+   "sha256": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2"
+  },
+  "agents/ozo/memory/travel/campaign-114b41420492d363-1-e8fc952153/ozogo444-727f97956f/travel-network.json": {
+   "size": 1676,
+   "sha256": "2935b882e80836e736b328f3d5013bd9b19c11c8ac0ddf9c2b1c291838e1da0a"
+  },
+  "agents/ozo/strategy.md": {
+   "size": 1265,
+   "sha256": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096"
+  }
+ },
+ "dirs": [
+  "agents/ozo/memory",
+  "agents/ozo/memory/travel",
+  "agents/ozo/memory/travel/campaign-114b41420492d363-1-e8fc952153",
+  "agents/ozo/memory/travel/campaign-114b41420492d363-1-e8fc952153/ozogo444-727f97956f",
+  "world/DIM-1",
+  "world/DIM-1/data",
+  "world/DIM1",
+  "world/DIM1/data",
+  "world/advancements",
+  "world/data",
+  "world/datapacks",
+  "world/entities",
+  "world/playerdata",
+  "world/poi",
+  "world/region",
+  "world/stats"
+ ],
+ "digest": "2d185fc7be10c32a983f5b130108b0a5335ffafb8e8475f2ba9f7635cdb23e6a"
+}

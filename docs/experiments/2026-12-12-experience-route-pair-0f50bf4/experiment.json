@@ -1,0 +1,230 @@
+{
+ "schema": 1,
+ "design": "experience-l4-v1",
+ "name": "experiment",
+ "createdAt": "2026-12-12T05:56:44.148Z",
+ "issue": 453,
+ "seed": 453001,
+ "bot": "ozo",
+ "alpha": 0.05,
+ "minClusters": 6,
+ "repeats": 1,
+ "placebo": 0,
+ "requireTrainedOnFrozen": true,
+ "build": {
+  "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+  "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68",
+  "files": 946,
+  "dir": "~\\.mc-player-offline\\route-dev-lLHfTe\\code\\0f50bf40a569bc9fe75513d3639a795a0bf203f8"
+ },
+ "storeRoot": "~\\.mc-player-offline\\route-dev-lLHfTe\\campaigns",
+ "sources": [
+  {
+   "name": "route",
+   "seq": 1,
+   "dir": "~\\.mc-player-offline\\route-dev-lLHfTe\\campaigns\\route",
+   "manifestDigest": "2d185fc7be10c32a983f5b130108b0a5335ffafb8e8475f2ba9f7635cdb23e6a",
+   "clock": {
+    "gameTime": 457,
+    "dayTime": 1000,
+    "wallMs": null
+   },
+   "world": {
+    "levelName": "world",
+    "seed": "453001",
+    "gameVersion": "1.21.6",
+    "dataVersion": 4435
+   },
+   "fingerprintDigest": "a94fa7fbf8fe13842005a117add3fe3c4d07d0687743a456797f5dc87f03bbd7",
+   "fingerprint": {
+    "campaign.json": [
+     727,
+     1797055002984.2854
+    ],
+    "checkpoints/000001/agents/ozo/goals.json": [
+     41,
+     1797051219000
+    ],
+    "checkpoints/000001/agents/ozo/memory/travel/campaign-114b41420492d363-1-e8fc952153/ozogo444-727f97956f/travel-network.json": [
+     1676,
+     1797055000409.2742
+    ],
+    "checkpoints/000001/agents/ozo/strategy.md": [
+     1265,
+     1797051219000
+    ],
+    "checkpoints/000001/manifest.json": [
+     6486,
+     1797055002981.2827
+    ],
+    "checkpoints/000001/world/DIM-1/data/chunks.dat": [
+     48,
+     1797055000937.005
+    ],
+    "checkpoints/000001/world/DIM-1/data/raids.dat": [
+     73,
+     1797055000451.437
+    ],
+    "checkpoints/000001/world/DIM1/data/chunks.dat": [
+     48,
+     1797055000939.0068
+    ],
+    "checkpoints/000001/world/DIM1/data/raids_end.dat": [
+     73,
+     1797055000453.4373
+    ],
+    "checkpoints/000001/world/advancements/d4f37012-407e-327e-93d2-d5379f8c5beb.json": [
+     325,
+     1797055000493.4985
+    ],
+    "checkpoints/000001/world/data/chunks.dat": [
+     169,
+     1797055000649.7637
+    ],
+    "checkpoints/000001/world/data/raids.dat": [
+     73,
+     1797055000438.4277
+    ],
+    "checkpoints/000001/world/data/random_sequences.dat": [
+     70,
+     1797055000440.4358
+    ],
+    "checkpoints/000001/world/data/scoreboard.dat": [
+     48,
+     1797055000436.9224
+    ],
+    "checkpoints/000001/world/entities/r.-1.-1.mca": [
+     0,
+     1797054976577.6074
+    ],
+    "checkpoints/000001/world/entities/r.-1.0.mca": [
+     0,
+     1797054976578.6077
+    ],
+    "checkpoints/000001/world/entities/r.0.-1.mca": [
+     0,
+     1797054976577.6074
+    ],
+    "checkpoints/000001/world/entities/r.0.0.mca": [
+     0,
+     1797054976252.2234
+    ],
+    "checkpoints/000001/world/level.dat": [
+     1648,
+     1797055000941.0068
+    ],
+    "checkpoints/000001/world/level.dat_old": [
+     1650,
+     1797055000485.4666
+    ],
+    "checkpoints/000001/world/playerdata/d4f37012-407e-327e-93d2-d5379f8c5beb.dat": [
+     850,
+     1797055000490.4985
+    ],
+    "checkpoints/000001/world/playerdata/d4f37012-407e-327e-93d2-d5379f8c5beb.dat_old": [
+     850,
+     1797055000473.4531
+    ],
+    "checkpoints/000001/world/poi/r.-1.-1.mca": [
+     0,
+     1797054975942.3833
+    ],
+    "checkpoints/000001/world/poi/r.-1.0.mca": [
+     0,
+     1797054975945.8923
+    ],
+    "checkpoints/000001/world/poi/r.0.-1.mca": [
+     0,
+     1797054975946.892
+    ],
+    "checkpoints/000001/world/poi/r.0.0.mca": [
+     0,
+     1797054975947.892
+    ],
+    "checkpoints/000001/world/region/r.-1.-1.mca": [
+     2080768,
+     1797055000945.007
+    ],
+    "checkpoints/000001/world/region/r.-1.0.mca": [
+     2080768,
+     1797055000944.0073
+    ],
+    "checkpoints/000001/world/region/r.0.-1.mca": [
+     2080768,
+     1797055000944.0073
+    ],
+    "checkpoints/000001/world/region/r.0.0.mca": [
+     2080768,
+     1797055000945.007
+    ],
+    "checkpoints/000001/world/stats/d4f37012-407e-327e-93d2-d5379f8c5beb.json": [
+     230,
+     1797055000492.4976
+    ]
+   },
+   "training": {
+    "code": {
+     "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+     "dirty": false,
+     "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68"
+    },
+    "scenario": "route-wall-v1",
+    "segment": 1
+   },
+   "trainedOnFrozenBuild": true
+  }
+ ],
+ "probes": [
+  {
+   "id": "route-revisit",
+   "primary": "secondsToGoalCapped",
+   "secondary": [
+    "reachedGoal",
+    "repeatedObstacleFailures",
+    "obstacleFailures"
+   ],
+   "limitSeconds": 480,
+   "expected": "helped",
+   "stage": {
+    "world": "fork",
+    "task": "same start as the training trip, goal B",
+    "alteration": "none: the obstacle is still there"
+   },
+   "exposureKeys": [
+    "s3"
+   ]
+  }
+ ],
+ "transfer": {
+  "world": {
+   "id": "transfer-meadow",
+   "seed": 4242,
+   "terrain": "meadow"
+  },
+  "bag": {}
+ },
+ "fresh": {
+  "hash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+  "files": 4
+ },
+ "limits": {
+  "maxBytes": 2147483648,
+  "minFreeBytes": 5242880000
+ },
+ "pairs": [
+  {
+   "pairId": "route-revisit.route-1.r1",
+   "kind": "pair",
+   "probe": "route-revisit",
+   "source": "route",
+   "repeat": 1,
+   "cluster": "route-revisit|route#1",
+   "botRandom": 1969714521,
+   "order": [
+    "retained",
+    "reset"
+   ]
+  }
+ ],
+ "planHash": "1e7458b35f7ea14f207b0faa6da207ff5f8463e99c604e2ed894ac9fa52f6d1e"
+}

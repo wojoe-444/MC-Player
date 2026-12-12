@@ -1,0 +1,4 @@
+(node:32572) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+nav attached
+(node:32572) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 physicsTick listeners added to [EventEmitter]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit

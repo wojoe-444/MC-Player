@@ -1,0 +1,110 @@
+{
+ "status": "completed",
+ "start": {
+  "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+  "pos": [
+   -27.5,
+   64,
+   0.5
+  ],
+  "inventory": {
+   "bread": 8
+  },
+  "worldId": "campaign:114b41420492d363:1",
+  "player": "ozogo444"
+ },
+ "events": [
+  {
+   "kind": "memory-learned",
+   "key": "s3",
+   "t": 11.3110527
+  },
+  {
+   "kind": "memory-learned",
+   "key": "s4",
+   "t": 22.315235
+  }
+ ],
+ "trace": [
+  {
+   "kind": "ready",
+   "world": "campaign:114b41420492d363:1",
+   "player": "ozogo444",
+   "segments": [],
+   "t": 0
+  },
+  {
+   "kind": "memory-learned",
+   "key": "s3",
+   "t": 11.3110527
+  },
+  {
+   "kind": "done",
+   "action": "train",
+   "ok": true,
+   "verified": [],
+   "recorder": {
+    "attached": true,
+    "active": false,
+    "sessions": 1,
+    "kept": 1,
+    "discarded": 0,
+    "why": {},
+    "samples": 23
+   },
+   "t": 11.311358400000001
+  },
+  {
+   "kind": "sample",
+   "action": "train",
+   "pos": [
+    27.410208584424712,
+    64,
+    0.30705556517063237
+   ],
+   "t": 11.3538786
+  },
+  {
+   "kind": "memory-learned",
+   "key": "s4",
+   "t": 22.315235
+  },
+  {
+   "kind": "done",
+   "action": "return",
+   "ok": true,
+   "verified": [
+    "s3"
+   ],
+   "recorder": {
+    "attached": false,
+    "active": false,
+    "sessions": 2,
+    "kept": 2,
+    "discarded": 0,
+    "why": {},
+    "samples": 46
+   },
+   "t": 22.3174888
+  },
+  {
+   "kind": "sample",
+   "action": "return",
+   "pos": [
+    -26.5,
+    64,
+    0.499800820096558
+   ],
+   "t": 22.319045700000004
+  }
+ ],
+ "seconds": 22.366900499999996,
+ "verified": [
+  "s3"
+ ],
+ "build": {
+  "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+  "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68",
+  "digestAfter": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68"
+ }
+}
