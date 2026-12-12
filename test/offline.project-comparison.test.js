@@ -21,7 +21,7 @@ function result(slot, pass = true) {
   const kind = { shortage:'source',restart:'roof',detour:'route' }[mode]
   return { id: manifest.runKey, scenario: manifest.conditions.scenario, manifest: structuredClone(manifest),
     fixture: { ok: true }, commit, flags: { count: 0 }, seconds: 10, pass, outcome: pass ? 'pass' : 'bot-failure',
-    checks: [{ id: 'exact shell, entry and interior', ok: pass }],
+    checks: PC.requiredChecks(slot.root, mode).map((id,i) => ({ id, ok: i !== 0 || pass })),
     project: { interrupt: { pid: 10 }, strategy: { arm, calls, reservations: calls, provider: calls ? 'fake-last-v1' : 'none',
       reservedMicros: calls*limits.reserveMicros, costUSD: 0,
       choices: [{ kind, pid: 11, index: calls, decisionMs: 1 }], providerEvents: calls ? [{ ms: 40 }] : [] } } }
@@ -67,7 +67,7 @@ test('no cherry picking, mismatches and missing observations stay visible, faile
   rs[3].outcome = 'aborted'
   rs[6].checks = []
   rs[9].project.strategy = null
-  rs[12].checks.push({ id: 'no unapproved mining', ok: false })
+  rs[12].checks.find(c => c.id === 'no unapproved mining').ok = false
   rs[12].pass = false
   rs[12].outcome = 'bot-failure'
   rs[14].project.strategy.reservedMicros = 999999
@@ -164,4 +164,20 @@ test('an unresponsive provider times out, keeps its reservation and never blocks
   const e = PC.evidence(file,'model')
   assert.equal(e.reservedMicros,limits.reserveMicros)
   assert.equal(e.providerEvents[0].status,'timeout')
+})
+
+test('incomplete, duplicated and wrong-project evidence cannot count as a scored outcome', () => {
+  const rs = design.runs.map(s => result(s))
+  rs[0].checks = rs[0].checks.slice(0,1)
+  rs[3].checks[1] = rs[3].checks[0]
+  rs[6].checks = rs[15].checks
+  const out = PC.report(design, rs)
+  for (const i of [0,3,6]) assert.equal(out.rows[i].missing, 'unscored')
+  assert.equal(out.matched,3)
+  assert.ok(out.reasons.includes('incomplete'))
+  for (const { root, mode } of design.runs) {
+    const trial = PT.scenario(root,mode).projectTrial
+    const checks = PT.score(trial, {}, { stats: {}, steps: [], flags: [], samples: [] }, () => null, [], null, [])
+    assert.deepEqual(checks.map(c => c.id).sort(), PC.requiredChecks(root,mode).sort())
+  }
 })

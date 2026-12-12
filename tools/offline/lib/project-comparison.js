@@ -68,6 +68,21 @@ function contrast(d) {
     delta, bounds95: [Math.max(-1,delta-radius), Math.min(1,delta+radius)] }
 }
 
+// Freeze the evidence required for each comparison. A truncated result can
+// still have pass=true and all of its remaining checks green.
+function requiredChecks(root, mode) {
+  const mine = root === 'mining-base'
+  return [
+    'exact shell, entry and interior',
+    ...['cobblestone', 'oak_planks', mine ? 'chest' : 'glass'].map(item => 'placed ' + item + ' once per cell'),
+    'crafted planks',
+    mine ? 'crafted storage and deposited one ore' : 'clear sky above viewing glass',
+    'checkpoint belongs to this run', 'real picker ran project', 'active use sampled by server',
+    'ten eligible seconds and completion within budget', 'no deaths or high severity flags', 'no unapproved mining',
+    { shortage: 'recovered missing timber', detour: 'crossed after route changed', restart: 'resumed partial build in new process' }[mode]
+  ]
+}
+
 function report(design, results) {
   const rows = [], seen = new Set()
   for (const { root, mode, arm, manifest } of design.runs) {
@@ -89,8 +104,10 @@ function report(design, results) {
       row.reservedMicros = e.reservedMicros
       row.overBudget = e.reservedMicros > (arm === 'model' ? cap : 0) || e.costUSD !== 0
     }
+    const expected = requiredChecks(root, mode)
     if (!Fx.COUNTS(r.outcome) || Fx.outcome(r) !== r.outcome || !r.fixture?.ok ||
-        !r.checks?.length || r.checks.some(c => typeof c.ok !== 'boolean') ||
+        !Array.isArray(r.checks) || r.checks.length !== expected.length ||
+        !expected.every(id => r.checks.some(c => c?.id === id && typeof c.ok === 'boolean')) ||
         r.pass !== r.checks.every(c => c.ok) || !Number.isInteger(r.flags?.count)) {
       row.missing = 'unscored'; continue
     }
@@ -165,4 +182,4 @@ async function run(design, dir, execute) {
   }
   return out
 }
-module.exports = { validate, plan, report, evidence, run, contrast }
+module.exports = { requiredChecks, validate, plan, report, evidence, run, contrast }
