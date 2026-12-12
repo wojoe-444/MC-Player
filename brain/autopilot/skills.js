@@ -314,16 +314,24 @@ module.exports = function makeSkills({ bot, api, log }) {
     try { return bot.world.raycast(eye, d.scaled(1 / dist), dist + 0.5) || null } catch { return null }
   }
 
+  // Use the same policy when selecting a target and again when about to dig.
+  function digRefusal(b, force = false) {
+    if (S.noDigAt && S.noDigAt(b.position, b.name)) return 'ZONE'
+    if (!force && b.name !== 'wheat' && S.isEstablished && S.isEstablished(b)) return 'KNOWN'
+    if (!force && CANT_BREAK.test(b.name) && b.name !== 'crafting_table') return 'protected'
+    return null
+  }
+
   // Dig a block that is in reach and in view. Returns true when it is gone.
   S.digBlock = async (b, { force = false, beforeDig = null } = {}) => {
     // Only projectsolo's checked, visible source harvest may dig in the field.
     if (S.inProjectField?.()) return false
     S.check()
     if (!b || S.isAir(b)) return true
-    if (S.noDigAt && S.noDigAt(b.position, b.name)) { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
-    // established things (the house, chests, beds, farmland, torches...) are not mined in passing; ripe wheat is harvest, not damage
-    if (!force && b.name !== 'wheat' && S.isEstablished && S.isEstablished(b)) { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
-    if (!force && CANT_BREAK.test(b.name) && !/^(crafting_table)$/.test(b.name)) return false
+    const refusal = digRefusal(b, force)
+    if (refusal === 'ZONE') { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
+    if (refusal === 'KNOWN') { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
+    if (refusal) return false
     if (!(await S.equipFor(b))) return false
     try { await bot.lookAt(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5), true) } catch {}
     if (!S.canSee(b) || S.inProjectField?.()) return false
@@ -340,15 +348,27 @@ module.exports = function makeSkills({ bot, api, log }) {
     for (let i = 0; i < tries; i++) {
       S.check()
       if (reachOk(b) && S.canSee(b)) return true
+      let blocked
       if (reachOk(b)) { // close but blocked: clear what is in the way if it is natural/soft
         const hit = S.firstHit(b.position)
         // digTerrain false (the wood step, with no pickaxe): ground in the way is not dug by hand (it drops nothing); the walk goes round it
         if (hit && hit.position && !hit.position.equals(b.position) && /leaves|dirt|grass|stone|sand|gravel|snow|vine|bush|fern|flower|tuff|andesite|diorite|granite|deepslate/.test(hit.name) && (digTerrain || !/dirt|grass|stone|sand|gravel|tuff|andesite|diorite|granite|deepslate/.test(hit.name)) && !S.hazardNear(hit.position).lava) {
-          await S.digBlock(hit)
-          continue
+          if (!dig && !escalate && digRefusal(hit)) blocked = hit.position
+          else {
+            await S.digBlock(hit)
+            continue
+          }
         }
       }
+      const before = blocked && bot.entity.position.clone()
       const r = await S.goto(new goals.GoalLookAtBlock(b.position, bot.world, { reach: 4.2 }), { dig, ms: escalate ? 30000 : 12000, escalate })
+      // A protected obstruction needs a different sightline. Don't replay
+      // the same stationary walk if the ray still hits that block.
+      if (blocked && before.distanceTo(bot.entity.position) < 0.1 && !S.canSee(b) &&
+          S.firstHit(b.position)?.position.equals(blocked)) {
+        S.ban('b' + key(b.position), 3 * 60000)
+        return false
+      }
       if (!r.ok && !reachOk(b)) {
         const r2 = await S.goto(new goals.GoalNear(b.position.x, b.position.y, b.position.z, 3), { dig, ms: escalate ? 25000 : 12000, escalate })
         if (!r2.ok) { S.ban('b' + key(b.position), 3 * 60000); return false }
@@ -506,6 +526,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Dig a block as a player would: get a view, dig, collect the drop.
   S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true } = {}) => {
+    if (S.inProjectField?.() || !b || S.isAir(b) || digRefusal(b, force)) return false
     // no tool in the bag drops this block (S.equipFor refuses it below): no walk to it either. An approach with dig on runs the navigator's dig mode,
     // which breaks the stone and snow on the route by hand before that refusal (flag-no-tool: stone and snow dug bare-handed with no pickaxe in the bag)
     if (b.harvestTools && !S.toolFor(b).best) return false
@@ -554,10 +575,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     } catch {}
     const t0 = now(); let got = 0, late = null
     const tally = { starts: 0, high: 0, banned: 0, walks: 0, left: 0, finish: null }
+    const protectedLogs = new Set()
     while (got < want && now() - t0 < ms) {
       S.check()
       if (S.freeSlots() <= 1) { S.chopWhy = 'no free slot for a log'; break }
-      const logs = S.seen(LOG_RE, { radius: 48, needSight: true })
+      if (S.inProjectField?.()) { S.chopWhy = 'project field'; return got }
+      const logs = S.seen(LOG_RE, { radius: 48, needSight: true }).filter(b => !protectedLogs.has(key(b.position)))
       if (!logs.length) break
       tally.starts++
       // pick the log closest to the ground within the nearest few
@@ -575,8 +598,29 @@ module.exports = function makeSkills({ bot, api, log }) {
         }
       }
       tree.sort((a, b) => a.position.y - b.position.y)
+      // The remnant finisher follows connected logs too. Leave a protected
+      // group intact, even when only its unprotected canopy was visible.
+      if (tree.some(b => digRefusal(b))) {
+        for (const b of tree) protectedLogs.add(key(b.position))
+        continue
+      }
+      // Only batch drops for short straight trunks on level, open ground.
+      // Keep the ordinary reach and pickup sequence on slopes and in clutter.
+      const base = tree[0]?.position
+      const compact = !escalate && tree.length >= 4 && tree.length <= 6 &&
+        base.y === Math.floor(bot.entity.position.y) && !S.banned('b' + key(base)) &&
+        tree.every((b, i) => b.position.x === base.x && b.position.z === base.z && b.position.y === base.y + i) &&
+        !S.hazardNear(base).lava && HORIZ.every(([x, z]) => {
+          const p = base.offset(x, 0, z)
+          return AIR.test(S.block(p)?.name) && AIR.test(S.block(p.offset(0, 1, 0))?.name) &&
+            isSoil(S.block(p.offset(0, -1, 0)))
+        })
       let cut = 0
       try {
+        // Beside the stump the upper logs stay in eye reach. A failed
+        // approach still gets the normal sightline and pickup fallbacks.
+        const batch = compact && (reachOk(tree[tree.length - 1]) ||
+          (await S.gotoNear(base, 1, { dig: false, escalate: false, ms: 12000 })).ok)
         for (const lg of tree) {
           if (S.freeSlots() <= 1) break                                       // a tree is felled whole (a count of `want` used to stop it mid-trunk); only a full bag stops it
           const cur = S.block(lg.position); if (!cur || !LOG_RE.test(cur.name)) continue
@@ -584,8 +628,9 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (S.banned('b' + key(lg.position))) { tally.banned++; continue }                     // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
           tally.walks++
-          if (await S.mine(cur, { dig: false, escalate, digTerrain })) { got++; cut++ }
+          if (await S.mine(cur, { dig: false, pick: !batch, escalate, digTerrain })) { got++; cut++ }
         }
+        if (batch && cut) await S.pickup(6, 4000)
       } catch (e) {
         // the step's time box ran out in the middle of this tree (S.check throws StepTimeout inside S.mine): the logs already cut are finished below, then the timeout ends the step
         if (!e || e.name !== 'StepTimeout') throw e
@@ -600,7 +645,8 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (cut || !late) {
         const left = tree.filter(lg => { const c = S.block(lg.position); return c && LOG_RE.test(c.name) })
         const tf = api.treefarm && api.treefarm.engine
-        if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx) {
+        if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx &&
+            !S.inProjectField?.() && !left.some(lg => digRefusal(lg))) {
           // the finisher refuses a group with a log on soil (a living trunk's stump, which the ground pass may have skipped): it is handed the lowest log
           // that does not stand on soil, so the logs above a cut are taken down rather than left hanging (work order flag-leftover-trees)
           const onSoil = (lg) => isSoil(S.block(lg.position.offset(0, -1, 0)))
@@ -623,7 +669,8 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!got && !S.chopWhy) {
       const parts = [`${tally.high} log(s) above six blocks`, `${tally.banned} banned`, `${tally.walks} walk(s) to a log`]
       if (tally.left) parts.push(`${tally.left} left standing (finisher ${tally.finish})`)
-      S.chopWhy = tally.starts ? `no log cut: ${tally.starts} tree(s) tried, ${parts.join(', ')}` : 'no log in sight'
+      S.chopWhy = protectedLogs.size && !tally.walks ? 'no unprotected tree in sight' :
+        tally.starts ? `no log cut: ${tally.starts} tree(s) tried, ${parts.join(', ')}` : 'no log in sight'
     }
     await S.pickup(10, 5000)
     if (late) throw late                                                    // the step still ends on its time budget, after the tree was finished
