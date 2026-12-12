@@ -18,6 +18,7 @@ const Fx = require('./fixture')
 const Stg = require('./stages')
 const CI = require('./campaign-identity')
 const Ag = require('./agents')
+const Bd = require('./board')
 const { createSupervisor } = require('./supervisor')
 const { generatorSettings, SURF, R } = require('../scenarios')
 
@@ -30,7 +31,8 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 
 // sharedDir (a campaign only): where the brain's shared files live. A disposable run keeps them in the run folder and drops them with it; a campaign puts them inside the bot's own state
 // folder, so they are checkpointed and restored with the bot's memory (placed blocks, ledgers) instead of starting empty on every resume.
-function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME } = {}) {
+// board (issue #462, a campaign created with --board only): { dir, agent }: the bot gets the shared board's folder and its own writer id, and nothing else about it
+function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
@@ -42,7 +44,7 @@ function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = n
     SURVIVAL_TIME_RESET: '0',
     // every shared file the brain knows of, inside this run (they resolve there anyway, relative to the bot folder; this makes it explicit)
     BOT_REGISTRY: path.join(shared, 'registry.json'), BOT_PLACED: path.join(shared, 'placed-blocks.json'), BOT_SHARED: shared, BOT_BASES_DIR: shared, BOT_LEDGER_DIR: path.join(shared, 'ledger'),
-    BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json') }
+    BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json'), ...(board ? Bd.envFor(board.agent, board.dir) : {}) }
 }
 function startBot(botDir, env) {
   const out = fs.openSync(path.join(botDir, 'join.log'), 'a')
@@ -96,9 +98,10 @@ async function runScenario(o) {
   const fixtureFail = (why, fx) => { const r = { ...base, error: ('fixture-invalid: ' + why.join('; ')).slice(0, 300), fixtureInvalid: true, fixture: fx, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0, outcome: 'fixture-invalid' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
   // a campaign that has a checkpoint resumes it: the world and every bot's saved state come back (the stage is NOT built again), or the run is refused / aborted and nothing else happens
   const world = path.join(serverDir, 'world'), box = [-R, -R, R - 1, R - 1]
-  let resumed = null, unsaved = false
+  const boardOn = !!(camp && camp.config && camp.config.board), boardDir = Bd.dirOf(runDir)       // a shared board only in a campaign created with --board
+  let resumed = null, unsaved = false, boardAtResume = null, boardAtStop = null
   if (camp) {
-    const r = camp.restore({ worldDir: world, runDir })
+    const r = camp.restore({ worldDir: world, runDir, ...(boardOn ? { boardDir } : {}) })
     if (!r.ok) {
       log(`  ${sc.name}: campaign ${camp.name}: ${r.code}: ${r.reason}`)
       if (r.code === 'suspended') { const x = { ...base, aborted: r.reason, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0, outcome: 'aborted' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(x, null, 1)); return x }
@@ -154,8 +157,16 @@ async function runScenario(o) {
       a.memoryAtResume = Ag.memorySummary(a.stateDir, worldId, a.player)
       log(`  ${sc.name}: campaign ${camp.name}: ${many ? `${a.id}'s` : 'the bot\'s'} saved state is back (${x.files} files, checkpoint ${resumed.seq})`)
     }
-    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}) })]))
+    // the shared board (#462): the checkpoint's board is back in its own folder (or there is none yet and a new one is made); it is bound to this campaign's world. Read BEFORE any bot starts, so the resume check sees the saved board, not hellos.
+    if (boardOn) {
+      const bp = Bd.prepare({ dir: boardDir, worldId, agents: A })
+      if (!bp.ok) throw new Error(`shared board: ${bp.code}: ${bp.reason}`)
+      boardAtResume = bp.summary
+      log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
+    }
+    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a } } : {}) })]))
     Ag.assertIsolated(envs, folders)
+    if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
       requests: () => camp ? camp.restartRequests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
     sup.startAll()
@@ -170,7 +181,7 @@ async function runScenario(o) {
       // the first moment of the resumed life, the world still frozen: every bag, the clock, the terrain and each bot's world memory are the checkpoint's, or this run says they are not
       const gt = /(\d+)\s*$/.exec(await rc.cmd('time query gametime').catch(() => ''))
       await c('save-all flush')
-      resumeCheck = camp.verifyResume({ inventory: first[A[0].id].inv, inventories: Object.fromEntries(A.map(a => [a.id, first[a.id].inv])), gameTime: gt ? +gt[1] : null, blocks: T.blockCounts(world, ...box), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtResume])) })
+      resumeCheck = camp.verifyResume({ inventory: first[A[0].id].inv, inventories: Object.fromEntries(A.map(a => [a.id, first[a.id].inv])), gameTime: gt ? +gt[1] : null, blocks: T.blockCounts(world, ...box), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtResume])), ...(boardOn ? { board: boardAtResume } : {}) })
       log(`  ${sc.name}: resume check from checkpoint ${resumed.seq}: ${resumeCheck.ok ? 'bag, clock, terrain and memory are the saved ones' : 'MISMATCH ' + JSON.stringify(resumeCheck.checks.filter(x => !x.ok))}`)
       if (!resumeCheck.ok) {
         base.campaign.resume = resumeCheck
@@ -209,6 +220,7 @@ async function runScenario(o) {
     if (!aborted) for (const p of (sc.probes ? sc.probes() : [])) probes[p.id] = await rc.cmd(p.cmd).catch(e => 'error ' + e.message)
     sup.stopAll()                                                                       // every bot this run started, and only those
     await sleep(500)
+    if (boardOn) { Bd.settle(boardDir); boardAtStop = Bd.summarize(boardDir) }          // a bot killed while it held the board's lock leaves the lock behind: gone with its owner
     await srv.stop(); srv = null
     if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted', ...(many ? { lifecycle } : {}) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
@@ -220,11 +232,11 @@ async function runScenario(o) {
         const pds = Object.fromEntries(A.map(a => [a.id, CI.readPlayerData(world, a.uuid)])), d0 = (a) => samplesBy[a.id].find(x => x.deaths != null)
         const deathsOf = (a) => ({ start: d0(a) ? d0(a).deaths : null, end: Math.max(0, ...samplesBy[a.id].map(x => x.deaths || 0)) })
         for (const a of A) a.memoryAtStop = Ag.memorySummary(a.stateDir, worldId, a.player)
-        saved = camp.save({ worldDir: world, ...(many ? { stateDirs: Object.fromEntries(A.map(a => [a.id, a.stateDir])) } : { stateDir: A[0].stateDir }),
+        saved = camp.save({ worldDir: world, ...(many ? { stateDirs: Object.fromEntries(A.map(a => [a.id, a.stateDir])) } : { stateDir: A[0].stateDir }), ...(boardOn ? { boardDir } : {}),
           run: { id, seconds, startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
           bedVersion: manifest && manifest.bedVersion, code: manifest && manifest.code, profile: manifest && manifest.profile, deps: manifest && manifest.dependencies && manifest.dependencies.resolved, stop: stopReason || 'time',
           deaths: many ? Object.fromEntries(A.map(a => [a.id, deathsOf(a)])) : deathsOf(A[0]), inventory: pds[A[0].id].ok ? pds[A[0].id].inventory : null,
-          ...(many ? { inventories: Object.fromEntries(A.map(a => [a.id, pds[a.id].ok ? pds[a.id].inventory : null])) } : {}), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtStop])), blocks: afterCounts, manifest } })
+          ...(many ? { inventories: Object.fromEntries(A.map(a => [a.id, pds[a.id].ok ? pds[a.id].inventory : null])) } : {}), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtStop])), ...(boardOn ? { board: { seq: boardAtStop.seq, head: boardAtStop.head, world: boardAtStop.world, events: boardAtStop.seq } } : {}), blocks: afterCounts, manifest } })
       } catch (e) { saved = { ok: false, code: 'error', reason: String(e && e.message || e) } }
       if (saved.ok) log(`  ${sc.name}: campaign ${camp.name}: checkpoint ${saved.seq} saved (${Math.round(saved.bytes / 1048576)} MB)`)
       else { unsaved = true; log(`  ${sc.name}: campaign ${camp.name}: NOT saved (${saved.code}: ${saved.reason}); the world and the bot folder are kept in ${runDir}`) }
@@ -260,6 +272,8 @@ async function runScenario(o) {
     } else {
       // two bots: each one's own result is whole under players[id]; the top level is their sum (a check id carries the bot it belongs to)
       const players = {}, sharedChecks = J[0].checks.filter(c => c.scope === 'world')
+      // the shared board (#462): both bots reached it (each said hello from its own process) and its journal still verifies. Evidence of the wiring, not of play: nothing here asks the bots to use it.
+      if (boardOn) sharedChecks.push({ id: 'shared board is reached by every bot and intact', ok: !!boardAtStop.ok && A.every(a => boardAtStop.writers[a.id] && boardAtStop.writers[a.id].hellos > 0), scope: 'world', detail: { ok: boardAtStop.ok, broken: boardAtStop.broken, writers: boardAtStop.writers } })
       for (const j of J) {
         const own = Sc.scenarioResult({ scenario: sc.name, checks: j.checks.filter(c => c.scope !== 'world'), flags: j.flags, seconds, extra: {} })
         players[j.a.id] = { username: j.a.username, player: j.a.player, pass: own.pass, failed: own.failed, checks: own.checks, flags: own.flags, weightPerHour: own.weightPerHour, deaths: j.deaths, ...j.extra,
@@ -275,6 +289,7 @@ async function runScenario(o) {
       r.campaign = { ...base.campaign, resumed: !!resumed, resumedFromCheckpoint: resumed ? resumed.seq : null, fellBack: resumed ? resumed.fellBack : null, resume: resumeCheck, stop: stopReason || 'time',
         saved: saved && (saved.ok ? { seq: saved.seq, bytes: saved.bytes, files: saved.files, pruned: saved.pruned, clock: saved.clock } : { ok: false, code: saved.code, reason: saved.reason }), unsavedWorld: unsaved ? path.join(runDir, 'unsaved-world') : undefined,
         agents: Object.fromEntries(A.map(a => [a.id, { username: a.username, player: a.player, ...lifeOf(a.id), worldMemory: { atResume: a.memoryAtResume || null, atStop: a.memoryAtStop || null } }])),
+        ...(boardOn ? { board: { folder: boardDir, atResume: boardAtResume, atStop: boardAtStop } } : {}),
         ...(many || lifecycle.some(e => e.event === 'restart-requested') ? { lifecycle: lifecycle.map(e => ({ ...e })), restartEvidence: Ag.restartEvidence(lifecycle, samplesBy, t0) } : {}) }
     }
     // keep the small records of the run; the world and the bot folders go (disk). One bot: where they always were. Two: one folder each.

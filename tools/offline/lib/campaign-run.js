@@ -31,19 +31,21 @@ const MAX_CLOCK_DRIFT = 6000                                   // ticks (5 minut
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 // bot: one profile id (the shape every campaign had: its fingerprint is unchanged), or bots: two or more (issue #461: Ozo and Smeo in one world)
-function configOf({ sc, world, plan, bot, bots }) {
+// board (issue #462): true only for a campaign created with --board, and then part of the config, so a campaign's board setting cannot change silently; absent otherwise (earlier fingerprints are unchanged)
+function configOf({ sc, world, plan, bot, bots, board }) {
   const w = { id: world.id, seed: world.seed, terrain: world.terrain }
   if (world.ores) w.ores = world.ores
   const many = Array.isArray(bots) && bots.length > 1
-  return { kind: 'offline-bed-campaign', scenario: sc.name, fixture: plan.fixtureHash, world: w, ...(many ? { bots: [...bots] } : { bot: Array.isArray(bots) && bots.length === 1 ? bots[0] : bot }) }
+  return { kind: 'offline-bed-campaign', scenario: sc.name, fixture: plan.fixtureHash, world: w, ...(many ? { bots: [...bots] } : { bot: Array.isArray(bots) && bots.length === 1 ? bots[0] : bot }), ...(board ? { board: true } : {}) }
 }
 // the profile ids a campaign's config names, in the order it names them
 const botsOf = (config) => config && Array.isArray(config.bots) && config.bots.length ? [...config.bots] : config && config.bot ? [config.bot] : []
 
 // agents: [{ id, username }] (lib/agents.js roster). Legacy shape: bot + username.
-function create(store, name, { sc, world, plan, bot, bots, username, agents }) {
+function create(store, name, { sc, world, plan, bot, bots, username, agents, board }) {
   const list = agents || [{ id: bot, username }]
-  return store.create(name, { world: { seed: world.seed, gameVersion: GAME_VERSION, levelName: LEVEL_NAME, terrain: world.terrain }, agents: list.map(a => ({ id: a.id, username: a.username })), config: configOf({ sc, world, plan, bot: list[0].id, bots: bots || (list.length > 1 ? list.map(a => a.id) : undefined) }) })
+  if (board && list.length < 2) return fail('invalid', 'a shared board needs two agents (--bot ozo,smeo)')
+  return store.create(name, { world: { seed: world.seed, gameVersion: GAME_VERSION, levelName: LEVEL_NAME, terrain: world.terrain }, agents: list.map(a => ({ id: a.id, username: a.username })), config: configOf({ sc, world, plan, bot: list[0].id, bots: bots || (list.length > 1 ? list.map(a => a.id) : undefined), board }) })
 }
 
 const pathsOf = (store, name) => { const dir = path.join(store.root, name); return { dir, lock: path.join(dir, 'segment.lock'), open: path.join(dir, 'segment-open.json'), stop: path.join(dir, 'stop-request.json'), restart: path.join(dir, 'restart-request.json'), log: path.join(dir, 'segments.jsonl') } }
@@ -101,10 +103,11 @@ function methods(store, name, p, lk, opts, seg) {
   const stageName = (id) => many ? `agent-restore-${id}` : 'agent-restore'                           // one agent keeps the folder it always had
   return {
     // resume: world and every agent's state out of the newest checkpoint that verifies. Never over a folder that is not empty and not ours (the store refuses).
-    restore({ worldDir, runDir }) {
+    // boardDir (a campaign with a shared board, issue #462): the board of the same checkpoint comes back to this folder, so the world, the bots and the board are one moment
+    restore({ worldDir, runDir, boardDir }) {
       if (seg.fresh) return { ok: true, resumed: false }
       const stageDirs = Object.fromEntries(agents.map(a => [a.id, path.join(runDir, stageName(a.id))]))
-      const r = store.restore(name, { worldDir, agents: stageDirs, identity: idn(), config: seg.config, allowConfigChange: !!opts.allowConfigChange })
+      const r = store.restore(name, { worldDir, agents: stageDirs, ...(seg.config && seg.config.board && boardDir ? { shared: { board: boardDir } } : {}), identity: idn(), config: seg.config, allowConfigChange: !!opts.allowConfigChange })
       if (!r.ok) return r
       const lv = I.readLevelDat(worldDir)
       if (!lv.ok) return fail('identity-unreadable', 'the restored world has no readable level.dat: ' + lv.reason)
@@ -114,7 +117,7 @@ function methods(store, name, p, lk, opts, seg) {
       for (const a of agents) { const pl = a.uuid ? I.readPlayerData(worldDir, a.uuid) : { ok: false }; players[a.id] = pl.ok ? { inventory: pl.inventory, pos: pl.pos } : null }
       const first = players[agents[0].id]
       seg.restored = { seq: r.seq, clock: r.clock, provenance: r.provenance, stageDir: stageDirs[agents[0].id], stageDirs, skipped: r.skipped }
-      seg.expect = { inventory: first ? first.inventory : null, pos: first ? first.pos : null, clock: r.clock, blocks: r.provenance && r.provenance.stop && r.provenance.stop.blocks || null, memory: r.provenance && r.provenance.stop && r.provenance.stop.memory || null, ...(many ? { players } : {}) }
+      seg.expect = { inventory: first ? first.inventory : null, pos: first ? first.pos : null, clock: r.clock, blocks: r.provenance && r.provenance.stop && r.provenance.stop.blocks || null, memory: r.provenance && r.provenance.stop && r.provenance.stop.memory || null, board: r.provenance && r.provenance.stop && r.provenance.stop.board || null, ...(many ? { players } : {}) }
       return { ok: true, resumed: true, seq: r.seq, clock: r.clock, fellBack: seg.from && r.seq !== seg.from.seq ? { planned: seg.from.seq, restored: r.seq } : null, skipped: r.skipped, expect: seg.expect }
     },
     // an agent's memory comes back; its fresh folder's seed files (goals, strategy) were for a first life. profile.json and zone.json stay: they belong to the code and the arena.
@@ -131,7 +134,8 @@ function methods(store, name, p, lk, opts, seg) {
     // the first moment of the resumed run (bot joined, world frozen): bag, clock and terrain against what the checkpoint holds. { inventory, gameTime, blocks } are what the server shows now.
     // Several agents: { inventories: { id: bag } } and one bag check each, named after the agent.
     // memory: { id: summary } = what each agent's world memory file (agents.memorySummary) holds right after its folder came back, against what it held when the checkpoint was made
-    verifyResume({ inventory, inventories, gameTime, blocks, memory }) {
+    // board: the shared board's summary (tools/offline/lib/board.js) right after its folder came back, before any bot started, against the one the checkpoint recorded (a campaign with --board only)
+    verifyResume({ inventory, inventories, gameTime, blocks, memory, board }) {
       if (!seg.expect) return { ok: true, skipped: 'not a resume' }
       const e = seg.expect, out = { checks: [] }
       const add = (id, ok, detail) => out.checks.push({ id, ok: !!ok, ...detail })
@@ -150,12 +154,16 @@ function methods(store, name, p, lk, opts, seg) {
         const same = !!now && was.present === now.present && ['cells', 'containers', 'places', 'hazards', 'bytes'].every(k => was[k] === now[k]) && (!was.present || (now.worldOk && now.playerOk)) && !(now.otherPlayers || []).length
         add(many ? `world memory is the saved memory (${a.id})` : 'world memory is the saved memory', same, { saved: was && { present: was.present, cells: was.cells, places: was.places, bytes: was.bytes }, now: now && { present: now.present, cells: now.cells, places: now.places, bytes: now.bytes, worldOk: now.worldOk, playerOk: now.playerOk, otherPlayers: now.otherPlayers } })
       }
+      if (seg.config && seg.config.board) {
+        const was = e.board, now = board, same = !!now && now.present && now.ok && (!was || (now.seq === was.seq && now.head === was.head && now.world === was.world))
+        add('board is the saved board', same, { saved: was && { seq: was.seq, head: was.head }, now: now && { present: now.present, seq: now.seq, head: now.head, world: now.world, ok: now.ok, broken: now.broken }, ...(was ? {} : { note: 'the checkpoint holds no board: a new one was started' }) })
+      }
       out.ok = out.checks.every(c => c.ok)
       return out
     },
     // after the server stopped: save the checkpoint. run: { id, seconds, startedAtMs, endedAtMs, minutes, scale, botRandom, code, profile, deps, bedVersion, scenario, world, stop, deaths, inventory, inventories, blocks, manifest }
     // stateDir (one agent) or stateDirs ({ id: dir }, several)
-    save({ worldDir, stateDir, stateDirs, run }) {
+    save({ worldDir, stateDir, stateDirs, boardDir, run }) {
       const lv = I.readLevelDat(worldDir)
       if (!lv.ok) return fail('identity-unreadable', lv.reason)
       const dirs = stateDirs || { [agents[0].id]: stateDir }
@@ -163,8 +171,8 @@ function methods(store, name, p, lk, opts, seg) {
       const clock = { gameTime: lv.clock.gameTime, dayTime: lv.clock.dayTime == null ? 0 : lv.clock.dayTime, wallMs: Math.round(prevWall + (run.seconds || 0) * 1000) }
       const provenance = { kind: 'bed-segment', segment: seg.index, run: run.id, scenario: run.scenario, world: run.world, bot: agents[0].id, ...(many ? { bots: agents.map(a => a.id) } : {}), code: run.code, profile: run.profile, bedVersion: run.bedVersion, dependencies: run.deps,
         resumedFrom: seg.restored ? { seq: seg.restored.seq, epoch: seg.epoch } : null, started: new Date(run.startedAtMs).toISOString(), ended: new Date(run.endedAtMs).toISOString(), seconds: Math.round(run.seconds || 0), minutes: run.minutes, scale: run.scale, botRandom: run.botRandom,
-        conditionKey: run.manifest && run.manifest.conditionKey, runKey: run.manifest && run.manifest.runKey, deaths: run.deaths, stop: { reason: run.stop, inventory: run.inventory, ...(many ? { inventories: run.inventories } : {}), blocks: run.blocks, ...(run.memory ? { memory: run.memory } : {}) } }
-      const r = store.save(name, { worldDir, agents: dirs, identity: idn(), clock, config: seg.config, provenance, label: `${name} segment ${seg.index}`, exclude: [/^(profile|zone)\.json$/] })
+        conditionKey: run.manifest && run.manifest.conditionKey, runKey: run.manifest && run.manifest.runKey, deaths: run.deaths, stop: { reason: run.stop, inventory: run.inventory, ...(many ? { inventories: run.inventories } : {}), blocks: run.blocks, ...(run.memory ? { memory: run.memory } : {}), ...(run.board ? { board: run.board } : {}) } }
+      const r = store.save(name, { worldDir, agents: dirs, ...(seg.config && seg.config.board && boardDir ? { shared: { board: boardDir } } : {}), identity: idn(), clock, config: seg.config, provenance, label: `${name} segment ${seg.index}`, exclude: [/^(profile|zone)\.json$/, /(^|\/)board\.lock(\.recovery)?$/] })
       return r
     },
     stopRequested() { if (seg.stopFlag) return seg.stopFlag; try { if (fs.existsSync(p.stop)) return (F.readJson(p.stop, {}).why || 'stop requested') } catch { /* none */ } return null },
