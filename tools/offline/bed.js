@@ -41,6 +41,7 @@ const CR = require('./lib/campaign-run')
 const Ag = require('./lib/agents')
 const { runScenario } = require('./lib/runner')
 const { scenarios, forOrder } = require('./scenarios')
+const Cu = require('./curriculum')
 
 const REPO = path.resolve(__dirname, '..', '..')
 const TASK = { id: 'offline', name: 'MC-Player Offline Tests', vbs: 'launch-offline-tests.vbs', args: ['scheduled'], minutes: 120, maxMinutes: 1440 }
@@ -54,16 +55,20 @@ const bedDir = path.resolve(opt('dir-bed', St.defaultDir()))
 // a scenario-file change makes old cached suites incomparable: they carry this version
 const VERSION = crypto.createHash('sha1').update(['scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n')).digest('hex').slice(0, 10)
 
+// Without --suite or --scenarios the answer is the original five (the very same array). Challenges (tools/offline/curriculum.js, issue #447) come only by --suite curriculum[:N] or by name.
+// A list with a challenge carries its own version (Cu.versionFor); the bed's VERSION above is untouched, so every cached default suite and run key stays valid.
 function pickScenarios() {
   if (opt('for-order')) return forOrder(opt('for-order'))
-  const want = opt('scenarios', '').split(',').filter(Boolean)
-  const list = want.length ? scenarios.filter(s => want.includes(s.name)) : scenarios
-  if (want.length && list.length !== want.length) throw new Error('unknown scenario in ' + want.join(',') + ' (have ' + scenarios.map(s => s.name).join(', ') + ')')
-  return list
+  return Cu.select({ suite: opt('suite', ''), names: opt('scenarios', '').split(',').filter(Boolean), level: Number(opt('level', 0)) })
 }
+const versionOf = (list) => Cu.versionFor(list, VERSION)
 
-function pickWorlds() {
-  const set = opt('set', 'legacy'), worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: Number(opt('limit', 0)), allowAcceptance: flag('allow-acceptance') })
+// the list is checked against the worlds first, so a refusal (a challenge on the held-out set or on hills) happens before anything is logged or run
+function pickWorlds(list = []) {
+  const set = opt('set', 'legacy')
+  if (set === 'acceptance' && list.some(Cu.isChallenge)) throw new Error('curriculum challenges never run on the held-out acceptance set')
+  const worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: Number(opt('limit', 0)), allowAcceptance: flag('allow-acceptance') })
+  Cu.checkWorlds(list, worlds)
   if (set === 'acceptance') St.noteAcceptanceUse(bedDir, { cmd, args: argv.slice(1).join(' ').slice(0, 300), worlds: worlds.length })
   return worlds
 }
@@ -93,7 +98,7 @@ async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD],
   const runs = []
   for (let k = 0; k < repeat; k++) for (const world of worlds) for (const sc of list) {
     const plan = Fx.plan(sc, world)
-    const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60 }), code, profile, deps, repeatIndex: k, botRandom, bedVersion: VERSION, world, fresh })
+    const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60 }), code, profile, deps, repeatIndex: k, botRandom, bedVersion: versionOf([sc]), world, fresh })
     const got = await St.cachedOrRun(bedDir, { manifest, fresh, dirty: !!spec.dir, run: () => runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: flag('ignore-world'), keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot }) })
     const r = got.result
     if (got.cached) log(`  ${sc.name} [${world.id}] #${k}: cached run from ${got.at}`)
@@ -104,7 +109,7 @@ async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD],
   const slim = (r) => ({ id: r.id, scenario: r.scenario, pass: r.pass, failed: r.failed, checks: r.checks, flags: r.flags, seconds: r.seconds, error: r.error, outcome: r.outcome || Fx.outcome(r), world: r.world, cached: r.cached || undefined,
     manifest: r.manifest && { conditionKey: r.manifest.conditionKey, runKey: r.manifest.runKey, world: r.manifest.world, repeatIndex: r.manifest.repeatIndex, profile: r.manifest.profile, dependencies: { resolved: r.manifest.dependencies && r.manifest.dependencies.resolved } },
     stages: r.stages, furthestStage: r.furthestStage, stalledBefore: r.stalledBefore, stepSeconds: r.stepSeconds, fixture: r.fixtureInvalid ? r.fixture : undefined })
-  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, fresh, runs: runs.map(slim) }
+  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: versionOf(list), repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, fresh, runs: runs.map(slim) }
   if (!spec.dir && s.complete) St.saveSuite(bedDir, s)
   return s
 }
@@ -131,11 +136,11 @@ async function compareRun({ candidate, baseline, list, repeat, why = 'by hand', 
   const v = Sc.compare(cand, base)
   const pairing = Pr.pair(base.runs, cand.runs)         // which runs have a twin on the other side, and why the rest do not (lib/pairing.js)
   const rec = { at: new Date().toISOString(), candidate: cand.commit, baseline: base.commit, candidateLabel: cand.label, verdict: v.verdict, why: v.why, regressions: v.regressions, improvements: v.improvements, weight: v.weight,
-    scenarios: list.map(s => s.name), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, reason: why, pairing: { planned: pairing.planned, complete: pairing.complete, incomplete: pairing.incomplete, cells: pairing.cells },
+    scenarios: list.map(s => s.name), version: versionOf(list), repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, reason: why, pairing: { planned: pairing.planned, complete: pairing.complete, incomplete: pairing.incomplete, cells: pairing.cells },
     table: Sc.compareTable(cand, base, v) + '\n\nPairing: ' + Pr.summary(pairing) }
   // Only standard complete comparisons may influence the automatic deployer.
   const standard = !Object.keys(M.experimentFlags()).length && worlds.length === 1 && worlds[0].set === 'legacy' && opt('bot', 'ozo') === 'ozo' &&
-    Number(opt('scale', 1)) === 1 && !flag('bot-random-seed') && !flag('ignore-world')
+    Number(opt('scale', 1)) === 1 && !flag('bot-random-seed') && !flag('ignore-world') && !list.some(Cu.isChallenge)      // challenges never enter the deployer's verdict history
   if (standard && pairing.complete > 0 && !pairing.incomplete.length && cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
   return { status: v.verdict === 'worse' ? 'worse' : 'ok', verdict: v.verdict, ...rec, candidateSuite: cand, baselineSuite: base }
 }
@@ -178,7 +183,8 @@ async function manualRun() {
   try {
     const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
     const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
-    const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, pickScenarios(), e, { repeat: Number(opt('repeat', 1)), worlds: pickWorlds(), fresh: flag('fresh') })
+    const list = pickScenarios()
+    const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, list, e, { repeat: Number(opt('repeat', 1)), worlds: pickWorlds(list), fresh: flag('fresh') })
     if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
     console.log(`\n${s.passCount}/${s.total} pass, weighted flags ${s.weight} (${s.weightPerHour}/h)\n\n` + Sc.table(s.runs.map(r => ({ ...r, weightPerHour: r.seconds ? +(r.flags.weight * 3600 / r.seconds).toFixed(1) : 0 }))))
     if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(s, null, 1))
@@ -191,8 +197,8 @@ async function baseline() {
   if (flag('ignore-world')) throw new Error('a baseline is run with the game closed: --ignore-world is refused')
   if (!opt('commit')) throw new Error('baseline needs --commit REF')
   const sha = C.resolveCommit(REPO, opt('commit')), want = opt('scenarios', 'iron-shaft-round-trip').split(',').filter(Boolean)
-  const list = scenarios.filter(sc => want.includes(sc.name)); if (list.length !== want.length) throw new Error('unknown scenario in ' + want.join(','))
-  const worlds = pickWorlds(), repeat = Number(opt('repeat', 1)), fresh = flag('fresh')
+  const list = Cu.select({ names: want })        // the originals and, by name, the challenges
+  const worlds = pickWorlds(list), repeat = Number(opt('repeat', 1)), fresh = flag('fresh')
   const e = await env(); if (!e.ok) { console.log('could not run: missing ' + e.missing.join(', ')); return 2 }
   const release = St.lock(bedDir); if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
   try {
@@ -200,7 +206,7 @@ async function baseline() {
     const startedAt = new Date().toISOString()
     const s = await runSuite({ commit: sha }, list, e, { repeat, worlds, fresh })
     if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
-    const rep = Bl.report({ sha, ref: opt('commit'), scenarios: list, worlds, repeat, fresh, runs: s.runs, startedAt, finishedAt: new Date().toISOString(), bedVersion: VERSION, guard: { clientClosedAtStart: true, checkedEvery: '30 s while a run goes', preflight: pf.reason || 'ok' }, scale: Number(opt('scale', 1)) })
+    const rep = Bl.report({ sha, ref: opt('commit'), scenarios: list, worlds, repeat, fresh, runs: s.runs, startedAt, finishedAt: new Date().toISOString(), bedVersion: versionOf(list), guard: { clientClosedAtStart: true, checkedEvery: '30 s while a run goes', preflight: pf.reason || 'ok' }, scale: Number(opt('scale', 1)) })
     const out = path.join(bedDir, 'baselines'); fs.mkdirSync(out, { recursive: true })
     const stem = path.join(out, `${sha.slice(0, 9)}-${want.join('+')}-${startedAt.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')}`)
     fs.writeFileSync(stem + '.json', JSON.stringify(rep, null, 1)); fs.writeFileSync(stem + '.md', Bl.markdown(rep))
@@ -208,6 +214,17 @@ async function baseline() {
     console.log('\n' + Bl.markdown(rep) + `\nreport: ${stem}.json / .md`)
     return 0
   } finally { release() }
+}
+
+// the curriculum ladder (levels, prerequisites, what a clean decline is), or, from a suite saved with --json, success and partial progress as two columns (never read without the control)
+function curriculumCmd() {
+  if (argv[1] === 'assess') {
+    if (!argv[2]) throw new Error('curriculum assess needs a suite file saved with --json')
+    const j = JSON.parse(fs.readFileSync(argv[2], 'utf8')), runs = j.runs || (j.candidateSuite && j.candidateSuite.runs) || []
+    console.log(Cu.markdown(Cu.assess(runs))); return
+  }
+  const level = Number(opt('level', 0)); for (const l of Cu.describe(Cu.challenges.filter(c => !level || c.level === level))) console.log(l)
+  console.log('\nrun: bed.js run --suite curriculum[:1|:2|:3] [--commit REF] [--json out.json]; then: bed.js curriculum assess out.json (docs/CURRICULUM.md)')
 }
 
 function worldsCmd() {
@@ -308,12 +325,14 @@ async function status() {
     if (argv.includes('--campaign') && cmd !== 'campaign') throw new Error('--campaign is not an option of ' + cmd + ': use "bed.js campaign run NAME" (see the top of this file)')
     if (cmd === 'setup') { const j = SU.findJava(); console.log('java: ' + (j || 'NOT FOUND (needs Java 21)')); const jar = await SU.ensureJar(bedDir, { log }); console.log('jar: ' + jar + '\nRunning a scenario accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this private localhost test server.'); process.exit(j ? 0 : 2) }
     if (cmd === 'status') { await status(); process.exit(0) }
-    if (cmd === 'list') { for (const s of scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
+    if (cmd === 'list') { for (const s of opt('suite') ? pickScenarios() : scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
+    if (cmd === 'curriculum') { curriculumCmd(); process.exit(0) }
     if (cmd === 'run') process.exit(await manualRun())
     if (cmd === 'compare') {
       const candidate = opt('candidate-dir') ? { dir: opt('candidate-dir') } : opt('candidate') ? { commit: opt('candidate') } : null
       if (!candidate) throw new Error('compare needs --candidate REF or --candidate-dir PATH')
-      const r = await compare({ candidate, baseline: opt('baseline', 'origin/main'), list: pickScenarios(), repeat: Number(opt('repeat', 1)), why: opt('why', 'by hand'), worlds: pickWorlds(), fresh: flag('fresh') })
+      const list = pickScenarios()
+      const r = await compare({ candidate, baseline: opt('baseline', 'origin/main'), list, repeat: Number(opt('repeat', 1)), why: opt('why', 'by hand'), worlds: pickWorlds(list), fresh: flag('fresh') })
       const out = { status: r.status, reason: r.reason, verdict: r.verdict, why: r.why, regressions: r.regressions, improvements: r.improvements, candidate: r.candidate, baseline: r.baseline, scenarios: r.scenarios, worlds: r.worlds, pairing: r.pairing, table: r.table }
       if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(out, null, 1))
       console.log(r.table ? '\n' + r.table : `offline bed unavailable: ${r.reason}`)

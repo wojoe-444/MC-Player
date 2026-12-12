@@ -104,6 +104,20 @@ node tools/offline/bed.js run|compare ... [--set dev] [--world ids] [--limit N] 
   back on the surface after iron, back at home after iron (3 s sample resolution).
 * A checkout without `node_modules` (a worktree) borrows another's: `--modules PATH` / `--vendor-modules PATH` or `MC_OFFLINE_MODULES` / `MC_OFFLINE_VENDOR_MODULES`.
 
+## Development curriculum: levels 1 to 3 (issue #447, opt-in)
+
+Twelve small challenges, each with a winnable control, for movement, resourcefulness and executive reasoning (`curriculum.js`; full table, prerequisites, judging and limits in `docs/CURRICULUM.md`).
+They are **not** part of the default suites: without `--suite` or a challenge name every command means the five scenarios above, and `scenarios.js` (hashed into every cache key) is untouched.
+
+```
+node tools/offline/bed.js curriculum [--level N]                       the ladder with prerequisites
+node tools/offline/bed.js run --suite curriculum[:1|:2|:3] [--json out.json] | --scenarios terrain-crossing,terrain-crossing-control
+node tools/offline/bed.js curriculum assess out.json                   pass and partial progress as two columns, read against the control
+```
+
+Challenges run on the legacy and development worlds (flat or meadow terrain), never on the held-out acceptance set, and never enter the deployer's verdict history. A control that fails means the stage or the bot's
+basics are broken: the challenge result is then not read. Nothing in the curriculum has been played by a bot yet (see its Limits).
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
