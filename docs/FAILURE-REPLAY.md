@@ -66,7 +66,7 @@ proof; the stronger rules are structural: only declared fields are copied, step 
 **Refused sources**: a link, a non-file, a credential-looking file (`.env`, `bot.local.env`, `auth-cache`, `*.key`...), anything inside `.minecraft`, `saves`, `MC-Player-live`. A store root inside those is refused, and a folder that is
 not already a capture store and not empty is never adopted.
 
-**Safe cleanup**: deletion happens only inside a store root that carries the marker, only for `rc-<12 hex>` folders and `.tmp-*` leftovers, links are dropped and never followed, strangers' files are reported and left. `purge` needs
+**Safe cleanup**: deletion happens only inside a store root that carries the marker, only for `rc-<12 hex>` folders and `.tmp-*` leftovers, a marked header is required, and unmarked folders, links and unexpected files are left for review. `purge` needs
 `--confirm purge-all`. A save is written to a `.tmp-` folder and renamed into place; a kill leaves the earlier captures intact and a leftover that `cleanup` removes.
 
 **The symptom is verified before the capture exists.** `buildCapture` measures the declared symptom on the attempts rebuilt from the source logs. If the logs do not show it, the capture is refused (`symptom-not-in-source`): there is nothing to reproduce.

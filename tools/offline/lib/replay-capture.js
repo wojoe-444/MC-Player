@@ -316,15 +316,30 @@ function openStore(root, { create = false, limits = {}, freeBytes = null } = {})
     return { ok: true }
   }
   const dirOf = (id) => path.join(abs, id)
-  function readHeader(id) { return ID_RE.test(id) ? F.readJson(path.join(dirOf(id), 'capture.json')) : null }
+  const temporary = /^\.tmp-rc-[0-9a-f]{12}-[0-9a-f]{6}$/
+  function readHeader(id) {
+    if (!ID_RE.test(id) && !temporary.test(id)) return null
+    try {
+      const dir = dirOf(id), st = fs.lstatSync(dir)
+      if (st.isSymbolicLink() || !st.isDirectory()) return null
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!['capture.json', 'oracle.json', 'player.json'].includes(entry.name) || !entry.isFile() || entry.isSymbolicLink()) return null
+      }
+      const file = path.join(dir, 'capture.json')
+      if (fs.lstatSync(file).size > LIMITS.maxCaptureBytes) return null
+      const h = F.readJson(file)
+      return h && h.marker === MARK ? h : null
+    } catch { return null }
+  }
   function entries() {
     const out = { captures: [], leftovers: [], unknown: [] }
     let names = []
     try { names = fs.readdirSync(abs).sort() } catch { return out }
     for (const n of names) {
       if (n === '.mc-replay-captures.json' || n === '.store.lock' || n === '.store.lock.recovery') continue
-      if (/^\.tmp-rc-[0-9a-f]{12}-[0-9a-f]{6}$/.test(n)) { out.leftovers.push(n); continue }
-      if (ID_RE.test(n)) { const h = readHeader(n); out.captures.push({ id: n, header: h && h.marker === MARK ? h : null, bytes: F.dirBytes(dirOf(n)) }); continue }
+      const header = readHeader(n)
+      if (header && temporary.test(n)) { out.leftovers.push(n); continue }
+      if (header && ID_RE.test(n)) { out.captures.push({ id: n, header, bytes: F.dirBytes(dirOf(n)) }); continue }
       out.unknown.push(n)
     }
     out.captures.sort((a, b) => String(a.header && a.header.createdAt).localeCompare(String(b.header && b.header.createdAt)) || (a.id < b.id ? -1 : 1))
@@ -353,7 +368,10 @@ function openStore(root, { create = false, limits = {}, freeBytes = null } = {})
     try { free = freeBytes != null ? (typeof freeBytes === 'function' ? freeBytes(abs) : freeBytes) : Number(fs.statfsSync(abs).bavail) * Number(fs.statfsSync(abs).bsize) } catch { free = null }
     if (free == null || !Number.isFinite(free)) return fail('disk-unknown', 'free disk space could not be read; nothing was written')
     if (free < L.minFreeBytes + size) return fail('disk-low', `${Math.round(free / 1048576)} MB free, a save needs ${Math.round((L.minFreeBytes + size) / 1048576)} MB`)
-    if (fs.existsSync(dirOf(id))) return { ok: true, id, dir: dirOf(id), duplicate: true, header, evicted: [] }
+    if (fs.existsSync(dirOf(id))) {
+      const existing = load(id)
+      return existing.ok ? { ok: true, id, dir: dirOf(id), duplicate: true, header: existing.header, evicted: [] } : existing
+    }
     // retention: make room by evicting the oldest, never the capture being saved, and only when that is enough
     const e = entries(), evict = []
     let count = e.captures.length, bytes = e.captures.reduce((s, c) => s + c.bytes, 0)
@@ -362,7 +380,8 @@ function openStore(root, { create = false, limits = {}, freeBytes = null } = {})
     const tmp = path.join(abs, `.tmp-${id}-${crypto.randomBytes(3).toString('hex')}`)
     try {
       fs.mkdirSync(tmp)
-      fs.writeFileSync(path.join(tmp, 'player.json'), files['player.json']); fs.writeFileSync(path.join(tmp, 'oracle.json'), files['oracle.json']); fs.writeFileSync(path.join(tmp, 'capture.json'), headerBuf)
+      fs.writeFileSync(path.join(tmp, 'capture.json'), headerBuf)
+      fs.writeFileSync(path.join(tmp, 'player.json'), files['player.json']); fs.writeFileSync(path.join(tmp, 'oracle.json'), files['oracle.json'])
       F.renameRetry(tmp, dirOf(id))
       for (const c of evict) F.removeInside(abs, dirOf(c.id))        // only after the new capture is safely in place: a failed save never costs an old one
     } catch (err) { try { F.removeInside(abs, tmp) } catch { /* cleanup will find it */ } return fail('write-failed', err.message) }
@@ -389,7 +408,7 @@ function openStore(root, { create = false, limits = {}, freeBytes = null } = {})
     return out
   }
   function list() { const ok = ensure(); if (!ok.ok) return ok; const e = entries(); return { ok: true, captures: e.captures.map((c) => ({ id: c.id, bytes: c.bytes, createdAt: c.header && c.header.createdAt, symptom: c.header && c.header.symptom })), leftovers: e.leftovers, unknown: e.unknown } }
-  const remove = (id) => locked(() => { if (!ID_RE.test(String(id)) || !fs.existsSync(dirOf(id))) return fail('no-capture', `${id} is not in the store`); F.removeInside(abs, dirOf(id)); return { ok: true, removed: id } })
+  const remove = (id) => locked(() => { if (!ID_RE.test(String(id)) || !readHeader(id)) return fail('no-capture', `${id} is not in the store`); F.removeInside(abs, dirOf(id)); return { ok: true, removed: id } })
   // removes killed saves and captures that no longer verify; reports (never removes) anything it did not create
   const cleanup = (o) => locked(() => cleanupUnlocked(o))
   function cleanupUnlocked({ dryRun = false } = {}) {

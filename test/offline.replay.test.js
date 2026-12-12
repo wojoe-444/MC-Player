@@ -189,6 +189,7 @@ test('cleanup removes killed saves and captures that no longer verify, touches n
   const f = fixture('repeat-failure')
   const root = f.store.root
   fs.mkdirSync(path.join(root, '.tmp-rc-0123456789ab-abcdef')); fs.writeFileSync(path.join(root, '.tmp-rc-0123456789ab-abcdef', 'player.json'), '{}')
+  fs.copyFileSync(path.join(f.saved.dir, 'capture.json'), path.join(root, '.tmp-rc-0123456789ab-abcdef', 'capture.json'))
   fs.writeFileSync(path.join(root, 'notes.txt'), 'somebody else\'s file')
   fs.mkdirSync(path.join(root, 'rc-ffffffffffff')); fs.writeFileSync(path.join(root, 'rc-ffffffffffff', 'capture.json'), '{"marker":"mc-replay-captures","files":{}}')
   const dry = f.store.cleanup({ dryRun: true })
@@ -474,4 +475,17 @@ test('the command line: demo reproduces and exits 0; a store round trip; a rejec
   assert.equal(run('run', id, '--root', root).status, 2, 'a capture that fails its hash is refused, not replayed')
   assert.equal(run('capture', '--root', root, '--symptom', symptom, '--steps', path.join(dir, '.env'), '--snapshot', snap).status, 2)
   assert.equal(run('cleanup', '--root', root).status, 0)
+})
+
+test('cleanup, remove and purge leave unmarked lookalikes and unexpected files alone', () => {
+  const f = fixture('repeat-failure')
+  const names = ['rc-aaaaaaaaaaaa', '.tmp-rc-aaaaaaaaaaaa-bbbbbb']
+  for (const name of names) fs.mkdirSync(path.join(f.store.root, name))
+  fs.writeFileSync(path.join(f.saved.dir, 'notes.txt'), 'keep')
+  assert.equal(f.store.remove(names[0]).ok, false)
+  assert.equal(f.store.remove(f.saved.id).ok, false)
+  assert.deepEqual(f.store.cleanup().removed, [])
+  assert.deepEqual(f.store.purge({confirm:'purge-all'}).removed, [])
+  for (const name of names) assert.ok(fs.existsSync(path.join(f.store.root, name)))
+  assert.ok(fs.existsSync(path.join(f.saved.dir, 'notes.txt')))
 })
