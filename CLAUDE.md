@@ -3,6 +3,7 @@
 **This project exists to derive great guides on how to build generic hillclimbers**: self-improving loops (record, remember, check, fix, ship, judge, watch) that make any agent or system better with nobody at the wheel. Minecraft is just a great place to learn what works: a world with real failure, a clear cost (lost minutes, deaths) and a cheap way to try again. Walter's instruction (2026-11-11).
 
 What that means for any agent working here:
+- On this shared machine, stop only processes you started for this task. Keep the child process handle or verify its PID, start time and command before stopping it. Never stop all processes by executable name.
 - When the loop teaches something (a failure, a cap that mattered, a rule that held), **write it down in a guide**, not only in a commit message. The guides live in `docs/guides/`; start with `docs/guides/hands-off-loop-guide.md`, and update its "What went wrong" table and rules when you learn something new.
 - Prefer lessons that transfer to other projects over ones that only fit Minecraft, and say which is which.
 - Report honestly what is proven and what is not (the guide lists what is still unproven).

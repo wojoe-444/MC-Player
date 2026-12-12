@@ -24,7 +24,7 @@ const PASSIVE_FOOD = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: '
 
 module.exports = function makeSkills({ bot, api, log }) {
   // brain/skillcontract is a plain library, not a module folder: drop it from the require cache with each rebuild so `ap.reload()` also picks up edits there
-  { const sep = require('path').sep, tag = `${sep}brain${sep}skillcontract${sep}`; for (const k of Object.keys(require.cache)) if (k.includes(tag)) delete require.cache[k] }
+  { const sep = require('path').sep; for (const name of ['skillcontract', 'skilllearn']) { const tag = `${sep}brain${sep}${name}${sep}`; for (const k of Object.keys(require.cache)) if (k.includes(tag)) delete require.cache[k] } }     // skilllearn (#451) is a library too
   const mcData = require('minecraft-data')(bot.version)
   const { Recipe } = require('prismarine-recipe')(bot.version)
   const { withPlankVariants } = require('./plankvariants')
@@ -1006,14 +1006,48 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (Date.now() - offAt > 5000) { offAt = Date.now(); offVal = SC.switchedOff({ env: process.env, exists: () => fs.existsSync(api.statePath('skillcontract-off')) }) }
       return !offVal
     }
+    // ---- skill learning (issue #451, roadmap #439): cost, reliability and yield learned from the measured attempts above. ADVISORY: nothing in play reads it; it only observes the contract. ----
+    // Library: brain/skilllearn. One file per world and player (api.worldId / BOT_WORLD_ID, and the profile or account name) under brain/state/skilllearn/; with no identity it learns in memory and writes nothing.
+    // Rollback with no restart: BRAIN_SKILLLEARN=off, an empty brain/state/skilllearn-off, or S.learn.off = true (recording stops; skills and the contract run exactly as before). Interface and limits: brain/INTERFACE.md section 17.
+    const SL = require('../skilllearn')
+    let learnOffAt = 0, learnOffVal = false
+    const learnOn = () => {
+      if (S.learn && S.learn.off) return false
+      if (Date.now() - learnOffAt > 5000) { learnOffAt = Date.now(); learnOffVal = SL.switchedOff({ env: process.env, exists: () => fs.existsSync(api.statePath('skilllearn-off')) }) }
+      return !learnOffVal
+    }
+    // the ground around the bot: the height range of the standable floors in a 5 x 5 patch (null when too little of it is loaded)
+    const relief = () => {
+      const p = bot.entity && bot.entity.position; if (!p || typeof bot.blockAt !== 'function') return null
+      const solid = (b) => !!b && b.boundingBox === 'block'
+      const x0 = Math.floor(p.x), y0 = Math.floor(p.y), z0 = Math.floor(p.z)
+      let lo = Infinity, hi = -Infinity, cols = 0
+      for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+        for (let y = y0 + 2; y >= y0 - 5; y--) {
+          const b = bot.blockAt(v(x0 + dx, y, z0 + dz)); if (!b) break
+          if (solid(b) && !solid(bot.blockAt(v(x0 + dx, y + 1, z0 + dz))) && !solid(bot.blockAt(v(x0 + dx, y + 2, z0 + dz)))) { lo = Math.min(lo, y); hi = Math.max(hi, y); cols++; break }
+        }
+      }
+      return cols >= 12 ? hi - lo : null
+    }
+    if (bot._skillLearn) { try { bot._skillLearn.dispose() } catch {} }
+    // a host with no statePath (a bare test api) or an identity that fails to resolve gets a memory-only learner: skills must build either way
+    const learner = (() => { try { return SL.attach({ bot, api, dir: typeof api.statePath === 'function' ? api.statePath('skilllearn') : null, enabled: learnOn, log: (m) => log('SKILLLEARN', m) }) } catch { return SL.createLearner({ enabled: learnOn }) } })()
+    bot._skillLearn = learner
+    if (!bot._skillLearnHooked && typeof bot.on === 'function') { bot._skillLearnHooked = true; bot.on('end', () => { try { bot._skillLearn && bot._skillLearn.dispose() } catch {} }) }
     const traceOf = () => (bot._runInfo && bot._runInfo.trace) || null
     const contract = SC.createContract({
+      observe: learner.observer({ relief, dim: () => require('../memory/world/ids').normDim(bot.game && bot.game.dimension) }),
       specs, enabled, scope: () => S.ctx, log: (t, m) => log(t, m), isCancel: (e) => !!e && (S.isAbort(e) || e.name === 'StepTimeout'),
       view: { inv: invCounts, pos: env.pos, free: env.freeSlots },
       trace: traceOf, parent: () => { const tr = traceOf(); return tr && tr.findOpen ? tr.findOpen({ by: 'runlog' }) : null },
       settle: () => S.resyncInventory()
     })
     S.contract = Object.assign(contract, { env, off: false, VERSION: SC.VERSION, describe: () => Object.values(specs).map(s => SC.toSkillSpec(s)) })
+    // estimate({ skill, subject?, terrain?, richness?, siteId?, units? }) and recommend(candidates) are advisory data; recommend runs every candidate through the immutable rules and the skill's own preflight
+    // (work zone, private chest, "ask first", tool, room ...) BEFORE scoring, so a good estimate can never admit what a rule refused.
+    S.learn = { off: false, VERSION: SL.VERSION, handle: learner, estimate: (q) => learner.estimate(q), status: () => learner.status(), reset: (o) => learner.reset(o), siteChanged: (id, o) => learner.siteChanged(id, o),
+      recommend: (candidates) => learner.recommend(candidates, { check: (c) => (c.args && Object.hasOwn(specs, c.skill) ? specs[c.skill].check(c.args) : { ok: false, code: 'missing-preflight' }) }) }
     const caller = () => { try { return (bot._ap && bot._ap.G && bot._ap.G.lastStep) || undefined } catch { return undefined } }
     const via = async (id, args, exec) => (await contract.run(id, args, exec, { caller: caller() })).value
 

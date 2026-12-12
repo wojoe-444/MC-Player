@@ -26,8 +26,10 @@ const HISTORY = 40
  * @param {(tag:string,msg:string)=>void} [o.log]
  * @param {()=>string|null} [o.parent]             the correlation id of the step this run belongs to (recorded as args.step)
  * @param {number} [o.maxTracedPerMin]             a cap so skills cannot starve the shared trace budget
+ * @param {{start?:Function,end?:Function}|null} [o.observe]  a read-only observer (brain/skilllearn, #451): start(info) -> token before the skill runs, end(token, info) after the result is remembered
+ *                                                 (also for a cancelled run, before it is rethrown, and for a rejection, with token null). Never awaited and never able to change the call: a throw is swallowed.
  */
-function createContract({ specs, view, trace = () => null, enabled = () => true, isCancel = () => false, settle = null, now = Date.now, log = () => {}, parent = () => null, maxTracedPerMin = 12, scope = () => null } = {}) {
+function createContract({ specs, view, trace = () => null, enabled = () => true, isCancel = () => false, settle = null, now = Date.now, log = () => {}, parent = () => null, maxTracedPerMin = 12, scope = () => null, observe = null } = {}) {
   const counts = { runs: 0, rejected: 0, success: 0, failure: 0, partial: 0, aborted: 0, unknown: 0, falseSuccess: 0, traced: 0, traceSkipped: 0, failOpen: 0 }
   const history = [], lastBy = {}
   // nesting is counted per scope (the scheduler task that is running the skill: the autopilot's gather and the husbandry task's craft interleave at every await, and neither is inside the other)
@@ -37,6 +39,7 @@ function createContract({ specs, view, trace = () => null, enabled = () => true,
   const getDepth = (k) => depths.get(k) || 0
   const bump = (k, d) => { const n = (depths.get(k) || 0) + d; if (n > 0) depths.set(k, n); else depths.delete(k) }
 
+  const watch = (fn, ...a) => { try { return observe && typeof observe[fn] === 'function' ? observe[fn](...a) : undefined } catch { return undefined } }
   const remember = (res) => { history.push(res); if (history.length > HISTORY) history.shift(); lastBy[res.skill] = res }
   const okToTrace = () => { const t = now(); tracedAt = tracedAt.filter(x => t - x < 60000); if (tracedAt.length >= maxTracedPerMin) { counts.traceSkipped++; return false } tracedAt.push(t); return true }
 
@@ -102,6 +105,7 @@ function createContract({ specs, view, trace = () => null, enabled = () => true,
       counts.rejected++
       const res = { v: 1, skill: id, skillV: spec.version, stage: 'preflight', ok: false, ran: false, status: 'failure', verified: 'none', code: pre.code, why: pre.why, need: pre.need, have: pre.have, missing: pre.missing, recover: pre.recover, ms: 0, at: now(), caller }
       remember(res)
+      watch('end', null, { result: res, args, spec, rejected: true })
       {
         try { const tr = trace(); if (tr && (tr.enabled ? tr.enabled() : true) && getDepth(key) === 0 && okToTrace()) {
           const before = D.snapshot(view, now())
@@ -119,6 +123,7 @@ function createContract({ specs, view, trace = () => null, enabled = () => true,
     const before = D.snapshot(view, t0)
     try { before.free = view.free ? view.free() : undefined } catch { /* optional */ }
     let expect; try { expect = spec.predict(args, before, ctx) } catch { expect = undefined }
+    const token = watch('start', { skill: id, args, before, ctx, spec })
     bump(key, 1)
     const cid = spec.trace === 'live' ? traceBegin(key, spec, args, before, expect) : null
     const notes = { box: null }
@@ -155,6 +160,7 @@ function createContract({ specs, view, trace = () => null, enabled = () => true,
     else if (res.cause) res.why = String(dg.recover && dg.recover.note || res.cause).slice(0, 120)
     counts[verdict.status] = (counts[verdict.status] || 0) + 1; if (res.falseSuccess) counts.falseSuccess++
     remember(res)
+    watch('end', token, { result: res, args, ctx, before, after, delta, spec, error: err || undefined })
     if (spec.trace === 'live') traceEnd(cid, spec, res); else traceNotable(key, spec, args, before, res)
     if (err) {
       // the legacy function threw: so does the caller (an abort must reach the scheduler). The record has already been written.

@@ -458,3 +458,23 @@ The Minecraft fixtures exercise these rules with a simulated clock and voxel roo
 Record what prevented progress and what observation would justify another attempt. For example, a missing tool calls for an inventory change. A blocked path calls for a visible change in terrain or a different route. Ignore interruptions when counting failures, protect urgent work and free time, and bound both the hold and the recovery attempts. Check for longer repeating sequences as well as immediate repeats.
 
 Run the policy in shadow mode first. Compare actual goal completions and time lost under matched conditions. Fewer retries alone can also mean the agent gave up early. The fixture tests cover the policy. Its effect on Minecraft play remains unmeasured.
+
+## Learning what a skill costs, from its own measured attempts (#451)
+
+What held, in order of how much each rule mattered. The Minecraft-specific parts are marked; the rest transfers to any system that wants to learn "how well does this action work here".
+
+1. **Learn only from outcomes something other than the actor measured.** The estimator takes `checked` outcomes only; an outcome the actor vouches for is counted as `unverified` and ignored. (Transfers.) Without this, the learner reproduces the false-success bug of the table above as confident statistics.
+2. **A refusal is not a failure, and a cancellation is not either.** A call refused before it ran, one blocked because the bag filled, and one cut short by a scheduler each get their own counter and do not move reliability. An interrupted run's *measured gain* is still honest for a rate (a rate survives truncation; a duration and a success flag do not). (Transfers.)
+3. **Make the context part of the key, and let a context with no history answer from its parent while saying so.** Level ground, a slope and a depleted mine in the fixtures differ by 0.7 in true success; one pooled number would have been wrong for all three. (The three contexts are Minecraft; the pattern transfers.)
+4. **Do not count one attempt at every level of a hierarchy.** The first version blended skill, subject and context nodes that all held the same single attempt; one lucky success read as 0.76. Each level now contributes only what its child does not hold (parent minus child). The unit test that caught it asserted "one success is a hint, not a fact". (Transfers; a classic mistake of pooled estimates.)
+5. **Start from a default that is worse than a good day, and report the cautious end next to the mean.** Recommendations use `successLow` and `msHigh`, and say "no preference" until the best has enough evidence and a real margin, so the caller's deterministic order stands under uncertainty. (Transfers.)
+6. **Decay evidence by the injected clock.** Half-life 7 days; after ten half-lives the estimate is the default again, and five recent failures beat twenty stale successes. A learner without decay trusts a mine that is gone. (Transfers; the half-life is a first guess.)
+7. **Predict before you learn, and keep the error, next to what the default would have scored.** The learned estimate beat the default clearly where the truth was far from it (level 0.17 vs 0.25, depleted 0.16 vs 0.25) and not at all where it was close (sloped 0.26 vs 0.25). That is the number that says whether learning helped, per context. (Transfers.)
+8. **Put the rules below the estimates structurally, not by convention.** The gate sees candidates, not scores; an excluded candidate is never scored; permission lifts only the one rule it is meant for. The test gives a forbidden place 100 perfect attempts and checks it is still excluded. (Transfers.)
+9. **Isolate by identity at three layers and write nothing without one.** File name, header and handle each carry world and player; with no identity the learner works in memory. (Same as #448.)
+
+What is not proven: everything above is fixtures. Real attempts are noisier and correlated (a bad night fails many gathers at once), the terrain and richness proxies are coarse, and nothing yet *uses* the estimates; the first honest test of "does it help" is a paired trial with the planner reading them (#453, #460).
+
+### Stopping hung tests on a shared machine
+
+A test cleanup stopped two Node processes by executable name. Their identities could not be recovered from the available process logs. Keep the child handle and terminate only that test. When reconnecting, check the PID, launch time and command together before stopping a process. A PID can be reused.
