@@ -169,6 +169,7 @@ async function runScenario(o) {
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
       requests: () => camp ? camp.restartRequests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
+    const traceStart = Date.now()
     sup.startAll()
     const first = {}
     for (let i = 0; i < 90 && A.some(a => !first[a.id]); i++) {
@@ -296,6 +297,10 @@ async function runScenario(o) {
     for (const a of A) {
       const st = a.stateDir, to = many ? path.join(runDir, 'players', a.id) : runDir, tag = (n) => path.join(to, n)
       fs.mkdirSync(to, { recursive: true })
+      try {
+        const evidence = require('./decision-evidence').decisionEvidence(path.join(st, 'runlog'), traceStart, Math.ceil(t0 + seconds * 1000))
+        fs.writeFileSync(tag('decisions.json'), JSON.stringify(evidence))
+      } catch { log('  decision evidence unavailable for ' + a.id) }
       for (const [f, name] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, tag(name)) } catch { /* none */ } }
       try { const j = fs.readFileSync(path.join(a.botDir, 'join.log'), 'utf8'); fs.writeFileSync(tag('join-tail.log'), j.slice(-200000)) } catch { /* none */ }
       fs.writeFileSync(many ? tag('samples.jsonl') : path.join(runDir, 'samples.jsonl'), samplesBy[a.id].map(x => JSON.stringify(x)).join('\n') + '\n')
