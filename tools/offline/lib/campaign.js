@@ -25,6 +25,7 @@ const I = require('./campaign-identity')
 
 const SCHEMA = 1, MIN_SCHEMA = 1
 const CAMPAIGN_MARK = 'mc-offline-campaign', CHECKPOINT_MARK = 'mc-offline-checkpoint'
+const SHARED_NAME = /^[a-z][a-z0-9-]{0,30}$/
 const ROOT_MARKER = '.mc-offline-campaigns.json', TARGET_MARKER = '.campaign-target.json'
 const GiB = 1024 ** 3
 // Disk: MIN_DISK_MB in guard.js is 5000; a checkpoint must leave at least that much free, like a scenario run.
@@ -225,13 +226,17 @@ function createStore(opts = {}) {
         if (!camp.agents[id]) return fail('unknown-agent', `agent ${id} is not part of campaign ${name}`)
         dirs['agent:' + id] = path.resolve(d)
       }
+      for (const [n, d] of Object.entries(spec.shared || {})) {                 // folders the agents share (issue #462: the shared board): saved and restored with the rest, owned by no agent
+        if (!SHARED_NAME.test(n)) return fail('invalid', `shared folder name "${n}" is not allowed`)
+        dirs['shared:' + n] = path.resolve(d)
+      }
       for (const [k, d] of Object.entries(dirs)) {
         if (F.isLivePath(d)) return fail('live-path', `${k} source ${d} is inside a live game folder`)
         if (F.isInside(root, d) || F.isInside(d, root) || d === root) return fail('invalid', `${k} source ${d} overlaps the campaign store`)
         let st; try { st = fs.lstatSync(d) } catch { return fail('missing-source', `${k} source ${d} does not exist`) }
         if (st.isSymbolicLink() || !st.isDirectory()) return fail('unsafe-source', `${k} source ${d} is not a plain folder`)
       }
-      const ids = Object.keys(spec.agents || {}), idn = spec.identity || {}
+      const ids = Object.keys(spec.agents || {}), idn = spec.identity || {}, sharedNames = Object.keys(spec.shared || {})
       for (const id of ids) { const u = idn.agents && idn.agents[id] && idn.agents[id].username; if (u !== camp.agents[id].username) return fail('agent-identity', `agent ${id}: saved as ${u || 'nobody'}, campaign says ${camp.agents[id].username}`) }
       if (spec.pin && (camp.pins || []).length >= lim.maxPins) return fail('too-many-pins', `already ${lim.maxPins} pinned checkpoints`)
       // world identity from the save itself (level.dat), or the caller's word when asked to ('caller' is weaker, and says so in the manifest)
@@ -287,11 +292,12 @@ function createStore(opts = {}) {
         }
         put('world', 'world')
         for (const id of ids) put('agent:' + id, `agents/${id}`)
+        for (const n of sharedNames) put('shared:' + n, `shared/${n}`)
         for (const [k, d] of Object.entries(dirs)) if (!F.sameSnapshot(walks[k], F.walk(d, { exclude }))) return failCleanup(fail('changed-during-save', `${k} changed while it was being copied (is the server still running and saving?)`))
         const agentsM = {}
         for (const id of ids) agentsM[id] = { username: camp.agents[id].username, files: walks['agent:' + id].files.length, bytes: F.totalBytes(walks['agent:' + id]) }
         const m = { marker: CHECKPOINT_MARK, schema: SCHEMA, campaign: camp.id, name, epoch: camp.epoch, seq, createdAt: new Date(now()).toISOString(), label: spec.label ? String(spec.label).slice(0, 120) : null,
-          world: { ...worldId }, agents: agentsM, agentStateVersion: camp.agentStateVersion, clock, config, configFingerprint: fingerprint(config), provenance, bytes, files, dirs: dirsList.sort() }
+          world: { ...worldId }, agents: agentsM, ...(sharedNames.length ? { shared: Object.fromEntries(sharedNames.map(n => [n, { files: walks['shared:' + n].files.length, bytes: F.totalBytes(walks['shared:' + n]) }])) } : {}), agentStateVersion: camp.agentStateVersion, clock, config, configFingerprint: fingerprint(config), provenance, bytes, files, dirs: dirsList.sort() }
         m.digest = digestOf(m)
         F.atomicWriteJson(path.join(tmp, 'manifest.json'), m)
         stage('manifest', { tmp })
@@ -332,14 +338,14 @@ function createStore(opts = {}) {
     return null
   }
 
-  function checkTarget(camp, p, target, kind, agentId) {
+  function checkTarget(camp, p, target, kind, agentId, sharedName) {
     if (F.isLivePath(target)) return fail('live-path', `${kind} target ${target} is inside a live game folder`)
     if (target === root || F.isInside(root, target) || F.isInside(target, root)) return fail('invalid', `${kind} target ${target} overlaps the campaign store`)
     let st; try { st = fs.lstatSync(target) } catch { return null }
     if (st.isSymbolicLink() || !st.isDirectory()) return fail('target-not-ours', `${target} exists and is not a plain folder`)
     if (F.isEmptyDir(target)) return null
     const mk = F.readJson(path.join(target, TARGET_MARKER))
-    if (!mk || mk.campaign !== camp.id || mk.kind !== kind || (agentId && mk.agentId !== agentId)) return fail('target-not-ours', `${target} is not empty and was not restored from this ${kind === 'world' ? 'campaign\'s world' : `campaign for agent ${agentId}`}; refusing to overwrite it`)
+    if (!mk || mk.campaign !== camp.id || mk.kind !== kind || (agentId && mk.agentId !== agentId) || (sharedName && mk.sharedName !== sharedName)) return fail('target-not-ours', `${target} is not empty and was not restored from this ${kind === 'world' ? 'campaign\'s world' : `campaign for agent ${agentId}`}; refusing to overwrite it`)
     return null
   }
 
@@ -348,10 +354,11 @@ function createStore(opts = {}) {
       const targets = []                                                       // { kind, agentId, target, sub }
       if (spec.worldDir) targets.push({ kind: 'world', target: path.resolve(spec.worldDir), sub: 'world' })
       for (const [id, d] of Object.entries(spec.agents || {})) { if (!camp.agents[id]) return fail('unknown-agent', `agent ${id} is not part of campaign ${name}`); targets.push({ kind: 'agent', agentId: id, target: path.resolve(d), sub: `agents/${id}` }) }
-      if (!targets.length) return fail('invalid', 'restore needs worldDir and/or agents')
+      for (const [n, d] of Object.entries(spec.shared || {})) { if (!SHARED_NAME.test(n)) return fail('invalid', `shared folder name "${n}" is not allowed`); targets.push({ kind: 'shared', sharedName: n, target: path.resolve(d), sub: `shared/${n}` }) }
+      if (!targets.length) return fail('invalid', 'restore needs worldDir, agents and/or shared folders')
       for (const a of targets) for (const b of targets) if (a !== b && (a.target === b.target || F.isInside(a.target, b.target))) return fail('target-overlap', `${a.target} and ${b.target} overlap`)
       const rep = repair(p, camp), skipped = []                              // first finish or undo whatever an earlier crash left
-      for (const t of targets) { const r = checkTarget(camp, p, t.target, t.kind, t.agentId); if (r) return r }
+      for (const t of targets) { const r = checkTarget(camp, p, t.target, t.kind, t.agentId, t.sharedName); if (r) return r }
       const ids = targets.filter(t => t.kind === 'agent').map(t => t.agentId)
       let s = scan(p, camp)
       let cands = spec.seq != null ? s.valid.filter(c => c.seq === spec.seq) : s.valid
@@ -381,7 +388,7 @@ function createStore(opts = {}) {
             fs.copyFileSync(path.join(chosen.dir, ...k.split('/')), to)
             if (F.hashFile(to) !== chosen.manifest.files[k].sha256) throw Object.assign(new Error(`copy of ${k} does not match its hash`), { corrupt: true })
           }
-          F.atomicWriteJson(path.join(stageDir, TARGET_MARKER), { campaign: camp.id, epoch: camp.epoch, kind: t.kind, agentId: t.agentId || null, seq: chosen.seq, restoreId: id, at: new Date(now()).toISOString() })
+          F.atomicWriteJson(path.join(stageDir, TARGET_MARKER), { campaign: camp.id, epoch: camp.epoch, kind: t.kind, agentId: t.agentId || null, ...(t.sharedName ? { sharedName: t.sharedName } : {}), seq: chosen.seq, restoreId: id, at: new Date(now()).toISOString() })
           swaps.push({ target: t.target, stage: stageDir, old: fs.existsSync(t.target) ? `${t.target}.campaign-old-${id}` : null })
         }
         if (!lk.held()) throw new Error('the campaign lock was taken over while restoring')
@@ -400,7 +407,7 @@ function createStore(opts = {}) {
       clearSuspension(p)
       const m = chosen.manifest
       return { ok: true, seq: chosen.seq, clock: m.clock, config: m.config, configChanged: spec.config !== undefined && fingerprint(spec.config) !== m.configFingerprint, provenance: m.provenance, label: m.label,
-        restored: { world: !!spec.worldDir, agents: ids }, skipped, recovered: rep }
+        restored: { world: !!spec.worldDir, agents: ids, shared: targets.filter(t => t.kind === 'shared').map(t => t.sharedName) }, skipped, recovered: rep }
     })
   }
 

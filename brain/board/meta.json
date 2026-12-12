@@ -1,0 +1,9 @@
+{
+  "name": "board",
+  "version": 1,
+  "kind": "service",
+  "summary": "The world-scoped shared board (issue #462): facts, offers, requests, claims and expiring reservations that a bot publishes voluntarily to a journal the other bots of the same world can read, each record owned by the writer that published it. Off unless the runner gives the process a board folder and a writer id (BOT_BOARD_DIR, BOT_BOARD_WRITER); then bot._board is the only door. It never reads the bot's bag, memory or chests, never moves the bot, and a reservation is never permission to take anything.",
+  "requires": [],
+  "provides": ["board"],
+  "claims": []
+}

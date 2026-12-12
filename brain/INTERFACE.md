@@ -459,3 +459,11 @@ side-effect-free preflight BEFORE it scores anything; with sparse evidence or a 
 
 **Rollback (no restart):** `BRAIN_SKILLLEARN=off`, an empty `brain/state/skilllearn-off`, or `S.learn.off = true`. **Hot reload:** `skills.js` drops `brain/skilllearn/` from `require.cache` at every build and disposes the previous learner (which flushes its file).
 **Not proven:** fixtures only (no isolated-bed run yet); the estimates are not used by any step, goal or mission.
+
+## 19. The shared board (v1; issue #462, roadmap #439 R4)
+
+`brain/board` is a **service** that two or more bots of one world share through one folder: facts, offers, requests and time-limited holds (reservations of units, claims on requests), each owned by the writer that published it.
+Off unless the process has `BOT_BOARD_DIR` and `BOT_BOARD_WRITER` (the offline bed sets them in a campaign created with `--board`) and a world id (`BOT_WORLD_ID`); then `bot._board` is the only door, otherwise nothing is defined
+and a single-player bot is exactly what it was (`BOT_BOARD=0` forces off). It adds no scheduler task, no chat, no decision; nothing in the brain calls it yet. It reads the bot's clock (`bot.time.age`) and nothing else of the bot.
+Calls return `{ ok, ... }` or `{ ok: false, code, reason }`; every changing call takes `op`, a retry key (same op, same answer, nothing written twice). A hold is a note of intent and **never permission**: its answer says `permission: false`
+and `permission()` is always no; the rules in CLAUDE.md (ask first, no raiding, line of sight) are unchanged. Rules, wiring, evidence and gaps: `docs/SHARED-BOARD.md`.

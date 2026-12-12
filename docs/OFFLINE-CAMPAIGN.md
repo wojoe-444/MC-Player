@@ -10,6 +10,7 @@ the clock, the configuration and a provenance record (seed, profile, commit, ver
 Code: `tools/offline/lib/campaign.js` (the store and its API), `campaign-fs.js` (safe copy, hash, delete), `campaign-lock.js` (one writer), `campaign-identity.js` (reads
 `level.dat` and the saved player), `campaign-run.js` (a segment: resume or start, verify, save, stop request), the hooks in `lib/runner.js` and the `campaign` command in `bed.js`.
 Tests: `test/offline.campaign.test.js` (store, 25 tests) and `test/offline.campaign-run.test.js` (segments, keys, locks, CLI guards, 10 tests); both use synthetic temp folders only (no server, no Minecraft, no network).
+Shared board (issue #462): `--board` on `campaign create` gives two bots one board folder that is checkpointed with the world; see "Shared board" below and `docs/SHARED-BOARD.md`.
 Two agents (issue #461): `lib/agents.js` (roster, folders, environment isolation, memory summary, restart evidence), `lib/supervisor.js` (one process per bot, restart one) and `test/offline.agents.test.js` (18 tests, same rules: synthetic folders and fake processes only). See "Two agents in one world" below.
 
 ## Layout
@@ -24,7 +25,7 @@ Two agents (issue #461): `lib/agents.js` (roster, folders, environment isolation
     restore-intent.json                  only while a restore is swapping folders
     segment.lock, segment-open.json      one running segment (bed.js campaign run); stop-request.json = an orderly stop was asked; restart-request.json = restart one agent was asked; segments.jsonl = the log of every segment
     checkpoints/
-      000001/ manifest.json, world/..., agents/<id>/...      a finished checkpoint (renamed into place whole)
+      000001/ manifest.json, world/..., agents/<id>/..., shared/board/...      a finished checkpoint (renamed into place whole); shared/<name> only in a campaign created with --board (issue #462)
       .tmp-<seq>-<hex>/                                       a save in progress or killed
       .corrupt-000002/                                        a checkpoint that failed verification, set aside, never silently deleted
 ```
@@ -160,8 +161,21 @@ Scenario `grove-fresh-start`, legacy world (seed 7), bot Ozo, Java 21 server on 
 
 `run-cache.jsonl`, `results.jsonl` and `verdicts.jsonl` were not touched. Scoring: Ozo passed the scenario's own checks in segment 1; Smeo (an assistant on a fixed routine, no tree felling) failed the four Ozo-oriented ones, as expected: the scenario's checks are Ozo's, a role-aware scenario for Smeo is not written.
 
+## Shared board (issue #462, `--board`, two bots only)
+
+```
+bed.js campaign create NAME --scenario S --bot ozo,smeo --board
+```
+
+* The campaign's config gets `board: true` (so its fingerprint differs from the same campaign without it; campaigns without the flag are unchanged). One bot with `--board` is refused.
+* The segment makes `runs/<id>/board/` beside `bots/`, bound to the campaign's world id, with the two agents as its writers. Each bot process gets only `BOT_BOARD_DIR` and `BOT_BOARD_WRITER`; `assertBoardIsolated` runs after `assertIsolated` before any bot starts.
+* The store saves and restores it as a `shared` folder (`save({ shared: { board } })`, `restore({ shared: { board } })`), under `shared/board/` in the checkpoint: a rollback or a resume brings back the board of the same checkpoint as the world and both bots; the board lock is never checkpointed.
+* The first-moment resume check gains `board is the saved board` (sequence number, head hash and world id before any bot starts). `result.json` `campaign.board` holds the board at resume and at stop (events, head, open records, per-writer hellos and pids); a world-level check `shared board is reached by every bot and intact` is added to the two-player result.
+* Rules, evidence and gaps: `docs/SHARED-BOARD.md`. Not yet run on a real server.
+
 ## Gaps (honest list)
 
+* **Shared board (#462) is not yet proven on a server**: the runner wiring is tested through its helpers, `botEnv` and the checkpoint store only (docs/SHARED-BOARD.md, Gaps).
 * **One short smoke trial, not a soak.** Three segments of 1 to 2 minutes on one scenario and one world, one machine. Nothing yet about multi-hour campaigns, many checkpoints, retention under real sizes, the dev worlds with hills, or Smeo.
 * **Checkpoints only at the end of a segment.** A segment that dies (server crash, bot never joined, the runner killed, Walter's game opening and aborting it) loses everything since the previous checkpoint; the log names it as interrupted or aborted. Periodic checkpoints would
   need the bot stopped, `save-off` + `save-all flush`, a copy and a restart; not built.
