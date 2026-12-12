@@ -49,7 +49,7 @@ test('the observatory, end to end: approval pauses it, a missing sand source blo
   assert.equal(st.projects[0].state, 'awaiting-approval'); assert.equal(st.projects[0].awaiting[0].key, 'build-observatory')
   assert.equal(r.X.pursueGoal(), null, 'paused: no goal for pursue')
   // Walter says yes (the approvals file a human writes)
-  w.approvals['build-observatory'] = 'granted'; st = settle(r)
+  w.approvals['build-observatory'] = { status: 'granted', scope: st.projects[0].awaiting[0].scope }; st = settle(r)
   assert.equal(st.projects[0].state, 'blocked'); assert.equal(st.nodes.sand.state, 'blocked'); assert.match(st.nodes.sand.why, /no known way to get sand/)
   assert.equal(st.nodes.glass.state, 'waiting'); assert.equal(st.nodes.fuel.state, 'ready')
   assert.deepEqual(r.X.pursueGoal(), ['coal', 2], 'blocked on one branch is not stalled on all: the coal for smelting is still sourced')
@@ -183,6 +183,10 @@ test('approvals are read from a file a human writes: scoped, and a denial blocks
   const f = path.join(r.dir, 'project-approvals.json')
   let st = settle(r); assert.equal(st.nodes.observatory.state, 'awaiting-approval')
   const scope = st.projects[0].awaiting[0].scope
+  for (const unscoped of ['granted', { status: 'granted' }]) {
+    fs.writeFileSync(f, JSON.stringify({ 'build-observatory': unscoped }))
+    assert.equal(settle(r).nodes.observatory.state, 'awaiting-approval')
+  }
   fs.writeFileSync(f, JSON.stringify({ 'build-observatory': { status: 'granted', scope: 'some-other-plan' } })); st = settle(r)
   assert.equal(st.nodes.observatory.state, 'awaiting-approval', 'an approval for a different plan is not this one')
   fs.writeFileSync(f, JSON.stringify({ 'build-observatory': { status: 'granted', scope } })); st = settle(r)

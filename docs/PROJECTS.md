@@ -72,10 +72,10 @@ that branch. See Table 1.
 ### Approval and autonomy
 
 * **Approvals are read, never made.** A node that digs or places carries `approval: { key }`. Approval comes from the human's request when the project is created (`approved: [...]`), from
-  `brain/state/project-approvals.json` (a human writes it; `granted`, `denied` or `{ status, scope }`), or from `grant()` on a human's word. A model, a score, a garbled file or "pending" is **not** an approval.
+  `brain/state/project-approvals.json` (a human writes it; `denied` or `{ status: "granted", scope }` using the exact scope shown in status), or from `grant()` on a human's word. A model, a score, a garbled file or "pending" is **not** an approval.
 * **A project awaiting approval is paused as a whole, from its first leaf.** It offers nothing, not even gathering, because gathering for something nobody agreed to is the same presumption as building it
   (`awaiting-approval`, listed with key and scope in `status()` so the driver or the dashboard can ask Walter; the layer itself never speaks, chats or asks).
-* **An approval is for one plan.** It carries a scope (a hash of the node, its site and how it is done). A replan that moves the build elsewhere makes the old approval lapse and the project asks again.
+* **An approval is for one plan.** A file denial overrides a stored grant. It carries a scope (a hash of the node, its site and how it is done). A replan that moves the build elsewhere makes the old approval lapse and the project asks again.
 * **A denial blocks** the project and names who can change it (`who: human`).
 * **The bot may say no.** `decline(project, reason)` needs a reason and is final for that project (CLAUDE.md: collaboration, not command); `pause` and `resume` are free. A declined project holds nothing.
 * **Survival, sleep and free time are not in the graph's hands.** The graph only answers when pursue's step has already been picked; `P.next(..., { quiet: false })` offers nothing. The whimsy slot is not touched.

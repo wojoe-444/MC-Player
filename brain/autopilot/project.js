@@ -214,7 +214,11 @@ function addProject(g, spec, now) {
   if (depthOf(next.nodes, spec.root) > LIMITS.depth) return { ok: false, why: 'deeper than ' + LIMITS.depth }
   const t = now || 0
   const approved = {}
-  for (const k of Array.isArray(spec.approved) ? spec.approved : []) if (typeof k === 'string' && KEY_RE.test(k)) approved[k] = { by: cut(spec.approvedBy || 'walter', 30), scope: null, at: t }
+  const keys = new Set(Array.isArray(spec.approved) ? spec.approved : [])
+  for (const id of closure(next, spec.root)) {
+    const node = next.nodes[id]
+    if (node.approval && keys.has(node.approval.key)) approved[node.approval.key] = { by: cut(spec.approvedBy || 'walter', 30), scope: scopeOf(node), at: t }
+  }
   const p = normProject(spec.id, { root: spec.root, title: spec.title, origin: spec.origin, why: spec.why, priority: spec.priority, createdAt: t, status: 'active', approved, owner: spec.owner, agents: spec.agents }, next.nodes)
   if (!p) return { ok: false, why: 'bad project' }
   next.projects[spec.id] = p
@@ -325,9 +329,10 @@ function evaluate(g, probe, opt = {}) {
   const approvalOf = (n) => {
     const owner = projects.find(p => p.approved[n.approval.key] && closure(g, p.root).includes(n.id))
     const rec = owner && owner.approved[n.approval.key]
-    if (rec && (!rec.scope || rec.scope === scopeOf(n))) return 'granted'
     const a = probe.approval ? probe.approval(n.approval.key, scopeOf(n)) : 'unknown'
-    return a === 'granted' || a === 'denied' || a === 'pending' ? a : 'unknown'
+    if (a === 'denied') return 'denied'
+    if (rec && rec.scope === scopeOf(n)) return 'granted'
+    return a === 'granted' || a === 'pending' ? a : 'unknown'
   }
   for (const id of order) {
     const n = g.nodes[id], d = detail[id]
@@ -433,6 +438,7 @@ function grant(g, pid, key, by, scope, now) {
   const next = clone(g), p = next.projects[pid]
   if (!p || TERMINAL.has(p.status)) return { ok: false, why: 'no live project ' + pid }
   if (!KEY_RE.test(key || '')) return { ok: false, why: 'bad approval key' }
+  if (!scope) return { ok: false, why: 'approval needs a project scope' }
   p.approved[key] = { by: cut(by || 'walter', 30), scope: scope || null, at: now || 0 }
   return { ok: true, graph: next }
 }

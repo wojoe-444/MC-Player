@@ -121,8 +121,8 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     const t = now()
     if (t - apprAt > 2000) { apprAt = t; try { appr = deps.approvals ? deps.approvals() : (readJson(api.statePath('project-approvals.json'), {}) || {}) } catch { appr = {} } }
     const e = appr[key]
-    if (e === 'granted' || e === 'denied') return e
-    if (P.isObj(e) && (e.status === 'granted' || e.status === 'denied')) return e.status === 'granted' && e.scope && e.scope !== scope ? 'pending' : e.status
+    if (e === 'denied') return e
+    if (P.isObj(e) && (e.status === 'granted' || e.status === 'denied')) return e.status === 'granted' && e.scope !== scope ? 'pending' : e.status
     return e === 'pending' ? 'pending' : 'unknown'
   }
   // the structure of a build (is it complete, how far along), with interruption tracked by this layer: a build that was part way when the checkpoint was written, or that has not moved for

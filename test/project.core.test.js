@@ -236,3 +236,14 @@ test('the joint interface: exclusive claims, recovery when an agent leaves, hand
   const c = P.finish(at2, 'mining-base', 'cancelled', 'both agreed', 30).graph
   assert.deepEqual(c.claims, {}); assert.deepEqual(ev(c, w).alloc.byItem, {}); assert.deepEqual(Object.keys(c.nodes), [])
 })
+
+test('request approvals are bound to the original site and yield to a later denial', () => {
+  const g = graphOf(['observatory'], { observatory: { site: [10, 64, 20], approved: ['build-observatory'] } })
+  const w = world({ bag: { glass: 12, oak_planks: 8, cobblestone: 40 } })
+  assert.equal(ev(g, w).states.observatory.state, 'ready')
+  w.approvals['build-observatory'] = 'denied'
+  assert.equal(ev(g, w).states.observatory.state, 'blocked')
+  delete w.approvals['build-observatory']
+  const moved = P.replan(g, {}, () => ({ via: 'build', site: { pos: [200, 64, 300] }, assumes: {} })).graph
+  assert.equal(ev(moved, w).states.observatory.state, 'awaiting-approval')
+})
