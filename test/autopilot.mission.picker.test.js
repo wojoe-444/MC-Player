@@ -461,3 +461,21 @@ test('the way home from the mine goes up the shaft first, then to the bed, and t
     assert.equal(r.mission.status().history.slice(-1)[0].status, 'done')
   } finally { r.close() }
 })
+
+test('campaign epoch overrides identical seeds and home coordinates on restart', async () => {
+  const a = rig({ pid: 1 })
+  a.api.worldId = 'campaign:abc:1'
+  try {
+    a.on()
+    a.mission.begin('iron-expedition')
+    await a.play(T0 + 4 * MIN)
+    assert.equal(a.file().missions[0].world, 'campaign:abc:1')
+  } finally { a.close() }
+  const b = rig({ dir: a.dir, clock: a.clock, pid: 2 })
+  b.api.worldId = () => 'campaign:abc:2'
+  try {
+    b.on()
+    b.G.pick()
+    assert.equal(b.mission.status().revalidation.discarded[0].why, 'another world')
+  } finally { b.close() }
+})

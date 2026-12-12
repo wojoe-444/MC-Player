@@ -133,7 +133,7 @@ async function compareRun({ candidate, baseline, list, repeat, why = 'by hand', 
     scenarios: list.map(s => s.name), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, reason: why, pairing: { planned: pairing.planned, complete: pairing.complete, incomplete: pairing.incomplete, cells: pairing.cells },
     table: Sc.compareTable(cand, base, v) + '\n\nPairing: ' + Pr.summary(pairing) }
   // Only standard complete comparisons may influence the automatic deployer.
-  const standard = worlds.length === 1 && worlds[0].set === 'legacy' && opt('bot', 'ozo') === 'ozo' &&
+  const standard = !Object.keys(M.experimentFlags()).length && worlds.length === 1 && worlds[0].set === 'legacy' && opt('bot', 'ozo') === 'ozo' &&
     Number(opt('scale', 1)) === 1 && !flag('bot-random-seed') && !flag('ignore-world')
   if (standard && pairing.complete > 0 && !pairing.incomplete.length && cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
   return { status: v.verdict === 'worse' ? 'worse' : 'ok', verdict: v.verdict, ...rec, candidateSuite: cand, baselineSuite: base }
