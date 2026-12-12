@@ -152,11 +152,21 @@ module.exports = function makeMining(S, api, log) {
       // a spawner in sight is written down; a tunnel never goes on toward one (st from the plan via M.st)
       if (M.st) { S.noteSpawners(M.st); if (S.nearSpawner(M.st, bot.entity.position, 12)) { reason = 'spawner'; break } }
       if (S.freeSlots() <= 2) { reason = 'full'; break }
+      if (floor && S.flo(bot.entity.position).y !== floor.shaft.bottom[1]) {
+        S.stopMoving()
+        return { len: done, mined, reason: 'floor-discontinuity', plugged }
+      }
       { const hs = S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
         if (hs.length || bot.health < 12) { const r = await M.defend(hs); if (r === 'sealed') {
           const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !protectedWall(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
       const p = S.flo(bot.entity.position)
       const c0 = p.offset(dx, 0, dz), c1 = p.offset(dx, 1, dz)
+      // A terminal recess stays terminal even after history eviction or
+      // interruption. Never resume a branch down in it or bridge across it.
+      if (floor && (p.y !== floor.shaft.bottom[1] || !floorOk(c0))) {
+        S.stopMoving()
+        return { len: done, mined, reason: 'floor-discontinuity', plugged }
+      }
       if (protectedWall(c0) || protectedWall(c1)) { reason = 'ladder-support'; break }
       const b0 = S.block(c0), b1 = S.block(c1)
       if (!b0 || !b1) { reason = 'unloaded'; break }
@@ -171,15 +181,21 @@ module.exports = function makeMining(S, api, log) {
       let r = await S.clearCell(c1); if (r !== 'ok') { reason = 'clear-' + r; break }
       r = await S.clearCell(c0); if (r !== 'ok') { reason = 'clear-' + r; break }
       if (floor && onPickup && onView) {
+        if (!floorOk(c0) || !S.flo(bot.entity.position).equals(p)) {
+          S.stopMoving()
+          return { len: done, mined, reason: 'floor-discontinuity', plugged }
+        }
         const ore = S.block(c0.offset(0, -1, 0))
         if (/^(deepslate_)?iron_ore$/.test(ore?.name) && S.canSee(ore)) {
           onView(ore, true)
           const event = { key: S.key(ore.position) }
           floor.events.push(event)
-          await require('./floor-iron')(S, M.LD, floor.shaft, p, ore, stop, event)
+          if (ore.position.y < minY) event.reason = 'minY'
+          else await require('./floor-iron')(S, M.LD, floor.shaft, p, ore, stop, event)
           onPickup()
-          // Never walk onward from the lower cell or chase loose drops.
-          if (event.attempted || stop?.()) return { len: done, mined: mined + Number(!!event.cut), reason: 'floor-' + event.reason, plugged }
+          // A deferral must not fall through to the ordinary walk or pickup.
+          S.stopMoving()
+          return { len: done, mined: mined + Number(!!event.cut), reason: 'floor-' + event.reason, plugged }
         }
       }
       if (!floorOk(c0)) { const f = await M.fill(c0.offset(0, -1, 0)); if (!f) { reason = 'nofloor'; break } }

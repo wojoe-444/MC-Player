@@ -48,49 +48,115 @@ module.exports = async function floorIron (S, LD, shaft, stance, ore, stop, even
     }
     if (!stable(S.block(q.offset(0, 3, 0)))) return 'roof'
   }
-  function readiness () {
+  // Record the actual decision inputs, independent of the sample clock.
+  // Fixed phase names keep even a stalled correction bounded.
+  function snapshot () {
+    const { position: p, velocity: u, onGround } = bot.entity
+    return { x: p.x - stance.x - 0.5, y: p.y - stance.y, z: p.z - stance.z - 0.5,
+      onGround, vx: u?.x, vz: u?.z }
+  }
+  const still = s => Math.hypot(s.vx ?? 0, s.vz ?? 0) < 0.01
+  function safe () {
     S.check()
     if (!Number.isFinite(S.stepDeadline) || S.stepDeadline - Date.now() < 165000 || stop?.()) return 'reserve'
     if (S.freeSlots() <= 4 || bot.food <= 8 || bot.health < 14 || S.hostilesNear(8).length) return 'unsafe'
-    if (!at(stance) || Math.abs(dx) + Math.abs(dz) !== 1 || q.y !== stance.y - 1) return 'stance'
+    if (Math.abs(dx) + Math.abs(dz) !== 1 || q.y !== stance.y - 1) return 'geometry'
+    if (S.zoneRefuses(q) || S.inZone?.(q) === false || S.inZone?.(stance) === false ||
+        S.noDigAt(q, ore.name) || S.isEstablished(ore) || S.inProjectField?.() ||
+        LD.rooms().some(({ box: b }) => !b || (q.x >= b.x0 && q.x <= b.x1 && q.y >= b.y0 && q.y <= b.y1 && q.z >= b.z0 && q.z <= b.z1))) return 'protected'
     return route()
   }
-  function guard () {
-    const reason = readiness()
+  function guard (adjust = false) {
+    const s = snapshot()
+    if (!s.onGround) return 'airborne'
+    if (!(Math.abs(s.y) < 0.01)) return 'height'
+    if (!(Math.hypot(s.x, s.z) < 0.45)) return 'outside-arrival'
+    if (!adjust && !still(s)) return 'moving'
+    const reason = safe()
     if (reason) return reason
     if (!/^(deepslate_)?iron_ore$/.test(ore.name) || S.block(q)?.name !== ore.name ||
         !S.inReach(ore) || !S.canSee(ore) || !S.firstHit(q)?.position.equals(q)) return 'sight'
-    if (S.zoneRefuses(q) || S.noDigAt(q, ore.name) || S.isEstablished(ore) || S.inProjectField?.() ||
-        LD.rooms().some(({ box: b }) => !b || (q.x >= b.x0 && q.x <= b.x1 && q.y >= b.y0 && q.y <= b.y1 && q.z >= b.z0 && q.z <= b.z1)) ||
-        !S.canHarvest(ore)) return 'protected-or-tool'
+    if (!S.canHarvest(ore)) return 'tool'
+    if (!adjust && !at(stance)) return 'offset'
   }
 
   S.stopMoving()
   await S.wait(250)
+  event.arrival = snapshot()
   event.reason = guard()
+  event.arrival.reason = event.reason || 'ready'
+  if (event.reason === 'offset') {
+    // One short sneaking approach, aimed only at this cell's center.
+    event.centerTicks = 0
+    try {
+      await bot.lookAt(stance.offset(0.5, 1.6, 0.5), true)
+      for (; event.centerTicks < 8; event.centerTicks++) {
+        event.reason = guard(true)
+        if (event.reason) { event.invalidated = snapshot(); break }
+        const s = snapshot()
+        if (s.x * event.arrival.x + s.z * event.arrival.z <= 0 || (!event.centerTicks && !still(s))) {
+          event.reason = 'displaced'
+          event.invalidated = s
+          break
+        }
+        if (Math.hypot(s.x, s.z) < 0.15) break
+        bot.setControlState('sneak', true)
+        bot.setControlState('forward', true)
+        await S.wait(50)
+      }
+    } finally { S.stopMoving() }
+    await S.wait(350)
+    event.centered = snapshot()
+    event.reason ||= guard()
+  }
   if (event.reason) return
   const raw = S.count('raw_iron')
   event.attempted = true
   const dug = await S.digBlock(ore, { beforeDig: () => {
-    event.reason = guard()
-    return !event.reason && !!ore.harvestTools?.[bot.heldItem?.type]
+    event.beforeDig = snapshot()
+    event.reason = guard() || (!ore.harvestTools?.[bot.heldItem?.type] ? 'held-tool' : undefined)
+    return !event.reason
   } })
   await S.wait(650)
   const empty = () => /^(air|cave_air)$/.test(S.block(q)?.name)
   if (!dug || !empty()) { event.reason ||= 'dig-failed'; return }
   event.cut = true
-  const walk = async p => {
-    await S.goto(new S.goals.GoalBlock(p.x, p.y, p.z), { dig: false, escalate: false, ms: 5000, maxMs: 5000 })
-    S.stopMoving()
-    await S.wait(350)
+
+  // The general planner can refuse a jump with only two blocks above
+  // the landing. Walk into the enclosed step and jump directly back.
+  function path () {
+    const s = snapshot(), along = s.x * dx + s.z * dz
+    if (!(along >= -0.45 && along <= 1.25 && Math.abs(s.x * dz - s.z * dx) < 0.25 &&
+        s.y >= -1.01 && s.y <= 0.21)) return 'off-step'
+    return safe() || (!empty() ? 'step-blocked' : undefined)
   }
-  if (S.count('raw_iron') === raw) {
-    event.reason = readiness()
-    if (event.reason) return
-    await walk(q)
-    if (!at(stance) && !route() && empty() && S.flo(bot.entity.position).equals(q)) await walk(stance)
+  async function cross (back) {
+    try {
+      await bot.lookAt((back ? stance : q).offset(0.5, 1.6, 0.5), true)
+      if (!still(snapshot()) || (back
+        ? !bot.entity.onGround || !S.flo(bot.entity.position).equals(q) || Math.abs(snapshot().y + 1) >= 0.01
+        : !at(stance))) return 'displaced'
+      for (let i = 0; i < 24; i++) {
+        const failure = path()
+        if (failure) { event.invalidated = snapshot(); return failure }
+        const s = snapshot(), along = s.x * dx + s.z * dz
+        if (back ? along < 0.38 : along > 0.9) break
+        bot.setControlState('jump', back && i === 0)
+        bot.setControlState('forward', true)
+        await S.wait(50)
+      }
+    } finally { S.stopMoving() }
+    await S.wait(500)
+    return path()
+  }
+  if (S.count('raw_iron') === raw && at(stance) && still(snapshot())) {
+    event.reason = await cross(false)
+    event.step = snapshot()
+    if (!event.reason && bot.entity.onGround && Math.abs(event.step.y + 1) < 0.01 &&
+        S.flo(bot.entity.position).equals(q)) event.reason = await cross(true)
   }
   event.raw = S.count('raw_iron') - raw
-  event.back = at(stance) && !route()
-  event.reason = !event.back ? 'return-unverified' : event.raw > 0 ? 'recovered' : 'no-pickup'
+  event.returned = snapshot()
+  event.back = at(stance) && still(event.returned) && !path()
+  event.reason ||= !event.back ? 'return-unverified' : event.raw > 0 ? 'recovered' : 'no-pickup'
 }

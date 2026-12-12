@@ -11,7 +11,7 @@ function fixture () {
   const blocks = new Map(), set = (p, name) => blocks.set(String(p), name)
   set(q, ore.name)
   for (let x = 0; x <= 4; x++) for (const y of [20, 21]) set(v(x, y, 0), x ? 'air' : 'ladder')
-  const event = {}, walks = []
+  const event = {}
   let raw = 0, digs = 0
   const S = {
     bot: { entity: { onGround: true, position: stance.offset(0.5, 0, 0.5) }, food: 20, health: 20, heldItem: { type: 1 } },
@@ -29,31 +29,24 @@ function fixture () {
       set(q, 'air')
       return true
     },
-    goals: { GoalBlock: Vec3 },
-    goto (p, opts) {
-      assert.equal(opts.dig, false)
-      assert.equal(opts.escalate, false)
-      walks.push(p)
-      if (p.equals(q)) raw++
-      if (!S.stuck || p.equals(q)) S.bot.entity.position = p.offset(0.5, 0, 0.5)
-    }
   }
-  return { S, LD, q, stance, set, walks, shaft, event, digs: () => digs,
+  return { S, LD, q, stance, set, shaft, event, digs: () => digs,
     run: () => recover(S, LD, shaft, stance, ore, () => false, event) }
 }
 
 test('cut from beside a terminal step, collect and walk back', async () => {
-  const f = fixture()
+  const f = moving(0)
   await f.run()
   assert.equal(f.digs(), 1)
-  assert.deepEqual(f.walks, [f.q, f.stance])
+  assert.equal(f.event.centerTicks, undefined)
   assert.equal(f.event.reason, 'recovered')
   assert.equal(f.event.raw, 1)
 })
 
 test('inventory alone cannot verify return', async () => {
-  const f = fixture()
-  f.S.stuck = true
+  const f = moving(0)
+  const control = f.S.bot.setControlState
+  f.S.bot.setControlState = (k, value) => { if (!f.landed) control(k, value) }
   await f.run()
   assert.equal(f.event.raw, 1)
   assert.equal(f.event.reason, 'return-unverified')
@@ -81,5 +74,116 @@ for (const [why, change] of Object.entries({
   await f.run()
   assert.equal(f.digs(), 0)
   assert.ok(f.event.reason)
-  assert.deepEqual(f.walks, [])
+  assert.equal(f.event.centerTicks, undefined)
+})
+
+// Full blocks, two-high roof, real collision and momentum. Pickup alone is synthetic.
+function moving (offset, speed = 0) {
+  const f = fixture(), { S, stance, q } = f, { bot } = S
+  const data = require('minecraft-data')('1.21.6')
+  const Block = require('prismarine-block')('1.21.6')
+  const { Physics, PlayerState } = require('prismarine-physics')
+  const world = { getBlock (p) {
+    const name = S.block(p.floored()).name
+    const b = Block.fromStateId(data.blocksByName[name].defaultState, 0)
+    b.position = p.floored()
+    return b
+  } }
+  const physics = Physics(data, world)
+  bot.version = '1.21.6'
+  bot.inventory = { slots: [] }
+  Object.assign(bot.entity, { position: stance.offset(0.5 + offset, 0, 0.64), velocity: v(speed, 0, 0), yaw: 0, pitch: 0, effects: {} })
+  bot.controlState = {}
+  bot.lookAt = async p => {
+    const d = p.minus(bot.entity.position)
+    bot.entity.yaw = Math.atan2(-d.x, -d.z)
+  }
+  bot.setControlState = (k, value) => { bot.controlState[k] = value }
+  S.stopMoving = () => { bot.controlState = {} }
+  S.goto = () => assert.fail('no pathfinding')
+  S.count = () => Number(!!f.landed)
+  S.wait = ms => {
+    for (let i = 0; i < ms; i += 50) {
+      physics.simulatePlayer(new PlayerState(bot, { forward: false, back: false, left: false, right: false, ...bot.controlState }), world).apply(bot)
+      const p = bot.entity.position
+      if (!f.digs()) assert.ok(p.floored().equals(stance), p.toString())
+      if (bot.entity.onGround && p.floored().equals(q)) f.landed = true
+      f.tick?.()
+    }
+  }
+  S.before = () => {
+    const p = bot.entity.position
+    assert.ok(bot.entity.onGround && Math.abs(p.x - 3.5) < 0.19 && Math.abs(p.z - 0.5) < 0.19)
+  }
+  return f
+}
+
+for (const [offset, speed] of [[-0.23, 0], [-0.4, 0.067], [0.25, 0.03]]) {
+  test('settle, cut and jump back under a low roof from ' + offset, async () => {
+    const f = moving(offset, speed)
+    await f.run()
+    assert.equal(f.event.reason, 'recovered', JSON.stringify(f.event))
+    assert.ok(Math.abs(f.event.arrival.x) > 0.19 && f.event.centerTicks <= 8)
+    assert.ok(f.landed && f.event.back)
+    assert.deepEqual(f.S.bot.controlState, {})
+  })
+}
+
+test('loss of sight during adjustment stops controls and prevents the cut', async () => {
+  const f = moving(-0.3)
+  f.tick = () => { if (f.S.bot.controlState.forward) f.S.canSee = () => false }
+  await f.run()
+  assert.equal(f.event.reason, 'sight')
+  assert.equal(f.event.centerTicks, 1)
+  assert.equal(f.digs(), 0)
+  assert.deepEqual(f.S.bot.controlState, {})
+})
+
+test('no correction outside arrival radius or with unsafe scope', async () => {
+  for (const offset of [-0.46, -0.23]) {
+    const f = moving(offset)
+    f.S.inZone = () => false
+    await f.run()
+    assert.equal(f.event.reason, offset === -0.46 ? 'outside-arrival' : 'protected')
+    assert.equal(f.event.centerTicks, undefined)
+    assert.equal(f.digs(), 0)
+  }
+})
+
+test('re-entering a cut branch stops before clearing, filling or chasing drops', async () => {
+  const f = moving(0)
+  await f.run()
+  const M = require('../brain/autopilot/mining')(f.S, {}, () => {})
+  f.S.solid = b => b.name !== 'air'
+  for (const p of [f.stance, f.q]) {
+    f.S.bot.entity.position = p.offset(0.5, 0, 0.5)
+    const result = await M.tunnel(0, 12, { floor: { shaft: f.shaft } })
+    assert.equal(result.reason, 'floor-discontinuity')
+  }
+})
+
+test('aborting a correction releases both controls', async () => {
+  const f = moving(-0.3)
+  f.tick = () => { if (f.S.bot.controlState.forward) throw Error('Abort') }
+  await assert.rejects(f.run(), /Abort/)
+  assert.deepEqual(f.S.bot.controlState, {})
+  assert.equal(f.digs(), 0)
+})
+
+test('a blocked route during collection cancels movement immediately', async () => {
+  const f = moving(-0.23)
+  f.tick = () => { if (f.digs() && f.S.bot.controlState.forward) f.set(v(1, 21, 0), 'stone') }
+  await f.run()
+  assert.equal(f.event.reason, 'return-path')
+  assert.equal(f.event.back, false)
+  assert.deepEqual(f.S.bot.controlState, {})
+})
+
+test('a stalled correction cannot relax the final stance test', async () => {
+  const f = moving(-0.23)
+  f.S.bot.setControlState = () => {}
+  await f.run()
+  assert.equal(f.event.centerTicks, 8)
+  assert.equal(f.event.reason, 'offset')
+  assert.equal(f.digs(), 0)
 })
