@@ -309,6 +309,13 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (pick && pick.id === 'retry-explore' && pick.for && (leafSteps.includes(pick.for) || treeSteps.has(pick.for))) { activate(root, leaf); return pick }
     if (!pick && serving) { activate(root, leaf); return serving }
     if (!pick) { const home = retEx && !cargo && homeStep(); if (home) { activate(root, leaf); return home } return maybeHold(root, leaf, leafSteps, t) || null }
+    // A successful branch cools for one second. Recheck after that gap
+    // before spending an incidental turn that can take minutes away from the shaft.
+    if (root.trip?.stage === 'extract' && leaf === root && G.lastStep === 'iron' &&
+        G.fails.iron === 0 && G.cool.iron - t <= 1000) {
+      const hold = maybeHold(root, leaf, leafSteps, t)
+      if (hold) return hold
+    }
     // 4. an incidental step has won the pick: it gets its turn, or the mission goes on
     const reserve = reserveHit(root, leaf, pick.id)
     const verdict = reserve ? { ok: false, rule: 'reserve', why: reserve } : ledger.consider(pick.id)
