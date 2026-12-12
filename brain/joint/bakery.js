@@ -1,7 +1,8 @@
 'use strict'
 const fs = require('fs')
 const { randomBytes } = require('crypto')
-const { plan, bid, split, phases, project } = require('./plan')
+const { plan, bid, split, phases, project, footprint } = require('./plan')
+const field = require('./farm')
 const act = require('./actions')
 
 const topic = 'joint.bakery'
@@ -21,6 +22,7 @@ function install(api, engine) {
   const players = Object.keys(must(board.summary()).writers).sort()
   const proposal = plan({ ...config(), players })
   const { id, scope } = proposal
+  const cells = footprint(scope)
   const me = board.writer
   const site = players[0] + '/' + id
   const read = () => must(board.view({ topic, includeDead: true }))
@@ -33,11 +35,22 @@ function install(api, engine) {
   function approved() {
     if (!fs.existsSync(path)) return false
     const cfg = config()
+    if (scope.farm) {
+      const zone = statePath('zone.json')
+      if (fs.existsSync(zone)) {
+        const { workZone, noDig = [] } = JSON.parse(fs.readFileSync(zone, 'utf8'))
+        if (!Object.values(cells).every(([x, , z]) => {
+          const distance = c => Math.hypot(x - c.x, z - c.z)
+          return (!workZone || distance(workZone) <= workZone.r) && noDig.every(c => distance(c) > c.r)
+        })) return false
+      }
+    }
     return cfg.approved === id && scope.world === board.world && plan({ ...cfg, players }).id === id
   }
   function available(ctx) {
     const time = bot.time?.timeOfDay
     return !stopped && !ctx.aborted && Number.isFinite(time) && (time < 2000 || time > 9000) &&
+      (!scope.farm || (!bot._nearMobFarm?.() && bot.heldItem?.name !== 'lava_bucket')) &&
       !api.safehand?.holdingLava?.() && bot.game?.dimension === scope.dimension &&
       bot.health >= 14 && bot.food > 14 && !!bot._memory?.experience?.promise && !bot.isSleeping && !bot._combat?.engaged?.() && !api.reflexes?.heldByOther?.('hands', topic)
   }
@@ -49,16 +62,19 @@ function install(api, engine) {
     const closed = new Set(v.records.filter(r => r.kind === 'fact' && /\.(stop|inspect)$/.test(r.id))
       .map(r => r.id.split('/')[1].split('.')[0]))
     return v.records.find(r => r.kind === 'offer' && r.status === 'open' && !closed.has(r.body.id) &&
-      Object.values(r.body.pos).some(a => Object.values(scope.pos).some(b => b.every((n, i) => n === a[i]))))?.id === site
+      Object.values(r.body.pos).some(a => Object.values(cells).some(b => b.every((n, i) => n === a[i]))))?.id === site
   }
   async function step(ctx) {
     const v = read()
     const bids = Object.fromEntries(players.map(w => [w, get(v, w, 'bid')?.body]))
     const roles = players.every(w => bids[w]) && split(players, bids)
-    const jobs = roles && phases(roles)
+    const jobs = roles && phases(roles, scope)
+    const jobFor = key => field.task(scope, key, jobs[key] === roles.baker)
     const receipt = key => {
       const fact = get(v, jobs[key], key)
-      if (fact && !act.validate(key, scope.pos, fact.body)) throw Error('invalid receipt for ' + key)
+      if (!fact) return
+      const job = jobFor(key)
+      if (!(job.station ? act.validate(job.station, scope.pos, fact.body) : field.validate(job, fact.body))) throw Error('invalid receipt for ' + key)
       return fact
     }
     const record = v.records.find(r => r.id === site)
@@ -82,7 +98,7 @@ function install(api, engine) {
     }
     const stop = cancelled(v)
     if (stop) return end('cancelled', get(v, stop, 'stop').body.why)
-    if (jobs && !phase) return end('done', 'crafted one bread from transferred wheat', receipt('inspect').createdAt)
+    if (jobs && !phase) return end('done', scope.farm ? 'verified ' + scope.bread + ' farm batches' : 'crafted one bread from transferred wheat', receipt('inspect').createdAt)
     if (!approved()) return bids[me] ? end('cancelled', 'scope revoked') : { id, state: 'awaiting approval' }
     const cfg = config()
     if (cfg.willing !== true || !engine.status().enabled) return end('declined', 'I am unavailable for this job')
@@ -101,7 +117,7 @@ function install(api, engine) {
     }
     if (!players.every(w => get(v, w, 'agree')?.body.supplier === roles.supplier && get(v, w, 'agree')?.body.baker === roles.baker)) return { id, state: 'awaiting agreement' }
     if (!record) {
-      if (me === players[0]) must(board.offer({ lid: id, item: 'bakery_site', common: true, quantity: 1, op: id, topic, body: { id, pos: scope.pos }, ttl }))
+      if (me === players[0]) must(board.offer({ lid: id, item: 'bakery_site', common: true, quantity: 1, op: id, topic, body: { id, pos: cells }, ttl }))
       return { id, state: 'reserving' }
     }
     if (!exclusive(v)) return end('cancelled', 'overlapping site')
@@ -119,16 +135,26 @@ function install(api, engine) {
       }
       guard()
       const key = 'start.' + phase
-      const proof = await act({
-        bot, phase, pos: scope.pos, file: statePath(id + '.' + phase + '.json'),
+      const job = jobFor(phase)
+      if (scope.farm) await field.approach(bot, job.stand, guard)
+      guard()
+      const perform = job.station ? act : field.work
+      const proof = await perform({
+        bot, job, scope, phase: job.station, pos: scope.pos, file: statePath(id + '.' + phase + '.json'),
         guard, started: !!get(v, me, key), begin: () => post(key, { node }),
+        toolSpare: k => engine.spare(k) >= 1,
         spare: k => engine.never(k) ? 0 : engine.spare(k)
       })
       guard()
+      if (!proof) {
+        revisit = v.clock + 600
+        return { id, state: 'growing', phase, revisit }
+      }
       post(phase, proof)
       return { id, state: 'verified', phase, proof }
     } finally { board.release({ hold, op: lid + '.release' }) }
   }
+  let revisit = 0
   const terminal = () => ['cancelled', 'declined', 'done'].includes(status.state)
   async function run(ctx) {
     if (busy || terminal() || !available(ctx)) return status
@@ -139,7 +165,7 @@ function install(api, engine) {
     return status
   }
   scheduler.routine({ name: topic, priority: 10, idleOnly: true, intervalMs: 5000, defaultEnabled: true,
-    due: () => !terminal() && available({}) && scheduler.idle(), make: () => ({ outdoor: true, run }) })
+    due: () => !terminal() && available({}) && scheduler.idle() && (!revisit || bot.time.age >= revisit || !fs.existsSync(path)), make: () => ({ outdoor: true, run }) })
   return { status: () => status, stop() { stopped = true } }
 }
 module.exports = { install }
