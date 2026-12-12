@@ -24,7 +24,8 @@ test('the original cycle starves iron, three interventions change the actual pic
   assert.deepEqual(r.ranked.map(x => x.arm), ['substitute', 'defer', 'reroute'])
   for (const [i, a] of r.ranked.entries()) {
     assert.equal(a.wins, 3)
-    assert.equal(a.verdict, 'simulated improvement')
+    assert.equal(a.verdict, 'simulated milestone gain')
+    assert.deepEqual(a.postMilestone, { observed: 3, recurrences: 3, unknown: 0 })
     assert.deepEqual(a.runs.map(x => x.seed), seeds)
     assert.ok(a.runs.every(x => x.first === ['retrieve', 'iron', 'revisit'][i] && x.reachedHorizon && !x.leaks))
     assert.ok(a.completionMs[0] < a.completionMs[1])
@@ -45,6 +46,8 @@ test('stopping retries alone earns nothing, absent tool screens the mine, person
   assert.ok(r.skipped[0].eliminated.some(x => x.reasons.includes('missing-tool')))
   const [stock, wait] = r.ranked
   assert.equal(stock.completed, 3)
+  assert.equal(stock.postMilestone.recurrences, 3)
+  assert.match(stock.explanation, /returned after pickup/)
   assert.equal(wait.symptomRepeats, 0)
   assert.equal(wait.completed, 0)
   assert.equal(wait.verdict, 'inconclusive')
@@ -110,6 +113,7 @@ test('late rewards are censored, mixed wins, excess failures and reserve breache
   const run = () => score(scenario, oracle.symptom, replay, 1, 'retrieve')
   const win = run()
   assert.equal(win.complete, true)
+  assert.equal(win.recurred, null, 'a last-instant pickup has no follow-up evidence')
   row.ms++
   const late = run()
   assert.equal(late.complete, false)

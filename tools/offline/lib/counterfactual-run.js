@@ -39,13 +39,16 @@ function score(scenario, symptom, replay, seed, skill) {
   // #466 finishes an in-flight step. Never award its effects beyond the deadline.
   const rows = replay.ledger.filter(r => r.t + r.ms <= horizonMs)
   const goal = steps.find(s => s.id === symptom.goal)
-  const symptomSeen = measure(symptom, rows, goal ? { goalDue: r => dueOnRow(goal, r) } : {}).present
+  const ctx = goal ? { goalDue: r => dueOnRow(goal, r) } : {}
+  const symptomSeen = measure(symptom, rows, ctx).present
   const hit = rows.find(r => !r.failed && r.bag.raw_iron >= 2)
   const end = hit ? hit.t + hit.ms : horizonMs
+  const followup = hit ? rows.slice(rows.indexOf(hit) + 1) : []
+  const recurred = followup.length ? measure(symptom, followup, ctx).present : null
   const attempts = rows.filter(r => r.t < end)
   return {
     seed, first: rows[0]?.step || null, picked: skill ? attempts.some(r => r.step === skill) : null,
-    symptomSeen, complete: !!hit, timeMs: hit ? end : null,
+    symptomSeen, recurred, complete: !!hit, timeMs: hit ? end : null,
     failures: attempts.filter(r => r.failed).length, reserveBreach: attempts.some(r => r.food < 6),
     reachedHorizon: replay.notes[0].reachedHorizon, leaks: replay.boundary.leaks.length,
     ledgerDigest: digest(rows), retry: replay.selfReport.retry

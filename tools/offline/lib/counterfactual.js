@@ -11,6 +11,8 @@ function summarize(arm, runs, control, plan) {
   const wins = runs.filter((r, i) => r.complete && !control[i].complete).length
   const losses = runs.filter((r, i) => !r.complete && control[i].complete).length
   const risk = runs.filter((r, i) => r.reserveBreach || r.failures > control[i].failures).length
+  const recurrences = completed.filter(r => r.recurred === true).length
+  const observed = completed.filter(r => typeof r.recurred === 'boolean').length
   const reasons = []
   if (arm !== 'continue') {
     if (wins !== runs.length) reasons.push('no consistent paired completion gain')
@@ -19,8 +21,10 @@ function summarize(arm, runs, control, plan) {
     if (runs.some(r => !r.reachedHorizon)) reasons.push('incomplete replay')
   }
   return {
-    arm, verdict: arm === 'continue' ? 'control' : reasons.length ? 'inconclusive' : 'simulated improvement',
-    explanation: reasons.length ? reasons.join(', ') : arm === 'continue' ? 'original policy' : 'reached the milestone on every seed without extra failures or food breach',
+    arm, verdict: arm === 'continue' ? 'control' : reasons.length ? 'inconclusive' : 'simulated milestone gain',
+    explanation: reasons.length ? reasons.join(', ') : arm === 'continue' ? 'original policy' : 'reached the milestone on every seed without extra failures or food breach before pickup. ' +
+      (observed ? 'Original symptom returned after pickup in ' + recurrences + ' of ' + observed + ' observed runs.' : 'No follow-up observations.'),
+    postMilestone: { observed, recurrences, unknown: completed.length - observed },
     wins, losses, completed: completed.length, completionMs: range(completed.map(r => r.timeMs)),
     symptomRepeats: runs.filter(r => r.symptomSeen).length,
     uncertainty: completed.length > 0 && completed.length < runs.length ? 'mixed outcomes' : 'consistent across sampled clocks only',
