@@ -60,10 +60,10 @@ Run with the main checkout's dependencies: `NODE_PATH=C:/Users/walte/Downloads/M
 
 ## Still needed (evidence gaps)
 
-1. One more `iron-shaft-round-trip` run (dev worlds only, `--keep` or the newer `decisions.json`, so the nav trace, `LADDER` log and retry/mission records survive) to see whether the 270 s window is gone and what the repair logs say about dirt.
+1. One more `iron-shaft-round-trip` run (dev worlds only, `--keep` for navigation and ladder logs, since `decisions.json` retains only selected decision events) to see whether the 270 s window is gone and what the repair logs say about dirt.
 2. A reproduction of "dirt fill does not take" against real block placement (server or the real prismarine world); the fake `placeAgainst` only proves the code tries the next type.
-3. Whether a wall guard in the dig path is wanted (the tunnel dug the shaft's own wall at 398 s, which started the whole chain).
-4. The pass criterion of the scenario (iron and a return within 15 min) is untouched by this change: it removes a 270 s stall from one arm, it does not claim a pass.
+3. Verify the new tunnel guard at the registered shaft. It checks the actual wall cells at foot and head height, including a sideways approach. It does not cover unrelated navigation digs.
+4. The pass criterion of the scenario (iron and a return within 15 min) is untouched by this change: the fixture bounds the fallback. The effect on actual gameplay is still unknown.
 
 ## The general lesson (for `docs/guides/hands-off-loop-guide.md`)
 

@@ -94,7 +94,11 @@ test('tool-kit picked below a ladder gap: the way up is bounded by the step time
 test('picked again a minute later under the same gap: the failed climb and the failed in-column go-to are not repeated, the bot goes straight to the staircase dig', async () => {
   const r = rig()
   try {
+    const surface = r.M.surface
+    r.M.surface = async () => { throw Object.assign(new Error('interrupted ascent'), { name: 'StepTimeout' }) }
     await r.G.step()
+    assert.ok(r.M.st.mine?.upFail?.esc, 'the failed climb and escalation are still registered')
+    r.M.surface = surface
     const ridesAfterFirst = r.rides.n, callsAfterFirst = r.navCalls.length, surfAfterFirst = r.M.surfaceCalls
     r.clock.now += 65000                                          // the step's own cooldown (60 s) is over
     r.G.cool['tool-kit'] = 0
@@ -119,13 +123,29 @@ test('control: a climb that gets out (no gap) still lets the step run its own wo
   } finally { r.dispose() }
 })
 
-test('control: a survival step (night-home) is never skipped for a failed way up: its own run still starts', async () => {
+for (const id of ['night-home', 'food', 'cook']) test('a failed climb still lets survival work start: ' + id, async () => {
   const r = rig()
   try {
     let ran = 0
-    const nh = { id: 'night-home', budget: 240000, need: () => true, cool: 1000, run: async () => { ran++; return true } }
+    const nh = { id, budget: 240000, need: () => true, cool: 1000, run: async () => { ran++; return true } }
     r.G.pick = () => nh
     await r.G.step()
     assert.strictEqual(ran, 1, 'a survival step did not run because the way up failed')
   } finally { r.dispose() }
+})
+
+test('a tunnel approaching from the side preserves the ladder wall at foot or head height', async () => {
+  const bot = { entity: { position: new Vec3(9, 53, 2) }, health: 20 }
+  const S = { bot, check() {}, noteSpawners() {}, nearSpawner: () => false, freeSlots: () => 8,
+    hostilesNear: () => [], flo: p => p.floored(), block: () => null, pickup: async () => {} }
+  const M = require('../brain/autopilot/mining')(S, {}, () => {})
+  M.st = { mine: { ladder: true, entry: [8, 64, 3], bottom: [8, 53, 3], wall: [1, 0] } }
+  for (const y of [53, 52]) {
+    bot.entity.position.y = y
+    const result = await M.tunnel(1, 1)
+    assert.equal(result.reason, 'ladder-support')
+    assert.equal(result.len, 0)
+  }
+  bot.entity.position.y = 51
+  assert.equal((await M.tunnel(1, 1)).reason, 'unloaded', 'below the wall the ordinary checks run')
 })

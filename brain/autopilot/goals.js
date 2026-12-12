@@ -417,7 +417,7 @@ module.exports = function makeGoals(S, M, api, log) {
       // Still underground after the way up failed (goSurface answers 'stuck' or the surface walk returns false): this step's own work is at home (a table, a furnace, the
       // fields), and run() from here is a walk with no path (the tool-kit noPath loop, 2026-12-12). The picker gets the bot back with the step cooled; never for a survival step.
       const climbed = up === true || (typeof up === 'string' && /^(already up|via |dug:)/.test(up))
-      if (!climbed && !S.skyVisible() && !URGENT.has(s.id) && bot.entity.position.y < st.home[1] - 10) {
+      if (!climbed && !S.skyVisible() && !URGENT.has(s.id) && !BRIEF.SURVIVAL.has(s.id) && bot.entity.position.y < st.home[1] - 10) {
         failStep('fail', `${s.id}: still in the mine after the way up (${typeof up === 'string' ? up.slice(0, 60) : JSON.stringify(up)}), not starting its work from here`); return
       }
     }

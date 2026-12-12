@@ -915,21 +915,21 @@ module.exports = function plan(G, S, M, api, log) {
       }
       st.mineDir = ((st.mineDir || 0) + 1) % 4
       { const here = S.flo(bot.entity.position), D = [[1, 0], [0, 1], [-1, 0], [0, -1]]   // the order M.tunnel uses
-        const wall = trip && st.mine?.ladder && st.mine.wall
+        const wall = st.mine?.ladder && st.mine.wall
         const bad = (d) => (wall && D[d][0] === wall[0] && D[d][1] === wall[1]) ||
           (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
         for (let k = 0; k < 4 && bad(st.mineDir); k++) st.mineDir = (st.mineDir + 1) % 4
-        if (trip && bad(st.mineDir)) return route.fail('no safe tunnel heading')
+        if ((trip || wall) && bad(st.mineDir)) return route.fail('no safe tunnel heading')
       }
       const before = ironUnits()
-      const shaft = trip && ladderShaft()
+      const shaft = ladderShaft()
       const safeOre = shaft ? b => b.position.x !== shaft.entry[0] + shaft.wall[0] || b.position.z !== shaft.entry[2] + shaft.wall[1] : null
       // ore the shaft itself has exposed (iron_ore on two sides of OzoGo444's shaft at y36-37 while the tunnels mined 0 for an hour): taken first,
       // only what the bot can see from where it stands (no x-ray), a short budget, never copper or coal on its own
       try {
         if (st.mine && st.mine.ladder && S.underground() && Math.floor(bot.entity.position.y) <= (st.mine.bottom ? st.mine.bottom[1] + 3 : 999)) {
           const got = await S.gather(trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, 6, { radius: 7, ms: 45000, dig: true,
-            ...(trip ? { filter: safeOre, escalate: false, stopWhen: () => { route.pickup(trip); return false } } : {}) })
+            filter: safeOre, ...(trip ? { escalate: false, stopWhen: () => { route.pickup(trip); return false } } : {}) })
           if (got) note(`mine: ${got} ore block(s) the shaft had exposed, iron now ${ironUnits()}`)
         }
       } catch (e) { if (e && /Abort|StepTimeout/.test(String(e.name))) throw e }
@@ -1776,7 +1776,11 @@ module.exports = function plan(G, S, M, api, log) {
     // So each fallback below gets only what is left of the step's box, a climb that just failed at this height is not repeated at once, and an escalating go-to
     // from inside the ladder column (no path for the pathfinder, nothing to dig or pillar) gets 40 s. Every way up that was there before is still tried.
     const left = () => (S.stepDeadline ? S.stepDeadline - Date.now() : Infinity)
-    const cap = (ms) => Math.max(8000, Math.min(ms, left() - 5000))
+    const cap = (ms) => {
+      const remaining = left() - 5000
+      if (remaining <= 0) throw Object.assign(new Error('too little time for another climb'), { name: 'StepTimeout' })
+      return Math.min(ms, remaining)
+    }
     let failedClimb = false
     if (st.mine && st.mine.ladder) {
       const sh = ladderShaft(), uf = st.mine.upFail, y0 = bot.entity.position.y
@@ -1816,7 +1820,7 @@ module.exports = function plan(G, S, M, api, log) {
           if (S.skyVisible() || atTop()) return 'via the stairs'
         }
       }
-      let r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: false, ms: cap(120000), maxMs: cap(120000) })
+      let r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: false, ms: cap(120000), maxMs: cap(120000), escalate: !failedClimb })
       if (!r.ok && !S.skyVisible()) {
         const inCol = failedClimb && (() => { try { return LD.inColumn(ladderShaft()) } catch { return false } })()
         const uf = st.mine.upFail
