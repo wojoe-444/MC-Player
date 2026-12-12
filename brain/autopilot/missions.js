@@ -277,10 +277,11 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (!leaf.progress) leaf.progress = { best: Mi.evalPred(progressPred(leaf, root), probe).value, at: t }            // the baseline: the first run that finds nothing already counts as one
     // what counts as the mission's own: the root's step, its allies, and the steps of prerequisites that are unmet right now. A prerequisite that holds
     // (the bag has room, the torches are made) has no claim on its steps any more: storage and lighting are then incidental like any other upkeep.
-    const shipmentStep = cargo && (root.trip.stage === 'deliver' ? 'iron-smelt' : 'iron')
+    const restockWood = root.trip && leaf === root && G.ironRoute?.needsWood?.()
+    const shipmentStep = restockWood ? 'wood-stock' : cargo && (root.trip.stage === 'deliver' ? 'iron-smelt' : 'iron')
     const retEx = cargo ? new Set(root.steps.filter(s => s !== shipmentStep)) : phase === 'return' ? new Set(root.steps) : null           // on the way home with the iron the iron step stays out of every pick below
     const treeSteps = new Set([...root.allies, ...(retEx ? [] : root.steps)]); for (const m of treeOf(root)) if (m !== root && !res.pred(m).met) for (const s of m.steps) treeSteps.add(s)
-    const leafSteps = cargo ? [shipmentStep] : phase === 'return' ? [] : root.trip && leaf === root ? ['iron'] : leaf.steps
+    const leafSteps = restockWood || cargo ? [shipmentStep] : phase === 'return' ? [] : root.trip && leaf === root ? ['iron'] : leaf.steps
     const id = (s) => (s ? s.id : null)
 
     // on the way home with the iron the iron step is excluded; the plain picker (with the shaft climb and the idle walk home) does the rest
@@ -298,7 +299,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (pick && (pick.id === 'whimsy' || jumped)) { pause(root, 'free-time', pick.id, false); return pick }
     // 2. the agreed sleep: night and dawn belong to home, and nothing of the expedition's own is allowed to run then anyway
     if ((info.night || info.dawn) && !serving) { pause(root, 'sleep', pick && pick.id, false); return pick }
-    if (root.trip && serving && (cargo || (leaf === root && root.trip.stage === 'extract' && !info.dawn && !info.night))) {
+    if (root.trip && serving && (cargo || (leaf === root && (restockWood || ['descend', 'extract'].includes(root.trip.stage)) && !info.dawn && !info.night))) {
       activate(root, leaf)
       return serving
     }
