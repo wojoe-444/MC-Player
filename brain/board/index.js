@@ -1,5 +1,5 @@
-// brain/board: a bot's door to the shared board of its world (issue #462, roadmap #439 R4; docs/SHARED-BOARD.md). A service, not a planner: it adds no scheduler task, no chat
-// line and no decision. Opt-in and inert by default: without BOT_BOARD_DIR (and BOT_BOARD_WRITER) nothing is read, written or defined, and a single-player bot is exactly what it was.
+// brain/board: a bot's door to the shared board of its world (issue #462, roadmap #439 R4; docs/SHARED-BOARD.md).
+// Only the separately opted-in teaching client registers a routine. Without BOT_BOARD_DIR and BOT_BOARD_WRITER the service is inert.
 //
 //   Where it is switched on: the offline bed, in a two-player campaign created with --board. It gives each bot process ONLY a board folder (outside both bots' own folders) and the
 //   writer id of that bot. The board's header (written by the bed) names the world and the writers; a bot of another world, or an id that is not a writer, is refused.
@@ -9,7 +9,7 @@
 //                  adjust({id, quantity}), retract({id}), hold({target, lid, units?, ttl?, op}), renew({hold, ttl?}), release({hold}),
 //                  revoke({hold}) (the owner of the target only), fulfil({hold}) (the owner of the target only), permission() }
 //   Every call returns { ok: true, ... } or { ok: false, code, reason }. A call that changes the board takes `op`, a retry key: repeat it with the same op and nothing happens twice.
-//   Private by construction: this module is given no bag, no memory, no map and no chest, and never asks for one. A bot publishes what it chooses to say, one record at a time.
+//   The door never inspects a bag, memory, map or chest. Clients publish what they choose to say, one record at a time.
 //   A hold is a note of intent. It does not let anyone take an item from a chest or a player; permission() says so.
 'use strict'
 const path = require('path')
@@ -53,6 +53,7 @@ module.exports = function register(api) {
   try { hello() } catch (e) { log('hello: ' + e.message) }
   if (!said) { const onTime = () => { try { hello() } catch (e) { log('hello: ' + e.message) } if (said) bot.removeListener('time', onTime) }; bot.on('time', onTime) }
 
+  if (env.BOT_TEACH_COAL === '1') require('./teaching').install(api)
   return { name: 'board', status: door.status }
 }
 module.exports.meta = require('./meta.json')
