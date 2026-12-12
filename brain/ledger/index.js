@@ -120,6 +120,9 @@ module.exports = function register(api) {
     const rec = { t, op, x: p.x, y: p.y, z: p.z, block, by, space: sp ? sp.id : null, via: (ctx && ctx.via) || via() }
     if (!store.apply(rec, me())) return null
     journal.append(rec); counts[op] = (counts[op] || 0) + 1
+    // A restart can follow the server update before the next timer or stop().
+    // Flush only new placements here, keeping declarations and prior rows in order.
+    if (op === 'p') journal.flush()
     return rec
   }
   // digging out a block somebody placed returns the cell to what it was: 'r' (removed), not 'd' (dug): it hollows nothing

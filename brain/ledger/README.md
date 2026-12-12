@@ -3,8 +3,9 @@
 Walter, 2026-11-11: *"we want to mostly remove the guesswork of 'what is what'... every space should be tracked as it's built. Imagine an enderman places a block: it
 should be a quick code scan to confirm you didn't place it."*
 
-The ledger is one record per cell, written **at the moment a bot digs or places** and read back by a Map lookup. A block with no record is known not to be ours
-(natural, an enderman, Walter, a flow), with the date recording began so the caller knows how far back "no" can be trusted.
+The ledger keeps the latest record per cell in a Map. Each new placement triggers a synchronous append of the pending rows before the event handler returns.
+Other records can wait for the five-second timer or orderly shutdown. A failed append stays queued for retry.
+Treat an unrecorded block as unclaimed. A process can die before confirmation or before the write completes, and the append does not guarantee survival of power loss.
 
 ## What is in a record
 
