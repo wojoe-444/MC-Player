@@ -37,6 +37,8 @@ function dueTest(due, S, seen, since) {
 // Plays the scenario. Returns { ledger, boundary, final, notes } and always restores everything it patched (Date.now, two environment variables, its temp folder).
 //   scenario: { world, steps[], physics{}, horizonMs, config: { retry, missions }, jitter }      (replay-scenario.js builds and validates it)
 //   opts.seed  the jitter's seed;   opts.canary  a string that must never appear in anything handed to the player (the evaluator's own marker)
+//   opts.restartEveryMs  (issue #469) play the horizon as campaign segments: every so often the brain is disposed and built again from its own state folder, as a
+//                        process restart between #452 campaign segments would; the world (truth), the clock and the ledger carry on. 0 (the default) = one segment.
 async function play(scenario, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-sim-'))
   const realNow = Date.now
@@ -48,7 +50,7 @@ async function play(scenario, opts = {}) {
   }
 }
 
-async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000 }, dir) {
+async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000, restartEveryMs = 0 }, dir) {
   const rnd = mulberry(seed)
   const T0 = scenario.world.t0
   const clock = { t: T0 }
@@ -98,10 +100,13 @@ async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000 }, di
   }
   const api = { statePath: (f) => path.join(dir, f), now: () => clock.t, pid: 100 }
   let G = null
-  try {
+  const boot = () => {
     G = require('../../../brain/autopilot/goals')(S, { goSurface: async () => 'up' }, api, () => {})
     G.state.home = [0, 64, 0]
     G.state.heading = 0
+  }
+  try {
+    boot()
     if (scenario.config && scenario.config.missions) { G.mission.optIn(true); clock.t += 3000 }
     if (G.retry && G.retry.setMode && scenario.config) { G.retry.setMode(scenario.config.retry === 'on' ? 'on' : scenario.config.retry === 'shadow' ? 'shadow' : 'off'); clock.t += 3000 }
 
@@ -140,9 +145,16 @@ async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000 }, di
     G.steps.length = 0; G.steps.push(...steps)
 
     const until = T0 + (scenario.horizonMs || 3 * 3600000)
-    let n = 0
-    while (clock.t < until && n < maxSteps) { await G.step(); n++ }
-    events.push({ stepsPlayed: n, endedAt: clock.t - T0, reachedHorizon: clock.t >= until })
+    let n = 0, restarts = 0
+    const every = Number.isFinite(restartEveryMs) && restartEveryMs >= 60000 ? restartEveryMs : 0
+    let nextRestart = every ? T0 + every : Infinity
+    while (clock.t < until && n < maxSteps) {
+      // a restart between segments: whatever the brain keeps only in memory (cooldowns, fail counts, the commitment) is lost; its state files (the retry checkpoint,
+      // the mission store, autopilot-state.json) are what the next segment starts from. Switches written as files (retry-on, missions-on) persist like on a real bot.
+      if (clock.t >= nextRestart) { try { G.dispose() } catch { /* nothing to undo */ } boot(); G.steps.length = 0; G.steps.push(...steps); restarts++; while (nextRestart <= clock.t) nextRestart += every }
+      await G.step(); n++
+    }
+    events.push({ stepsPlayed: n, endedAt: clock.t - T0, reachedHorizon: clock.t >= until, ...(every ? { restarts, restartEveryMs: every } : {}) })
     return {
       ledger, boundary, notes: events,
       final: { bag: clone(truth.bag), tier: truth.tier, food: truth.food, pos: [truth.pos.x, truth.pos.y, truth.pos.z], flags: clone(truth.flags), t: clock.t - T0 },

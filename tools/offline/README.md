@@ -145,6 +145,17 @@ node tools/offline/replay.js capture ... | run ID | list | show ID | verify ID |
 
 Run `node tools/offline/counterfactual.js` for two synthetic failure records with paired control runs, ranked interventions and skips on stdout. The command uses isolated workers and no server. See [the evidence and limits](../../docs/COUNTERFACTUAL.md) for the exact milestone and why it can succeed while the failure returns.
 
+## Blind spots: what the short tests passed and a longer run failed (issue #469, opt-in, standalone)
+
+`blindspots.js` is its own command: it compares short-test records with longer campaign records **of the same commit**, names every failure the short tests covered and passed, and turns each into a **versioned, quarantined regression challenge** for the real step picker on the replay simulator. Calibration runs positive controls (must fail) and negative controls (must pass) on development seeds, and ablates each candidate reason (horizon, restarts). An independent review is required after that, and a reviewed challenge still changes no verdict: scoring is untouched. Acceptance worlds are refused. Design, the failure it found in the retry policy, evidence and gaps: `docs/BLINDSPOTS.md`.
+
+```
+node tools/offline/blindspots.js demo [--root DIR] [--json FILE]          the retry policy's escalation lapsing after two hours: short passes, 12 h campaign fails
+node tools/offline/blindspots.js scan --short FILE --campaign FILE | generate --spec FILE | calibrate ID | review ID --reviewer NAME --verdict accept|reject | list | show ID
+```
+
+`lib/replay-sim.js` gained `restartEveryMs`: a horizon played as campaign segments (the brain rebuilt from its own state folder, the world and clock carrying on).
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,

@@ -76,7 +76,7 @@ not already a capture store and not empty is never adopted.
 **Rebuild.** `rebuild` turns a capture into a scenario: a start state, the picker's step list (supplied, or inferred from the history), what each step does when run (the evaluator's physics when the capture carries them, otherwise inferred from the
 attempts), the retry/mission switches, a horizon. **A rebuilt scenario is a hypothesis about the failure, not the failure.** The report says which parts were supplied and which inferred (`scenario.provenance`, `scenario.notes`).
 
-**Simulator.** The real picker runs on a plain-object world with a fake clock (a few hundred picks for three hours). Each run of a step costs a seeded, jittered time, so repeats are different clocks over one world. `Date.now`, two environment
+**Simulator.** The real picker runs on a plain-object world with a fake clock (a few hundred picks for three hours). Since #469 `play(..., { restartEveryMs })` can play the horizon as campaign segments: the brain is disposed and rebuilt from its own state folder each time, the world, clock and ledger carry on (default 0: one segment, as before). Each run of a step costs a seeded, jittered time, so repeats are different clocks over one world. `Date.now`, two environment
 variables and the temp folder are restored on every path, including a failure before the run starts (a test found that this was not so at first).
 
 **Symptoms** (`replay-oracle.js`), both documented failures of this project:
