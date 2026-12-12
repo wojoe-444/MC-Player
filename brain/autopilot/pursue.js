@@ -31,6 +31,10 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   // The forward model (issue #455, docs/FORWARD-MODEL.md): off unless AUTOPILOT_FORWARD=shadow|on (or brain/state/forward-shadow|forward-on). With it off `FW.consider` returns null at once
   // (nothing is read, written or changed) and this step is what it always was. A missing or broken module is the same: pursue runs its own path.
   const FW = (helpers && helpers.forward !== undefined) ? helpers.forward : (() => { try { return require('./forwards')(G, S, M, api, log) } catch (e) { log('PURSUE', 'forward model not loaded: ' + e.message); return null } })()
+  // The project graph (issue #456, docs/PROJECTS.md): off unless AUTOPILOT_PROJECTS=shadow|on (or brain/state/projects-shadow|projects-on). With it off `PJ.pursueGoal()` returns null at once and `current()` is what it always was.
+  // On, a project's next ready stock leaf that this step can source comes first, as a goal like any other; nothing else about the step changes.
+  const PJ = (helpers && helpers.projects !== undefined) ? helpers.projects : (() => { try { return require('./projects')(G, S, M, api, log) } catch (e) { log('PURSUE', 'project graph not loaded: ' + e.message); return null } })()
+  if (PJ && G) G.projects = PJ          // always the current instance: a hot reload builds a new one, and the old one must not keep answering hand control
   // the step's reason, which the journal's result line carries (goals.js stepEnd reads G.stepWhy): what pursue is waiting on, or why the run failed
   const why = (w) => { G.stepWhy = w }
   // mobs a chase must not pick: an animal standing in one of our built pens is livestock (skills.js S.penned, which S.animals skips too), and a
@@ -81,14 +85,21 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
     return cnt(name) >= n
   }
   const ironUnitsLow = () => (cnt('raw_iron') + cnt('iron_ingot') + cnt('iron_block') * 9) < 32   // the iron step mines while below this
-  function current() { for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
+  // can this step get the item at all? a raw source it knows, a smelt of one, or a recipe whose every ingredient it can get (the project graph plans with this, it never asks the step to try)
+  function canSource(name, depth = 0) {
+    if (SOURCES[name] || (SMELT[name] && canSource(SMELT[name], depth + 1))) return true
+    if (depth > 6) return false
+    const r = recipeOf(name); return !!r && Object.keys(r.m).length > 0 && Object.keys(r.m).every(k => canSource(k, depth + 1))
+  }
+  if (PJ && PJ.bind) PJ.bind({ supports: (item) => canSource(item) })
+  function current() { const pj = PJ ? PJ.pursueGoal() : null; if (pj) return { name: pj[0], n: pj[1], project: true }; for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
 
   // the pickaxe each tool tier needs (SOURCES[..].tool): a goal blocked by tier pursues that pickaxe first
   const TIER_PICK = { 2: 'stone_pickaxe', 3: 'iron_pickaxe', 4: 'diamond_pickaxe' }
   const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need: () => { const c = current(); return !!c && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && helpers.daylightOk() }, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
   async function work(goal, depth) {
     if (!goal) { why('no goal left to pursue'); return false }
-    if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }
+    if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth && !goal.project) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }
     const miss = missing(goal.name, goal.n)
     const plan = miss.map(m => ({ ...m, src: SOURCES[m.name] })).filter(m => m.src)
     note(`pursue ${goal.name}: missing ${miss.map(m => m.n + ' ' + m.name).join(', ') || 'nothing raw'}`)
