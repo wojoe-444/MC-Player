@@ -109,3 +109,5 @@ node tools/offline/bed.js run|compare ... [--set dev] [--world ids] [--limit N] 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
 no Walter, a fresh start every run, a few minutes rather than days. A pass says the code did not break a basic behaviour on a real server; it does not say the bot is better
 at playing in Walter's world. Thresholds (which scenarios, how many minutes, what passes) are first guesses and need calibrating against runs.
+
+Manual runs share the exclusive bed lock with baseline, compare and scheduled trials. Only complete, standard legacy comparisons with the usual guard, Ozo profile, full duration and native bot randomness can enter the automatic deployer verdict history. Save experimental comparisons separately with --json.

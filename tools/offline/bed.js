@@ -79,6 +79,8 @@ async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD],
   if (spec.dir) { codeDir = path.resolve(spec.dir); label = 'dir:' + path.basename(codeDir); try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { /* not a checkout */ } }
   else { const m = C.fromCommit(bedDir, REPO, spec.commit); codeDir = m.dir; commit = m.sha; label = spec.commit }
   const scale = Number(opt('scale', 1)), bot = opt('bot', 'ozo'), botRandom = opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
+  if (!['ozo', 'smeo'].includes(bot) || !fs.existsSync(path.join(codeDir, 'bots', bot, 'profile.json'))) throw new Error('unknown or missing bot profile')
+  if (!Number.isSafeInteger(repeat) || repeat < 1 || !Number.isFinite(scale) || scale <= 0 || (botRandom !== null && !Number.isSafeInteger(botRandom))) throw new Error('invalid repeat, scale or bot seed')
   const code = { commit, label, dirty: !!spec.dir }, profile = M.profileInfo(codeDir, bot), deps = M.depsInfo({ codeDir, modules: e.modules, jar: e.jar, java: e.java })
   log(`${label}${commit ? ` (${commit.slice(0, 9)})` : ''}: ${list.length} scenario(s) x ${worlds.length} world(s) x ${repeat}${fresh ? ', fresh' : ''}`)
   const runs = []
@@ -124,7 +126,10 @@ async function compareRun({ candidate, baseline, list, repeat, why = 'by hand', 
   const rec = { at: new Date().toISOString(), candidate: cand.commit, baseline: base.commit, candidateLabel: cand.label, verdict: v.verdict, why: v.why, regressions: v.regressions, improvements: v.improvements, weight: v.weight,
     scenarios: list.map(s => s.name), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, reason: why, pairing: { planned: pairing.planned, complete: pairing.complete, incomplete: pairing.incomplete, cells: pairing.cells },
     table: Sc.compareTable(cand, base, v) + '\n\nPairing: ' + Pr.summary(pairing) }
-  if (cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
+  // Only standard complete comparisons may influence the automatic deployer.
+  const standard = worlds.length === 1 && worlds[0].set === 'legacy' && opt('bot', 'ozo') === 'ozo' &&
+    Number(opt('scale', 1)) === 1 && !flag('bot-random-seed') && !flag('ignore-world')
+  if (standard && pairing.complete > 0 && !pairing.incomplete.length && cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
   return { status: v.verdict === 'worse' ? 'worse' : 'ok', verdict: v.verdict, ...rec, candidateSuite: cand, baselineSuite: base }
 }
 
@@ -160,6 +165,20 @@ async function scheduled() {
 
 // a baseline: one commit (resolved to its sha and pinned: never a folder, never a moving ref), the chosen scenarios x worlds x repeats, with the client closed (the guard stays on,
 // and --ignore-world is refused). The report says, for the runs that count, the stage timings, and keeps unreachable fixtures and infrastructure errors apart from bot failures.
+async function manualRun() {
+  const release = St.lock(bedDir)
+  if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
+  try {
+    const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
+    const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
+    const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, pickScenarios(), e, { repeat: Number(opt('repeat', 1)), worlds: pickWorlds(), fresh: flag('fresh') })
+    if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
+    console.log(`\n${s.passCount}/${s.total} pass, weighted flags ${s.weight} (${s.weightPerHour}/h)\n\n` + Sc.table(s.runs.map(r => ({ ...r, weightPerHour: r.seconds ? +(r.flags.weight * 3600 / r.seconds).toFixed(1) : 0 }))))
+    if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(s, null, 1))
+    return 0
+  } finally { release() }
+}
+
 async function baseline() {
   if (opt('dir')) throw new Error('a baseline is pinned to an immutable commit: use --commit REF, not --dir')
   if (flag('ignore-world')) throw new Error('a baseline is run with the game closed: --ignore-world is refused')
@@ -204,15 +223,7 @@ async function status() {
     if (cmd === 'setup') { const j = SU.findJava(); console.log('java: ' + (j || 'NOT FOUND (needs Java 21)')); const jar = await SU.ensureJar(bedDir, { log }); console.log('jar: ' + jar + '\nRunning a scenario accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this private localhost test server.'); process.exit(j ? 0 : 2) }
     if (cmd === 'status') { await status(); process.exit(0) }
     if (cmd === 'list') { for (const s of scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
-    if (cmd === 'run') {
-      const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
-      const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') }); if (!pf.ok) { console.log('not now: ' + pf.reason); process.exit(2) }
-      const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, pickScenarios(), e, { repeat: Number(opt('repeat', 1)), worlds: pickWorlds(), fresh: flag('fresh') })
-      if (s.aborted) { console.log('aborted: ' + s.aborted); process.exit(2) }
-      console.log(`\n${s.passCount}/${s.total} pass, weighted flags ${s.weight} (${s.weightPerHour}/h)\n\n` + Sc.table(s.runs.map(r => ({ ...r, weightPerHour: r.seconds ? +(r.flags.weight * 3600 / r.seconds).toFixed(1) : 0 }))))
-      if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(s, null, 1))
-      process.exit(0)
-    }
+    if (cmd === 'run') process.exit(await manualRun())
     if (cmd === 'compare') {
       const candidate = opt('candidate-dir') ? { dir: opt('candidate-dir') } : opt('candidate') ? { commit: opt('candidate') } : null
       if (!candidate) throw new Error('compare needs --candidate REF or --candidate-dir PATH')

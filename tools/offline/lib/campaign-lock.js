@@ -9,8 +9,16 @@ const { sleepMs } = require('./campaign-fs')
 const defaultAlive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code !== 'ESRCH' } }
 const readHolder = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
-function acquire(file, { purpose = '', waitMs = 0, now = Date.now, alive = defaultAlive } = {}) {
+function acquire(file, { purpose = '', waitMs = 0, now = Date.now, alive = defaultAlive, legacyBed = false } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
+  function holder() {
+    const h = readHolder(file)
+    // Old bed locks contained only a local PID and creation time.
+    if (legacyBed && h && !h.host && !h.token && Number.isFinite(h.at)) {
+      return { ...h, host: os.hostname(), token: 'legacy-' + h.pid + '-' + h.at }
+    }
+    return h
+  }
   const token = crypto.randomBytes(8).toString('hex'), mine = { pid: process.pid, host: os.hostname(), token, purpose, at: now() }
   const t0 = Date.now()
   for (;;) {
@@ -20,7 +28,7 @@ function acquire(file, { purpose = '', waitMs = 0, now = Date.now, alive = defau
     } catch (e) {
       if (e.code !== 'EEXIST' && e.code !== 'EPERM' && e.code !== 'EACCES') throw e
     }
-    const h = readHolder(file)
+    const h = holder()
     // Age alone cannot prove a writer has stopped. Unknown owners stay locked.
     const dead = owner => owner && owner.host === mine.host && Number.isSafeInteger(owner.pid) &&
       owner.pid > 0 && typeof owner.token === 'string' && !alive(owner.pid)
@@ -30,7 +38,7 @@ function acquire(file, { purpose = '', waitMs = 0, now = Date.now, alive = defau
       try {
         fs.writeFileSync(guard, JSON.stringify(mine), { flag: 'wx' })
         acquired = true
-        const current = readHolder(file)
+        const current = holder()
         if (current && current.token === h.token && dead(current)) {
           fs.unlinkSync(file)
           continue

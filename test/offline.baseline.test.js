@@ -209,3 +209,14 @@ test('bed.js baseline refuses a folder, a moving game guard and a missing commit
   r = run('--commit', 'HEAD', '--set', 'acceptance'); assert.match(r.stderr, /held out/)
   assert.deepStrictEqual(fs.readdirSync(d).filter(f => !/^acceptance/.test(f)), [], 'nothing written to the bed folder')
 })
+
+test('manual run respects the scheduled bed lock before loading a server', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bed-manual-'))
+  const release = St.lock(dir)
+  try {
+    const r = spawnSync(process.execPath, [path.resolve(__dirname, '../tools/offline/bed.js'), 'run', '--dir-bed', dir], { encoding: 'utf8' })
+    assert.strictEqual(r.status, 2, r.stderr)
+    assert.match(r.stdout, /another offline bed run holds the lock/)
+    assert.strictEqual(St.lock(dir), null)
+  } finally { release(); fs.rmdirSync(dir) }
+})
