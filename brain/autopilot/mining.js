@@ -146,8 +146,16 @@ module.exports = function makeMining(S, api, log) {
     const [dx, dz] = DIRS[dirIdx % 4]
     const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
+    const discontinuity = () => {
+      S.stopMoving()
+      return { len: done, mined, reason: 'floor-discontinuity', plugged }
+    }
+    // Even without history, never resume in a terminal recess or bridge
+    // across it. Check exposed footing again after clearing the next cell.
+    const offLevel = p => p.y !== floor.shaft.bottom[1] || !floorOk(p)
     for (let i = 0; i < len; i++) {
       S.check()
+      if (floor && offLevel(S.flo(bot.entity.position))) return discontinuity()
       if (stop && stop()) { reason = 'stop'; break }
       // a spawner in sight is written down; a tunnel never goes on toward one (st from the plan via M.st)
       if (M.st) { S.noteSpawners(M.st); if (S.nearSpawner(M.st, bot.entity.position, 12)) { reason = 'spawner'; break } }
@@ -160,6 +168,7 @@ module.exports = function makeMining(S, api, log) {
       if (protectedWall(c0) || protectedWall(c1)) { reason = 'ladder-support'; break }
       const b0 = S.block(c0), b1 = S.block(c1)
       if (!b0 || !b1) { reason = 'unloaded'; break }
+      if (floor && (offLevel(p) || (!S.solid(b0) && !floorOk(c0)))) return discontinuity()
       // never open lava/water
       const h0 = S.hazardNear(c0, 2), h1 = S.hazardNear(c1, 2)
       if (h0.sculk || h1.sculk) { reason = 'sculk'; break }
@@ -170,16 +179,19 @@ module.exports = function makeMining(S, api, log) {
       if ((h0.water || h1.water) && [c0, c1].some(c => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => S.isWaterish(S.block(c.offset(x, y, z)))))) { reason = 'water'; break }
       let r = await S.clearCell(c1); if (r !== 'ok') { reason = 'clear-' + r; break }
       r = await S.clearCell(c0); if (r !== 'ok') { reason = 'clear-' + r; break }
+      if (floor && (offLevel(p) || !floorOk(c0) || !S.flo(bot.entity.position).equals(p))) return discontinuity()
       if (floor && onPickup && onView) {
         const ore = S.block(c0.offset(0, -1, 0))
         if (/^(deepslate_)?iron_ore$/.test(ore?.name) && S.canSee(ore)) {
           onView(ore, true)
           const event = { key: S.key(ore.position) }
           floor.events.push(event)
-          await require('./floor-iron')(S, M.LD, floor.shaft, p, ore, stop, event)
+          if (ore.position.y < minY) event.reason = 'minY'
+          else await require('./floor-iron')(S, M.LD, floor.shaft, p, ore, stop, event)
           onPickup()
-          // Never walk onward from the lower cell or chase loose drops.
-          if (event.attempted || stop?.()) return { len: done, mined: mined + Number(!!event.cut), reason: 'floor-' + event.reason, plugged }
+          // A deferral must not fall through to the ordinary walk or pickup.
+          S.stopMoving()
+          return { len: done, mined: mined + Number(!!event.cut), reason: 'floor-' + event.reason, plugged }
         }
       }
       if (!floorOk(c0)) { const f = await M.fill(c0.offset(0, -1, 0)); if (!f) { reason = 'nofloor'; break } }

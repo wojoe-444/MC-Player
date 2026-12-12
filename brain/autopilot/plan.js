@@ -999,9 +999,14 @@ module.exports = function plan(G, S, M, api, log) {
       // corridor is a last resort when there is no unworked safe heading.
       const history = trip && shaft ? (st.ironViews ||= []) : null
       const level = history && JSON.stringify([shaft.id, ...shaft.bottom])
-      const worked = d => history?.some(r => r.level === level && r.dir === d && r.len >= length)
+      // A cut ends a short branch. Do not keep choosing it as the last
+      // "unworked" heading, even if the local return went unverified.
+      const terminal = d => history?.some(r => r.level === level && r.dir === d && r.floor?.some(e => e.cut))
+      const worked = d => terminal(d) || history?.some(r => r.level === level && r.dir === d && r.len >= length)
       if (worked(st.mineDir)) {
-        st.mineDir = [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !worked(d) && !badHeading(d)) ?? st.mineDir
+        const choices = [0, 1, 2, 3].map(k => (st.mineDir + k) % 4).filter(d => !badHeading(d) && !terminal(d))
+        if (!choices.length) return route.fail('no safe tunnel heading')
+        st.mineDir = choices.find(d => !worked(d)) ?? choices[0]
       }
       let fresh = 0
       const branch = async () => {
