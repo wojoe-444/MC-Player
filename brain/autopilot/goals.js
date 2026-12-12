@@ -322,13 +322,18 @@ module.exports = function makeGoals(S, M, api, log) {
     let first = null
     for (const s of steps) if (eligible(s)) { first = s; break }
     first = retryAdjust(first, held, eligible)
-    if (!brief || !first || BRIEF.SURVIVAL.has(first.id)) return first
+    // An isolated development trial can supply a focus without a model brief.
+    // The same eligibility, survival and free-time checks still decide the pick.
+    const trial = process.env.OFFLINE_PROJECT_TRIAL === '1' && process.env.BENCH_NAME === 'OzoOffline' &&
+      process.env.BOT_WORLD_ID?.startsWith('offline:') && G.role === 'hillclimber'
+    if ((!brief && !trial) || !first || BRIEF.SURVIVAL.has(first.id) || (trial && URGENT.has(first.id))) return first
     // The brief may bring one step forward: the bot's free time (once a day, its own slot) or a focus step. Only a step that wants to run anyway
     // (its own need() is true), and never while a survival step is waiting anywhere in the list.
-    const forward = [steps.find(x => x.id === 'whimsy'), ...brief.focus.map(id => steps.find(x => x.id === id))].filter(Boolean)
+    const focus = brief ? brief.focus : ['project-solo']
+    const forward = [steps.find(x => x.id === 'whimsy'), ...focus.map(id => steps.find(x => x.id === id))].filter(Boolean)
     const jump = forward.find(s => s === first || eligible(s))
     if (!jump || jump === first) return first
-    if (steps.some(s => BRIEF.SURVIVAL.has(s.id) && eligible(s))) return first
+    if (steps.some(s => (BRIEF.SURVIVAL.has(s.id) || (trial && URGENT.has(s.id))) && eligible(s))) return first
     if (G.briefPick !== jump.id) { G.briefPick = jump.id; note(`brief: ${jump.id} first (${jump.id === 'whimsy' ? 'free time' : 'focus'}), ahead of ${first.id}`) }
     G.briefJump = jump.id
     return jump

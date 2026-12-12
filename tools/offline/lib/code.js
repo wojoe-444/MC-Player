@@ -44,15 +44,15 @@ function fromCommit(bedDir, repo, ref) {
 }
 
 const skipRel = (rel) => SKIP_TOP.some(s => rel === s || rel.startsWith(s + '/')) || SECRET.test('/' + rel)
-function copyCode(src, dest) {
+function copyCode(src, dest, omitJudge = false) {
   fs.mkdirSync(dest, { recursive: true })
-  fs.cpSync(src, dest, { recursive: true, filter: (s) => { const rel = path.relative(src, s).split(path.sep).join('/'); return rel === '' || !skipRel(rel) } })
+  fs.cpSync(src, dest, { recursive: true, filter: (s) => { const rel = path.relative(src, s).split(path.sep).join('/'); return rel === '' || (!skipRel(rel) && !(omitJudge && ['tools/offline','test'].includes(rel))) } })
 }
 
 // the folder a run plays from. modules: the node_modules to borrow (the bed's own repo's); vendorModules likewise for vendor/node_modules (605 MB: never copied).
-function prepareBot(botDir, { codeDir, commit = null, modules, vendorModules, bot = 'ozo', zone = { x: 0, z: 0, r: 46 } }) {
+function prepareBot(botDir, { codeDir, commit = null, modules, vendorModules, bot = 'ozo', zone = { x: 0, z: 0, r: 46 }, omitJudge = false }) {
   if (!removeTree(botDir)) throw new Error('could not take the node_modules link off an old bot folder: ' + botDir)
-  copyCode(codeDir, botDir)
+  copyCode(codeDir, botDir, omitJudge)
   fs.mkdirSync(path.join(botDir, 'brain', 'state'), { recursive: true })
   fs.symlinkSync(modules, path.join(botDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
   if (vendorModules && fs.existsSync(vendorModules)) { fs.mkdirSync(path.join(botDir, 'vendor'), { recursive: true }); fs.symlinkSync(vendorModules, path.join(botDir, 'vendor', 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir') }

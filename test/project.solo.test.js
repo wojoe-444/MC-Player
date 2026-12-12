@@ -11,16 +11,18 @@ const { Recipe } = require('prismarine-recipe')('1.21.6')
 const v = (...a) => new Vec3(...a)
 const shape = [[0, 0, 0, 1, 1, 1]]
 
-function rig(t, root = 'observatory') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-solo-'))
+function rig(t, root = 'observatory', trial = null) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'project-solo-'))
+  const dir = trial ? path.join(tmp,'bot','brain','state') : tmp
+  fs.mkdirSync(dir, { recursive: true })
   const saved = { ...process.env }
   process.env.AUTOPILOT_PROJECTS = process.env.AUTOPILOT_PROJECT_EXECUTE = 'on'
   t.after(() => {
-    for (const k of ['AUTOPILOT_PROJECTS','AUTOPILOT_PROJECT_EXECUTE']) {
+    for (const k of ['AUTOPILOT_PROJECTS','AUTOPILOT_PROJECT_EXECUTE','BOT_WORLD_ID','BENCH_NAME','OFFLINE_PROJECT_TRIAL']) {
       if (saved[k] == null) delete process.env[k]
       else process.env[k] = saved[k]
     }
-    fs.rmSync(dir, { recursive: true })
+    fs.rmSync(tmp, { recursive: true })
   })
   let now = 50000
   const api = { statePath: f => path.join(dir, f), worldId: 'trial456', now: () => now }
@@ -43,7 +45,20 @@ function rig(t, root = 'observatory') {
       put(a, name)
     }
   }
-  write()
+  if (!trial) write()
+  else {
+    const PT = require('../tools/offline/lib/project-trial')
+    const env = require('../tools/offline/lib/runner').botEnv(tmp, 25620)
+    fs.writeFileSync(api.statePath('profile.json'), JSON.stringify(require('../bots/ozo/profile.json')))
+    PT.prepare(trial.projectTrial, tmp, env)
+    for (const k of ['BOT_WORLD_ID','BENCH_NAME','OFFLINE_PROJECT_TRIAL']) process.env[k] = env[k]
+    api.profile = require('../brain/profile').createProfile({ stateDir: dir, botName: env.BENCH_NAME })
+    delete api.worldId
+    blocks.clear()
+    for (const [x,y,z,b] of trial.projectTrial.stage) put([x,y,z], b.split('[')[0])
+    delete bag.raw_iron
+    Object.assign(bag, Object.fromEntries(trial.items))
+  }
   const world = new World()
   world.getBlock = p => {
     const name = blocks.get(p.floored().toString()) || (p.y < 64 ? 'stone' : 'air')
@@ -107,30 +122,58 @@ function rig(t, root = 'observatory') {
       bot.entity.position = v(g.x+.5,g.y,g.z+.5)
       return { ok: true }
     } }
+  if (trial) {
+    bot.username = 'OzoOffline'
+    bot.entity.position = v(...trial.start)
+    bot.findBlocks = () => [v(-32,64,4)]
+    bot.inventory.slots = []
+    bot.getEquipmentDestSlot = () => 0
+    bot.entities = {}; bot.clickWindow = () => {}; t.after(() => { clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer) })
+    const skills = require('../brain/autopilot/skills')({ bot, api, log: () => {} })
+    Object.assign(S, skills, { ...S }, { count: skills.count, skyVisible: () => true })
+  }
   const r = { bag, bot, S, placed, permit, write, put, opens: () => opens, input: () => input,
     restart() {
-      const M = {}, log = () => {}
+      const M = {}, log = (tag, message) => { if (trial && tag === 'GOAL_NEED_ERR') assert.fail(message) }
       const G = r.G = require('../brain/autopilot/goals')(S, M, api, log)
       try { require('../brain/autopilot/plan')(G, S, M, api, log) } finally { G.dispose() }
       r.X = G.projects
       r.step = G.steps.find(s => s.id === 'project-solo')
       assert.ok(r.step)
       // Keep production ordering, picker and step bookkeeping. Other chores are satisfied.
-      for (const s of G.steps) if (s !== r.step) s.need = () => false
+      if (!trial) for (const s of G.steps) if (s !== r.step) s.need = () => false
       G.onStepEnd = e => { r.event = e }
     },
     async next() {
-      r.G.cool = {}
+      if (!trial) r.G.cool = {}
       assert.equal(r.G.pick()?.id, 'project-solo', JSON.stringify(r.X.status()))
       await r.G.step()
       assert.equal(r.event.out, 'ok', r.event.why)
     } }
   r.restart()
+  if (trial) return r
   assert.ok(r.X.begin(root, { physical: true, site: permit.site }).ok)
   assert.equal(r.step.need(), false)
   for (const k of mine ? ['build-mining-base','build-storage-room'] : ['build-observatory']) assert.ok(r.X.grant(root,k,'fixture').ok)
   return r
 }
+
+for (const root of ['observatory','mining-base']) test(root + ' development stage reloads through the real picker with chores enabled', async t => {
+  const sc = require('../tools/offline/lib/project-trial').scenario(root, 'shortage')
+  const r = rig(t,root,sc)
+  const total = root === 'observatory' ? 60 : 29
+  assert.equal(r.step.need(), true)
+  r.bot.food = 12
+  assert.equal(r.G.pick().id,'eat')
+  r.bot.food = 20
+  for (let i = 0; i < 120 && r.placed.size < total; i++) {
+    await r.next()
+    if (r.placed.size === 3) r.restart()
+  }
+  assert.equal(r.placed.size,total)
+  await r.next()
+  assert.equal(r.X.status().projects[0].state,'done')
+})
 
 test('solo observatory from surface resources, restart in furnace and mid-roof, obstructed then clear view', async t => {
   const r = rig(t)
