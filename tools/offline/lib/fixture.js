@@ -72,7 +72,7 @@ function plan(sc, world = { id: 'legacy', seed: 7, terrain: 'flat' }) {
   for (const b of blobs) for (let x = b.x; x <= b.x + b.dx; x++) for (let y = b.y; y <= b.y + b.dy; y++) for (let z = b.z; z <= b.z + b.dz; z++) (b.ore === 'coal_ore' ? coal : iron).add(`${x},${y},${z}`)
   const ironCells = [...iron].filter(c => !coal.has(c)).map(c => c.split(',').map(Number))
   const reachable = ironCells.filter(([x, , z]) => dist(x, z, 0, 0) <= IRON_REACH_R).length
-  const fixtureHash = sha(JSON.stringify({ cmds, probes, items: sc.items || [], start: sc.start, time: sc.time, daylight: !!sc.daylight, difficulty: sc.difficulty || 'normal', mobs: !!sc.mobs, after: sc.after || [], minutes: sc.minutes }))
+  const fixtureHash = sha(JSON.stringify({ cmds, probes, ...(sc.settlement ? { settlement: sc.settlement } : {}), items: sc.items || [], start: sc.start, time: sc.time, daylight: !!sc.daylight, difficulty: sc.difficulty || 'normal', mobs: !!sc.mobs, after: sc.after || [], minutes: sc.minutes }))
   return { world, scenario: sc.name, ...w, terrainCmds: t.terrainCmds, oresCmds, buildCmds, cmds, probes, expect, ironCells: ironCells.length, ironReachable: reachable, fixtureHash }
 }
 

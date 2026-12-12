@@ -57,6 +57,8 @@ The players use the host walking policy with digging, bridging, towers and parko
 
 ### Standalone offline setup
 
+For the runnable two-player campaign use [Settlement v1](SETTLEMENT.md).
+
 Run with the actual fresh isolated campaign id and epoch. The first invocation prints the proposed footprint and id. After reviewing both, pass that id as the second argument to create a separate approved bundle.
 
 ```powershell
@@ -65,7 +67,7 @@ node tools/offline/joint-bakery.js campaign:bakery:1
 node tools/offline/joint-bakery.js campaign:bakery:1 j85c0947c789b7d437f4c
 ```
 
-Each call creates a new temporary folder with a tick board, private state files and fixture.json. This is a setup generator. It does not start clients, modify the bed or register a scenario in bed.js. For a future trial the harness must stage the manifest in a disposable flat seed-7 survival world, apply only its source and backing before play, use the two specified starting positions and separate bags, then supply the generated state files **after** bot preparation and **before** launch. Use the bed's isolated offline names, environment and live-world guards, matching world id and board, memory and negotiation enabled. Ozo starts with five seeds for nine plantings. Neither client has wheat or bread. Keep normal random ticks and daylight. Record the actual revision, both server inventory traces, planted blocks, glass, board history, survival and free time. Interrupt one client after a deposit and resume with the same state. Verify six mature cuts, nine plantings, two crafts, three standing crops, an empty barrel and released holds. Record missed or incomplete runs.
+Each call creates a new temporary folder with a tick board, private state files and fixture.json. This is a setup generator. It does not start clients, modify the bed or register a scenario in bed.js. The campaign below consumes the same description directly. Never copy a generated bundle over a checkpoint.
 
 ### Evidence
 

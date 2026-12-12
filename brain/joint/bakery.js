@@ -12,7 +12,7 @@ function must(r) {
   if (!r.ok) throw Error(r.code + ': ' + r.reason)
   return r
 }
-function install(api, engine) {
+function install(api, engine, settlement) {
   const { bot, scheduler, statePath } = api
   const board = bot._board
   if (!scheduler || !statePath || board.unit !== 'tick' || !board.world.startsWith('campaign:')) return
@@ -48,6 +48,7 @@ function install(api, engine) {
     return cfg.approved === id && scope.world === board.world && plan({ ...cfg, players }).id === id
   }
   function available(ctx) {
+    if (settlement && (!settlement.ready() || !settlement.workTime())) return false
     const time = bot.time?.timeOfDay
     return !stopped && !ctx.aborted && Number.isFinite(time) && (time < 2000 || time > 9000) &&
       (!scope.farm || (!bot._nearMobFarm?.() && bot.heldItem?.name !== 'lava_bucket')) &&
@@ -159,9 +160,15 @@ function install(api, engine) {
   async function run(ctx) {
     if (busy || terminal() || !available(ctx)) return status
     busy = true
-    try { status = await step(ctx) }
+    try {
+      settlement?.log('turn')
+      status = await step(ctx)
+    }
     catch (err) { status = { id, state: 'blocked', why: err.message } }
-    finally { busy = false }
+    finally {
+      busy = false
+      settlement?.log('result', { state: status.state, phase: status.phase, why: status.why })
+    }
     return status
   }
   scheduler.routine({ name: topic, priority: 10, idleOnly: true, intervalMs: 5000, defaultEnabled: true,

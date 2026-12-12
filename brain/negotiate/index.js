@@ -95,11 +95,13 @@ module.exports = function register(api) {
   }
 
   let timer = null, bakery
+  // Registration precedes every module's start(), including the autopilot.
+  const settlement = env.BOT_SETTLEMENT && require('../joint/settlement').install(api, engine)
   return {
     name: 'negotiate',
     start() {
       addOptions()
-      try { bakery = require('../joint/bakery').install(api, engine) } catch (e) { log('bakery disabled: ' + e.message) }
+      try { bakery = require('../joint/bakery').install(api, engine, settlement) } catch (e) { log('bakery disabled: ' + e.message) }
       timer = setInterval(() => { try { engine.tick() } catch (e) { log('tick: ' + e.message) } }, 2000); if (timer.unref) timer.unref()
       log(`trading on the board as ${me}`)
     },

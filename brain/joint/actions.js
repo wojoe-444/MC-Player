@@ -28,7 +28,16 @@ module.exports = async function act({ bot, phase, pos, file, guard, started, beg
   const bag = () => Object.fromEntries(Object.keys(delta).map(k => [k, count(bot.inventory.items(), k)]))
   const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
   function visible(block) {
-    check(block && eye().distanceTo(block.position.offset(.5, .5, .5)) < 4 && bot.canSeeBlock(block), 'out of sight or reach')
+    check(block && eye().distanceTo(block.position.offset(.5, .5, .5)) < 4, 'out of sight or reach')
+    if (!bot.canSeeBlock(block)) {
+      // From the table placement stand its new block may obscure the
+      // barrel's centre. Inspect the exposed top, never interact through it.
+      check(placing && block.name === 'barrel' && phase === 'crafting_table' && bot.world?.raycast, 'out of sight or reach')
+      const dir = block.position.offset(.5, .99, .5).minus(eye())
+      const hit = bot.world.raycast(eye(), dir.scaled(1 / dir.norm()), dir.norm() + .05,
+        (b, iter) => !!iter.intersect(b.shapes, b.position))
+      check(hit?.position.equals(block.position), 'out of sight or reach')
+    }
     return block
   }
   const placing = phase === 'barrel' || phase === 'crafting_table'

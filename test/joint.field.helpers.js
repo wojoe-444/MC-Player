@@ -3,11 +3,11 @@ const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const WorldSync = require('prismarine-world/src/worldsync')
 
-module.exports = function field(canopy = false) {
+module.exports = function field(canopy = false, x = 0, y = 65) {
   const map = new Map()
   const set = (p, name, age) => map.set(p.toString(), { name, age })
-  const crop = i => new Vec3(i, 65, 4)
-  const water = new Vec3(3, 64, 3)
+  const crop = i => new Vec3(x + i, y, 4)
+  const water = new Vec3(x + 3, y - 1, 3)
   set(water, 'water')
   for (let i = 0; i < 3; i++) {
     set(crop(i).offset(0, -1, 0), 'dirt')
@@ -31,7 +31,7 @@ module.exports = function field(canopy = false) {
       bot.inventory.emptySlotCount = () => 12
       const station = bot.blockAt, place = bot.placeBlock
       bot.blockAt = p => {
-        if (p.z === 0 && p.y <= 65) return station(p)
+        if (p.z === 0 && p.y <= y) return station(p)
         const b = map.get(p.toString())
         return { name: b?.name || 'air', position: p, getProperties: () => ({ age: b?.age, level: 0 }) }
       }
@@ -40,7 +40,7 @@ module.exports = function field(canopy = false) {
       bot.world = new WorldSync()
       bot.world.getBlock = p => {
         const b = bot.blockAt(p)
-        if (p.y === 64 && b.name === 'air') b.name = 'stone'
+        if (p.y === y - 1 && b.name === 'air') b.name = 'stone'
         b.shapes = ['air', 'water', 'wheat'].includes(b.name) ? [] : [[0, 0, 0, 1, b.name === 'farmland' ? .9375 : 1, 1]]
         if (f.hidden?.equals(p)) return null
         return b
@@ -62,7 +62,7 @@ module.exports = function field(canopy = false) {
       bot.waitForTicks = async n => {
         const g = bot.pathfinder.goal
         if (g) {
-          if (!f.stuck) bot.entity.position = new Vec3(g.x + .5, g.y, g.z + .5)
+          if (!f.stuck) bot.entity.position = new Vec3(g.x + (f.stopX ?? .5), g.y, g.z + (f.stopZ ?? .5))
           bot.pathfinder.goal = null
           f.onWalk?.(bot)
         }
