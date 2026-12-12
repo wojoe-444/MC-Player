@@ -156,6 +156,7 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 26. **Separate a reason to try from evidence of progress.** Let a weak signal prompt a bounded probe. Record failed probes across restarts and require stronger evidence before resetting the failure history.
 27. **Trace the action that actually ran.** Record the selected step, nested calls, observed outcome and final classification together. Test changed labels with unchanged evidence, then changed evidence with the same label.
 28. **Test what survives abrupt exit.** Interrupt after confirmation and reopen the log from a fresh process. Compare recorded actions by type with an independent count. Keep a missing observation unknown even when the final state looks right.
+29. **Measure what extra time bought.** When a scheduling fix frees time for a search, compare the distinct places or options examined and the verified yield. More work can leave the search almost unchanged.
 
 ## What went wrong
 
@@ -163,6 +164,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| In [the iron trial](../OFFLINE-IRON-446-9e82655-vs-428741e.md), a one-second cooldown let a 235-second construction job start. | The picker granted an incidental turn before checking the remaining wait. | Recheck after the short success cooldown. The paired candidate spent 26 more seconds mining but searched only two additional cells in the relevant band and still found nothing. | Track search coverage separately from time on task. |
 | Both [restart controls](../OFFLINE-PROJECT-456-LEDGER.md) passed with one missing roof placement each. | The actor could exit with confirmed events still in its five-second queue. | Append pending rows when a new placement is confirmed. Both repeats retained the first plank. | Verify the action record separately from the final result. |
 | Two [completed builds](../OFFLINE-PROJECT-456-MOVEMENT.md) triggered high oscillation flags. | Every cell had a preferred position. Following them in order repeatedly crossed the same room. | Recheck reach and visibility from the current position and group dependent actions by side. Both repeats passed, though a failed placement check delayed one. | Measure travel and completed work together. Report recovery time separately because less travel need not mean faster completion. |
 | In the [solo trials](../OFFLINE-PROJECT-456-FIELD-TRIALS.md), a restarted builder placed another block, then routine work spent its materials and mined outside the permit. | Priority affected the next choice only while the project was eligible. | In simulation, keep restrictions through cooldown and reload, check the actual recipe and recheck the shortage before digging. Server validation remains open. | Test competing work during the gaps between successful actions. Include a control where the same action has surplus to spend. |

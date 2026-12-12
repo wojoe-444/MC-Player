@@ -143,6 +143,34 @@ test('the iron step cooling for a few seconds holds the bot at the mine instead 
   } finally { r.close() }
 })
 
+test('a successful empty branch keeps its short cooldown before a first storage-room turn', async () => {
+  const r = rig()
+  try {
+    r.on()
+    r.G.ironRoute = {}
+    r.mission.begin('iron-expedition')
+    const iron = r.G.steps.find(s => s.id === 'iron')
+    iron.run = async () => {
+      r.w.pos.y = 40
+      r.mission.recordShipment(r.mission.shipment(), 'extract', 'empty branch')
+      return true
+    }
+    r.G.steps.push(r.step('storage-room', () => true, () => {}))
+    await r.G.step()
+    r.clock.t += 275
+    assert.equal(r.G.pickPlain().id, 'storage-room')
+    const t = r.clock.t
+    await r.G.step()
+    assert.equal(r.G.lastStep, 'mission-hold')
+    assert.ok(r.clock.t - t <= 1300)
+    assert.equal(r.G.pick().id, 'iron')
+    assert.equal(r.mission.status().counters.allowed, 0)
+    iron.run = async () => false
+    await r.G.step()
+    assert.equal(r.G.pick().id, 'storage-room', 'a failed step yields the unspent turn')
+  } finally { r.close() }
+})
+
 test('survival is never held back: eating preempts the expedition at once, the interruption is counted, and the expedition goes on afterwards', async () => {
   const r = rig()
   try {
