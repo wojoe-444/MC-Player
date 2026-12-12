@@ -145,6 +145,7 @@ module.exports = function plan(G, S, M, api, log) {
   const ladderShaft = () => st.mine && st.mine.ladder ? { id: st.mine.shaft, entry: st.mine.entry, bottom: st.mine.bottom, wall: st.mine.wall || [1, 0] } : null
   const farMine = () => { try { const h = home(); return !!(st.mine && st.mine.entry && h && Math.hypot(st.mine.entry[0] - h.x, st.mine.entry[2] - h.z) > 48) } catch { return false } }
   const daylightLeft = () => { const t = bot.time && bot.time.timeOfDay; return typeof t === 'number' && t < 11500 ? 11500 - t : 0 }
+  const route = G.ironRoute = require('./expedition').route(G, S, LD, home)
   const ironUnits = () => cnt('iron_ingot') + cnt('raw_iron')
   const ARMOR = [['iron_chestplate', 8, 'torso'], ['iron_leggings', 7, 'legs'], ['iron_helmet', 5, 'head'], ['iron_boots', 4, 'feet']]
   const worn = (slot) => { try { return bot.inventory.slots[bot.getEquipmentDestSlot(slot)] } catch { return null } }
@@ -332,8 +333,11 @@ module.exports = function plan(G, S, M, api, log) {
     { id: 'shield', need:() => !hasShield() && cnt('iron_ingot') >= 1 && S.logs() * 4 + S.planks() >= 6, run: async () => {
       const ok = await S.craft('shield', 1); const it = S.items().find(i => i.name === 'shield'); if (it) { try { await bot.equip(it, 'off-hand') } catch {} }
       note('shield ' + (ok ? 'made and worn' : 'craft failed')); return ok } },
-    { id: 'iron-smelt', need: () => cnt('raw_iron') >= 3 || (cnt('raw_iron') >= 1 && nextGearCost() != null && ironUnits() >= nextGearCost()), cool: 60000,   // (fewer than 3 when that is what the next armor piece needs: the shield takes 1)
-      run: async () => { const got = await S.smelt('raw_iron', cnt('raw_iron')); note('smelted iron ' + got); G.dayCount('ingots', got); return got > 0 } },
+    { id: 'iron-smelt', need: () => route.trip()?.cargo ? route.trip().stage === 'deliver' : cnt('raw_iron') >= 3 || (cnt('raw_iron') >= 1 && nextGearCost() != null && ironUnits() >= nextGearCost()), cool: 60000,   // (fewer than 3 when that is what the next armor piece needs: the shield takes 1)
+      run: async () => {
+        const trip = route.trip()
+        if (trip?.cargo) return route.deliver(trip)
+        const got = await S.smelt('raw_iron', cnt('raw_iron')); note('smelted iron ' + got); G.dayCount('ingots', got); return got > 0 } },
     // Walter 2026-11-06: no iron tools, they waste iron (they went with every death). Stone tools are the default; iron goes into armor
     // (and the shield). The one iron pickaxe is made in the tunnel when an ore that needs it (diamond, gold, redstone, emerald) is in sight.
     { id: 'iron-gear', need: () => !NO_ARMOR && ARMOR.some(([n, c, s]) => !S.has(n) && !(worn(s) && worn(s).name === n) && cnt('iron_ingot') >= c), run: async () => {
@@ -634,13 +638,39 @@ module.exports = function plan(G, S, M, api, log) {
       if (cnt('wheat') >= 3) await S.craft('bread', Math.floor(cnt('wheat') / 3))
       note(`harvest: ${n} wheat cut and replanted, bread ${cnt('bread')}`); return n > 0 } },
 
-    { id: 'iron', budget: 600000, need:() => !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && spareTools() && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
+    { id: 'iron', budget: 600000, need:() => route.trip()?.cargo ? route.trip().stage === 'return' : !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && spareTools() && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
      
       // ONE established mine (Walter: a player builds one staircase and routes to it, instead of breaching the surface again and again).
       // st.mine = { entry: surface cell where the staircase starts, bottom: where it ends, path: cells walked on the way down }.
       // Going down = walk to the entry and down the existing stairs; only the very first trip (or a lost shaft) digs a new one.
       // Underground everything is free: tunnels branch from the bottom in turn.
-      const h = home(), y = Math.floor(bot.entity.position.y)
+      const h = home(), trip = route.trip()
+      let y = Math.floor(bot.entity.position.y)
+      if (trip) {
+        if (trip.cargo) return route.exit(trip, ladderShaft())
+        if (!h) return route.fail('missing home')
+        // Stone/shelter work can leave us underground without any mine. Walk
+        // back on existing ground before choosing a surface site or crafting.
+        const known = LD.nearestShaft(h, 250)
+        if (known) {
+          if (known.digging && known.by !== bot.username) return route.fail('shaft in use by another player')
+          if ((st.avoidMines || []).some(q => Math.hypot(known.bottom[0] - q[0], known.bottom[2] - q[2]) < (q[3] || 48))) return route.fail('unsafe shaft near a recorded danger')
+          if (st.mine?.shaft !== known.id) st.mineEmpty = 0
+          if (known.digging && cnt('ladder') < known.bottom[1] - 14 && route.atHome()) {
+            await LD.ensureLadders(known.bottom[1] - 14)
+            if (cnt('ladder') < known.bottom[1] - 14) return route.fail('short of ladders for interrupted shaft')
+          }
+          if (st.mineEmpty >= 2 && known.bottom[1] - 8 >= 4 && cnt('ladder') < 8 && route.atHome()) {
+            await LD.ensureLadders(8)
+            if (cnt('ladder') < 8) return route.fail('short of ladders for extension')
+          }
+          st.mine = { entry: known.entry, bottom: known.bottom, wall: known.wall, ladder: true, shaft: known.id, path: [] }
+          G.save()
+        } else if (!st.mine?.ladder && !(await route.walkHome())) return false
+        y = Math.floor(bot.entity.position.y)
+        trip.baseline = cnt('raw_iron')
+        route.mark(trip, 'descend', 'kit ready, ' + cnt('torch') + ' torches, ' + S.freeSlots() + ' slots')
+      }
       // water or lava on every side, three times running (17:05: a spot under home by an aquifer, 15 minutes of retries): this site is done.
       // Back to the surface; the shaft is given up and the next one starts at another spot around home.
       // first a level 8 further down the same shaft (twice at most): the aquifer at y20 under 150,-298 ended the only dry shaft in
@@ -662,12 +692,14 @@ module.exports = function plan(G, S, M, api, log) {
       }
       // ---- Walter 2026-11-10 (taste): one laddered mineshaft per area, shared by both bots and reused within 250 blocks; a staircase
       // only when no shaft can be had. The registry is Downloads/bot-shared/registry.json. ----
-      if (y > 56 && !(st.mine && st.mine.ladder)) {
+      if ((trip || y > 56) && !(st.mine && st.mine.ladder)) {
         const h0 = home(), near = h0 && LD.nearestShaft(h0, 250)
         if (near) { st.mine = { entry: near.entry, bottom: near.bottom, wall: near.wall, ladder: true, shaft: near.id, dir0: st.mineDir || 0, path: [] }; st.mineEmpty = 0; G.save(); note(`mine: the laddered shaft ${near.id} (y${near.entry[1]} to y${near.bottom[1]}) is the way down`) }
         else if (h0) {
           const depth = Math.max(10, h0.y - 14), woodLadders = Math.floor(S.logs() * 3.4 + S.planks() * 0.85 + S.count('stick') * 0.43)
-          if (S.count('ladder') + woodLadders < depth) { note(`mine: a laddered shaft needs ${depth} ladders; have ${S.count('ladder')} and wood for ${woodLadders}, getting wood first`); st.wantLogs = Math.ceil((depth - S.count('ladder')) / 3.4) + 4; G.cool.iron = Date.now() + 3 * 60000; return false }
+          if (S.count('ladder') + woodLadders < depth) {
+            if (trip) { G.stepWhy = 'short of wood for ladders'; route.mark(trip, 'prepare', G.stepWhy) }
+            note(`mine: a laddered shaft needs ${depth} ladders; have ${S.count('ladder')} and wood for ${woodLadders}, getting wood first`); st.wantLogs = Math.ceil((depth - S.count('ladder')) / 3.4) + 4; G.cool.iron = Date.now() + 3 * 60000; return false }
           // the entry: open flat ground 5-10 out from the bed, off the shelter, the farm and the grove, no water beside it
           let entry = null
           for (let r = 5; r <= 10 && !entry; r++) for (let a = 0; a < 16 && !entry; a++) {
@@ -679,22 +711,56 @@ module.exports = function plan(G, S, M, api, log) {
           }
           if (!entry) { note('mine: no spot for a laddered shaft near home, a staircase this once'); }
           else {
-            await LD.ensureLadders(Math.min(64, depth))
+            const required = trip ? Math.max(1, entry.y - 14) : Math.min(64, depth)
+            await LD.ensureLadders(required)
+            if (trip && cnt('ladder') < required) {
+              route.mark(trip, 'prepare', 'ladder crafting short')
+              return route.fail('short of ladders ' + cnt('ladder') + '/' + required)
+            }
             note(`mine: digging the laddered shaft at ${entry} (${S.count('ladder')} ladders)`)
-            const sh = await LD.dig(entry, 14)
+            const sh = await LD.dig(entry, 14, { expedition: !!trip })
+            if (trip && (!sh?.bottom || sh.bottom[1] > entry.y - 10)) {
+              if (sh?.bottom) await LD.up(sh)
+              return route.fail('shaft stopped: ' + (sh?.end || 'no path to entry'))
+            }
             if (sh && sh.bottom && sh.bottom[1] <= entry.y - 10) { st.mine = { entry: sh.entry, bottom: sh.bottom, wall: sh.wall, ladder: true, shaft: sh.id, dir0: st.mineDir || 0, path: [] }; st.mineEmpty = 0; G.save(); note(`mine: laddered shaft dug from y${entry.y} to y${sh.bottom[1]} (${sh.end})`) }
             else { note('mine: the laddered shaft stopped at y' + (sh && sh.bottom ? sh.bottom[1] : '?') + ' (' + (sh && sh.end) + '), climbing out'); await LD.up(sh || { entry: [entry.x, entry.y, entry.z], bottom: [entry.x, Math.floor(bot.entity.position.y), entry.z], wall: [1, 0] }); G.cool.iron = Date.now() + 10 * 60000; return false }
           }
         }
       }
-      if (y > 56 && st.mine && st.mine.ladder) {
+      if (trip && st.mine?.ladder) {
+        const sh = ladderShaft(), b = v(...sh.bottom)
+        // A fresh dig already ends here. Rejoin from a branch at this level
+        // without the old trip to the surface and down again.
+        if (Math.abs(bot.entity.position.y - b.y) <= 2) {
+          if (S.dist(b) > 2) await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms: 60000, escalate: false })
+        } else {
+          await LD.clearPlug(sh)
+          if (LD.inColumn(sh)) await LD.rideTo(sh, b.y)
+          else await LD.down(sh)
+        }
+        if (S.dist(b.offset(0.5, 0, 0.5)) > 2) return route.fail('no path to registered shaft bottom')
+        const saved = LD.shafts().find(s => s.id === sh.id)
+        if (saved?.digging && saved.by !== bot.username) return route.fail('shaft in use by another player')
+        if (saved?.digging && b.y > 14) {
+          if (cnt('ladder') < b.y - 14) {
+            await LD.up(sh)
+            route.mark(trip, 'prepare', 'interrupted shaft needs more ladders')
+            return route.fail('short of ladders for interrupted shaft')
+          }
+          const resumed = await LD.dig(b, 14, { into: saved, expedition: true })
+          if (!resumed) return route.fail('blocked resuming shaft')
+          st.mine.bottom = resumed.bottom; G.save()
+        }
+        if (sh.entry[1] - st.mine.bottom[1] < 10) { await LD.up(ladderShaft()); return route.fail('blocked shallow shaft') }
+      } else if (y > 56 && st.mine && st.mine.ladder) {
         const sh = ladderShaft()
         // a block that ended up in the shaft column (a dirt plug) stops the ride, so it is dug out first, as pursue does (bot-asks, 2026-11-11)
         await LD.clearPlug(sh).catch(() => 0)
         if (!(await LD.down(sh))) { st.mine.fails = (st.mine.fails || 0) + 1; G.save(); note('mine: could not ride the ladder down (' + st.mine.fails + ')'); await LD.up(sh); if (st.mine.fails >= 3) { st.mine = null; G.save() } return false }
         st.mine.fails = 0; note('mine: down the ladder to y' + Math.floor(bot.entity.position.y))
       }
-      if (y > 56 && !(st.mine && st.mine.ladder)) {
+      if ((trip || y > 56) && !(st.mine && st.mine.ladder)) {
         if (st.mine && st.mine.bottom) {
           const e = v(...st.mine.entry), b = v(...st.mine.bottom)
           await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: false, ms: 120000 })
@@ -824,6 +890,12 @@ module.exports = function plan(G, S, M, api, log) {
         try { const r = await M.descend(20, { maxSteps: 120, dir0: st.mine.dir0 }); note('mine: carried the shaft on down to y' + Math.floor(bot.entity.position.y) + ' ' + JSON.stringify(r)) }
         finally { const b = S.flo(bot.entity.position); if (b.y < st.mine.bottom[1]) st.mine.bottom = [b.x, b.y, b.z]; if (b.y <= 22) delete st.mine.partial; G.save() }
       }
+      if (trip) {
+        if (!st.mine?.bottom || bot.entity.position.y > st.mine.entry[1] - 4) return route.fail('descent did not reach the mine')
+        route.mark(trip, 'extract', 'reached ' + (st.mine.shaft || 'stairs') + ' at y' + Math.floor(bot.entity.position.y))
+        route.pickup(trip)
+        if (trip.cargo) { G.dayCount('iron', trip.cargo); return route.exit(trip, ladderShaft()) }
+      }
       // the shaft bottom is where the tunnels meet caves: light every spawnable cell around it before tunnelling (OzoGo444 died there to a
       // zombie, a skeleton and a spider in one minute, 06:59; light from light.js, the server's light data is scrambled)
       if (bot.entity.position.y < 56 && cnt('torch') >= 8) {
@@ -839,30 +911,47 @@ module.exports = function plan(G, S, M, api, log) {
             const g = S.block(p.offset(0, -1, 0)); if (g && await S.placeAgainst(g, v(0, 1, 0), 'torch')) { lit++; done.push(p) }
           }
           if (lit) note(`mine: lit ${lit} dark spots around the shaft bottom (${cells.length} spawnable)`)
-        } catch (e) { log('PLAN', 'mine lighting: ' + e.message) }
+        } catch (e) { if (trip && (S.isAbort(e) || e.name === 'StepTimeout')) throw e; log('PLAN', 'mine lighting: ' + e.message) }
       }
       st.mineDir = ((st.mineDir || 0) + 1) % 4
       { const here = S.flo(bot.entity.position), D = [[1, 0], [0, 1], [-1, 0], [0, -1]]   // the order M.tunnel uses
-        const bad = (d) => (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
-        for (let k = 0; k < 4 && bad(st.mineDir); k++) st.mineDir = (st.mineDir + 1) % 4 }
+        const wall = trip && st.mine?.ladder && st.mine.wall
+        const bad = (d) => (wall && D[d][0] === wall[0] && D[d][1] === wall[1]) ||
+          (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
+        for (let k = 0; k < 4 && bad(st.mineDir); k++) st.mineDir = (st.mineDir + 1) % 4
+        if (trip && bad(st.mineDir)) return route.fail('no safe tunnel heading')
+      }
       const before = ironUnits()
+      const shaft = trip && ladderShaft()
+      const safeOre = shaft ? b => b.position.x !== shaft.entry[0] + shaft.wall[0] || b.position.z !== shaft.entry[2] + shaft.wall[1] : null
       // ore the shaft itself has exposed (iron_ore on two sides of OzoGo444's shaft at y36-37 while the tunnels mined 0 for an hour): taken first,
       // only what the bot can see from where it stands (no x-ray), a short budget, never copper or coal on its own
       try {
         if (st.mine && st.mine.ladder && S.underground() && Math.floor(bot.entity.position.y) <= (st.mine.bottom ? st.mine.bottom[1] + 3 : 999)) {
-          const got = await S.gather(/^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, 6, { radius: 7, ms: 45000, dig: true })
+          const got = await S.gather(trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, 6, { radius: 7, ms: 45000, dig: true,
+            ...(trip ? { filter: safeOre, escalate: false, stopWhen: () => { route.pickup(trip); return false } } : {}) })
           if (got) note(`mine: ${got} ore block(s) the shaft had exposed, iron now ${ironUnits()}`)
         }
       } catch (e) { if (e && /Abort|StepTimeout/.test(String(e.name))) throw e }
+      if (trip) {
+        route.pickup(trip)
+        if (trip.cargo) {
+          G.dayCount('iron', trip.cargo)
+          st.mineEmpty = 0
+          return route.exit(trip, ladderShaft())
+        }
+      }
       // 20 blocks, not 40: the walk back to the shaft stays in its own tunnels. A bottom 45 blocks off its entry sent the pathfinder
       // through the deep caves, and zombies killed the bot at y-8 (00:17)
       // (no nextGearCost stop here: with no shield it is 1, so the stop was already true and the trip rode down and up with nothing dug, flag-custom-shaft-round-trip.
       // The climb after the tunnel still banks the iron and goes up.)
       const t = await M.tunnel(st.mineDir, (st.mine && (st.mine.path || []).length > 3) ? 32 : 20, {   // (32 with recorded stairs: iron came at 0-2 a day from 20-block tunnels on the Earth map, 2026-11-09)
-       targets: /^(deepslate_)?(iron|coal|copper|gold|diamond|redstone|lapis)_ore$/, torchEvery: 6, stop: () => S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (farMine() && daylightLeft() < 2600) })
+       oreFilter: safeOre, onPickup: trip ? () => route.pickup(trip) : null,
+       targets: trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|coal|copper|gold|diamond|redstone|lapis)_ore$/, torchEvery: 6, stop: () => trip?.cargo || S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (farMine() && daylightLeft() < 2600) })
       note(`mine: tunnel ${t.len} blocks, mined ${t.mined}, iron +${ironUnits() - before} (${t.reason})`)
       G.dayCount('iron', Math.max(0, ironUnits() - before)); G.dayCount('tunnels', 1)
       if (ironUnits() - before >= 3) st.mineDeaths = 0   // a good haul: the shaft is worth keeping
+      if (trip && trip.cargo) { st.mineEmpty = 0; return route.exit(trip, ladderShaft()) }
       // the four tunnels from this bottom are dug out: walking them again mines nothing (06:56, "tunnel 40 blocks, mined 0" in 11 s).
       // Two empty walks in a row: a new level 8 blocks further down the same shaft, which becomes the shaft bottom
       // by iron, not by any ore: at y20 on the Earth map the tunnels kept finding copper and coal (55 raw copper, 2 raw iron) and never
@@ -870,10 +959,15 @@ module.exports = function plan(G, S, M, api, log) {
       if ((ironUnits() - before) === 0 && t.len >= 16) st.mineEmpty = (st.mineEmpty || 0) + 1; else if (ironUnits() - before > 0) st.mineEmpty = 0
       // not below y4: the deepslate caves under that killed the bot at y-8 (two skeleton arrows, 23:26), and iron is best around y16
       if ((st.mineEmpty || 0) >= 2 && st.mine && st.mine.ladder && st.mine.bottom && st.mine.bottom[1] - 8 >= 4) {
+        if (trip && cnt('ladder') < 8) {
+          await LD.up(ladderShaft())
+          route.mark(trip, 'prepare', 'need eight ladders before extending')
+          return route.fail('short of ladders for extension')
+        }
         const sh = LD.shafts().find(s => s.id === st.mine.shaft)
         if (sh) { const bb = v(...sh.bottom); if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: 90000, escalate: false })
-          if (S.dist(bb.offset(0.5, 0, 0.5)) < 2) { const r = await LD.dig(bb, sh.bottom[1] - 8, { into: sh }); if (r && r.bottom) { st.mine.bottom = r.bottom; st.mineEmpty = 0; G.save(); note(`mine: the laddered shaft goes on down to y${r.bottom[1]} (${r.end})`) } } }
-      } else if ((st.mineEmpty || 0) >= 2 && st.mine && st.mine.bottom && st.mine.bottom[1] - 8 >= 4) {
+          if (S.dist(bb.offset(0.5, 0, 0.5)) < 2) { const r = await LD.dig(bb, sh.bottom[1] - 8, { into: sh, expedition: !!trip }); if (r && r.bottom) { st.mine.bottom = r.bottom; st.mineEmpty = 0; G.save(); note(`mine: the laddered shaft goes on down to y${r.bottom[1]} (${r.end})`) } } }
+      } else if ((st.mineEmpty || 0) >= 2 && st.mine && (!trip || !st.mine.ladder) && st.mine.bottom && st.mine.bottom[1] - 8 >= 4) {
         const target = st.mine.bottom[1] - 8
         // from the foot of the shaft, back along its own tunnel, so each new level stays under the shaft (it used to start at the tunnel's far end)
         { const bb = v(...st.mine.bottom); if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: 90000, escalate: false }) }
@@ -884,12 +978,13 @@ module.exports = function plan(G, S, M, api, log) {
       }
       // blocked tunnels (water, lava): just branch another way next time, from the same shaft bottom; no new surface breach
       if (t.len === 0 && /water|lava|hazard|clear-fail|blocked/.test(String(t.reason))) { st.mineBlocked = (st.mineBlocked || 0) + 1; G.save() } else st.mineBlocked = 0
-      if (S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || ironUnits() >= 24 || gearWithin()) { const up = await M.goSurface(); note('mine: back up ' + up + (gearWithin() ? ' (iron for the next armor piece: ' + ironUnits() + ')' : '')) }
+      if (S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (!trip && (ironUnits() >= 24 || gearWithin()))) { const up = await M.goSurface(); note('mine: back up ' + up + (gearWithin() ? ' (iron for the next armor piece: ' + ironUnits() + ')' : '')) }
       else if (farMine() && daylightLeft() < 2600) {
         const up = await M.goSurface(); const h = home()
         note('mine: dusk, heading home from the far mine (' + up + ')')
         if (h && S.skyVisible() !== null) await S.goto(new goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, ms: 120000 })
       }
+      if (trip && t.len === 0) return route.fail('tunnel blocked: ' + t.reason)
       return true } }
   ]
 

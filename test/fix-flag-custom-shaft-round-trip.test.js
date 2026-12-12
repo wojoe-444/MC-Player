@@ -63,7 +63,7 @@ function rig({ ingots, shield, freeSlots = 20 }) {
   require('../brain/autopilot/plan')(G, S, M, api, () => {})
   const iron = G.steps.find(s => s.id === 'iron')
   return {
-    G, iron, M,
+    G, iron, M, S, bot, dir,
     dispose: () => { try { G.dispose && G.dispose() } catch {} ; Date.now = realNow; if (prevReg === undefined) delete process.env.BOT_REGISTRY; else process.env.BOT_REGISTRY = prevReg }
   }
 }
@@ -95,4 +95,108 @@ test('control: the tunnel still stops on its own conditions (no free slots left)
     assert.equal(r.M.stops.length, 1, 'the trip reached its tunnel once')
     assert.equal(r.M.stops[0], true, 'a full bag still stops the tunnel')
   } finally { r.dispose() }
+})
+
+function expedition(t) {
+  const r = rig({ ingots: 16, shield: true })
+  t.after(r.dispose)
+  const { G, S, bot, M } = r
+  const bag = { raw_iron: 2, iron_ingot: 16 }
+  const count = S.count
+  S.count = k => bag[k] ?? count(k)
+  G.mission.optIn(true)
+  assert.ok(G.mission.begin('iron-expedition', { target: 4 }).ok)
+  const sh = { id: 'shared', entry: [0, 65, 0], bottom: [0, 55, 0], wall: [1, 0] }
+  M.LD.shafts = () => [sh]
+  M.LD.down = M.LD.dig = () => assert.fail('already at the registered bottom')
+  M.LD.up = async () => { bot.entity.position = new Vec3(1, 65, 0); return true }
+  M.tunnel = async (dir, len, options) => {
+    assert.ok(options.targets.test('iron_ore'))
+    assert.equal(!!options.stop(), false)
+    bag.raw_iron += 4
+    options.onPickup()
+    assert.ok(options.stop())
+    return { len: 2, mined: 4, reason: 'stop' }
+  }
+  return { ...r, bag, trip: G.mission.shipment(), smelt: G.steps.find(s => s.id === 'iron-smelt') }
+}
+
+test('expedition reuses a registered shaft and credits only newly smelted cargo', async t => {
+  const { G, iron, trip, smelt, S, bag } = expedition(t)
+  assert.ok(await iron.run())
+  assert.equal(G.state.mine.shaft, 'shared')
+  assert.equal(trip.stage, 'deliver')
+  assert.equal(trip.cargo, 4)
+  assert.equal(iron.need(), false)
+  assert.ok(smelt.need())
+  S.smelt = async () => 4
+  assert.equal(await smelt.run(), false)
+  assert.equal(trip.delivered, 0)
+  S.smelt = async (name, n) => { bag.raw_iron -= n; bag.iron_ingot += n; return n }
+  assert.ok(await smelt.run())
+  assert.equal(bag.raw_iron, 2)
+  assert.equal(trip.delivered, 4)
+  G.mission.steer(null, {})
+  assert.equal(G.mission.status().history.at(-1).status, 'done')
+})
+
+test('interrupted extraction checkpoints inventory, return outranks mining even with spent supplies', async t => {
+  const { G, iron, trip, smelt, M, S, dir } = expedition(t)
+  M.LD.up = async () => { throw new Error('interrupted') }
+  await assert.rejects(iron.run(), /interrupted/)
+  G.mission.stepEnded('iron', 'aborted', 100)
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-missions.json')))
+  const Mi = require('../brain/autopilot/mission')
+  const root = Mi.normalize(saved.missions[0]).mission
+  assert.deepEqual(root.trip, trip)
+  assert.equal(root.trip.stage, 'return')
+  assert.equal(smelt.need(), false)
+  S.freeSlots = () => 1
+  assert.ok(iron.need())
+  const hooks = { eligible: s => s === iron, info: () => ({}) }
+  for (const id of ['eat', 'whimsy']) assert.equal(G.mission.steer({ id }, hooks).id, id)
+  assert.equal(G.mission.steer({ id: 'storage' }, hooks), iron)
+  M.LD.up = async () => true // false positive, still under the bed
+  S.goto = async () => ({ ok: true })
+  assert.equal(await iron.run(), false)
+  assert.equal(trip.stage, 'return')
+  assert.equal(trip.delivered, 0)
+})
+
+test('unrelated underground start goes home first and short ladder craft never opens a shaft', async t => {
+  const { G, M, S, iron, trip, bot } = expedition(t)
+  G.state.mine = null
+  M.LD.shafts = () => []
+  S.logs = () => 30
+  S.hazardNear = () => ({})
+  M.LD.ensureLadders = async () => 0
+  assert.equal(await iron.run(), false)
+  assert.equal(bot.entity.position.y, 64)
+  assert.match(G.stepWhy, /short of ladders/)
+  assert.equal(trip.stage, 'prepare')
+  assert.equal(G.state.mine, null)
+})
+
+test('an interrupted dig releases lighting and saves only the observed rung', async t => {
+  const { M, S, bot, dispose } = rig({ ingots: 0, shield: true })
+  t.after(dispose)
+  const entry = new Vec3(7, 64, -2)
+  const records = []
+  M.LD.putShaft = sh => records.push(structuredClone(sh))
+  S.count = () => 6
+  S.goto = async () => { bot.entity.position = entry.offset(0.3, 0, 0.5) }
+  const old = S.block
+  let rung = null
+  S.block = p => rung?.equals(p) ? { name: 'ladder', position: p, boundingBox: 'empty' } : old(p)
+  S.digBlock = async b => {
+    assert.equal(bot._ladderWork.x, entry.x)
+    bot.entity.position.y = b.position.y
+    return true
+  }
+  S.placeAgainst = async (block, face) => { rung = block.position.plus(face); return true }
+  S.check = () => { if (rung) throw new Error('interrupted') }
+  await assert.rejects(M.LD.dig(entry, 48, { expedition: true }), /interrupted/)
+  assert.deepEqual(records.map(sh => sh.bottom), [[7, 63, -2]])
+  assert.equal(records[0].digging, true)
+  assert.equal(bot._ladderWork, undefined)
 })

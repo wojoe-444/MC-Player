@@ -201,3 +201,11 @@ test('wall-in: a second trigger while the first seal is still running does not s
   delete bot.entities[7]; bot.health = 20; bot.consume = async () => {}
   await until(() => { rt.scan(); return !sched.running }, 12000)       // heals, digs out, ends the task
 })
+
+test('automatic light leaves the active ladder cell open and still lights adjacent floor', async () => {
+  const { bot, light } = lightRig()
+  bot._ladderWork = { x: 0, z: 0, top: 20, bottom: 5 }
+  assert.equal((await light.lightHere()).why, 'ladder-cell')
+  bot.entity.position = new Vec3(1.5, 12, 0.5)
+  assert.ok((await light.lightHere()).ok)
+})

@@ -27,6 +27,8 @@ function makeLight({ bot, torches, log = () => {}, now = Date.now, cfg = {} }) {
       if (!torches.count()) return { ok: false, why: 'no-torches' }
       const pos = bot.entity.position, feet = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z))
       if (!force) {
+        const work = bot._ladderWork
+        if (work && feet.x === work.x && feet.z === work.z && feet.y < work.top && feet.y >= work.bottom) return { ok: false, why: 'ladder-cell' }
         lastChecked = pos.clone()
         if (!underground()) return { ok: false, why: 'open-sky' }
         const light = torches.lightOf(feet)

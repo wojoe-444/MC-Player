@@ -66,6 +66,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
   const posArr = () => { const p = bot.entity && bot.entity.position; return p ? [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.z * 10) / 10] : null }
   const dim = () => (bot.game && bot.game.dimension) || null
   const probe = {
+    delivered: () => Mi.rootOf(list())?.trip?.delivered || 0,
     count: (n) => S.count(n),
     tier: (t) => S.toolTier(t),
     foodUnits: () => S.foodPoints() + S.rawFood() * 2,
@@ -190,10 +191,19 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     // the caller may tighten (or loosen, within normalize's clamps) the root's budget and wall-clock deadline
     if (opts.budget && typeof opts.budget === 'object') made[0].budget = { ...made[0].budget, ...opts.budget }
     if (Number.isFinite(opts.wallMs)) made[0].deadline = t + opts.wallMs
+    if (G.ironRoute && kind === 'iron-expedition') {
+      const root = made[0]
+      root.done = { k: 'delivered', gte: root.workDone.gte }
+      root.workDone = null
+      root.steps.push('iron-smelt')
+      root.trip = require('./expedition').create(t)
+      if (!opts.motivation) root.motivation = 'bring home and smelt ' + root.done.gte + ' newly mined iron'
+    }
     const ok = []
     for (const m of made) { const n = Mi.normalize(m, t); if (!n.mission) return { ok: false, why: 'template produced an invalid record: ' + n.why }; ok.push(n.mission) }
     store.data.missions = list().concat(ok)
     const root = ok[0]; ensureEpisode(root)
+    if (root.trip) X.recordShipment(root.trip, 'prepare', 'checking mining supplies')
     X.counters.started++
     note(`mission ${root.id} begins: ${root.motivation}`)
     save(true)
@@ -203,6 +213,16 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
   X.abort = (why = 'reverted by hand') => { init(); const root = Mi.rootOf(list()); if (!root) return false; finish(root, 'abandoned', why, { backoff: false }); return true }
   X.dispose = () => { try { bot.removeListener('death', onDeath) } catch {} }
   X.fault = (e) => { X.faults++; log('MISSION_ERR', (e && (e.stack || e.message)) || String(e)); if (X.faults >= MAX_FAULTS && !X.tripped) { X.tripped = true; note(`missions switched off for this session after ${X.faults} errors; the plain picker runs and the checkpoint is left as it is`) } }
+
+  X.shipment = () => X.ready && store && X.enabled() ? Mi.rootOf(list())?.trip : null
+  X.recordShipment = (trip, stage, why) => {
+    const root = Mi.rootOf(list())
+    if (!root || root.trip !== trip) return
+    const at = now()
+    note(`iron ${root.id} at ${at} ${trip.stage} -> ${stage} (+${at - trip.at}ms) ${why} at ${posArr()}`)
+    trip.at = at; trip.stage = stage
+    touch(root); save(true)
+  }
 
   function autoStart(first) {
     const kinds = deps.autoStart || ['iron-expedition']
@@ -250,15 +270,17 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (res.failed) { finish(root, 'abandoned', `prerequisite "${res.failed.title}" is impossible: ${res.failed.why || 'gave up'}`); return first }
     if (res.rootEval.met) { finish(root, 'done', 'completion predicate holds: ' + (root.motivation || root.title)); return first }
     if (root.workDone && !root.latched && Mi.evalPred(root.workDone, probe).met) { root.latched = true; res = Mi.resolve(list(), probe) }
-    const phase = Mi.phaseOf(res)
+    const cargo = root.trip && root.trip.cargo > 0
+    const phase = cargo ? 'return' : Mi.phaseOf(res)
     if (phase !== root.phase) { note(`mission ${root.id}: ${root.phase} -> ${phase}`); root.phase = phase; touch(root); save(true) }
-    const leaf = res.leaf || root
+    const leaf = cargo ? root : res.leaf || root
     if (!leaf.progress) leaf.progress = { best: Mi.evalPred(progressPred(leaf, root), probe).value, at: t }            // the baseline: the first run that finds nothing already counts as one
     // what counts as the mission's own: the root's step, its allies, and the steps of prerequisites that are unmet right now. A prerequisite that holds
     // (the bag has room, the torches are made) has no claim on its steps any more: storage and lighting are then incidental like any other upkeep.
-    const retEx = phase === 'return' ? new Set(root.steps) : null           // on the way home with the iron the iron step stays out of every pick below
+    const shipmentStep = cargo && (root.trip.stage === 'deliver' ? 'iron-smelt' : 'iron')
+    const retEx = cargo ? new Set(root.steps.filter(s => s !== shipmentStep)) : phase === 'return' ? new Set(root.steps) : null           // on the way home with the iron the iron step stays out of every pick below
     const treeSteps = new Set([...root.allies, ...(retEx ? [] : root.steps)]); for (const m of treeOf(root)) if (m !== root && !res.pred(m).met) for (const s of m.steps) treeSteps.add(s)
-    const leafSteps = phase === 'return' ? [] : leaf.steps
+    const leafSteps = cargo ? [shipmentStep] : phase === 'return' ? [] : root.trip && leaf === root ? ['iron'] : leaf.steps
     const id = (s) => (s ? s.id : null)
 
     // on the way home with the iron the iron step is excluded; the plain picker (with the shaft climb and the idle walk home) does the rest
@@ -276,12 +298,16 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (pick && (pick.id === 'whimsy' || jumped)) { pause(root, 'free-time', pick.id, false); return pick }
     // 2. the agreed sleep: night and dawn belong to home, and nothing of the expedition's own is allowed to run then anyway
     if ((info.night || info.dawn) && !serving) { pause(root, 'sleep', pick && pick.id, false); return pick }
+    if (root.trip && serving && (cargo || (leaf === root && root.trip.stage === 'extract' && !info.dawn && !info.night))) {
+      activate(root, leaf)
+      return serving
+    }
     // 3. the mission's own work, or its allies, as picked
     if (pick && (leafSteps.includes(pick.id) || treeSteps.has(pick.id))) { activate(root, leaf); return pick }
     // the retry policy's distinct approach for one of the mission's own held steps (a walk somewhere new) is the mission's work too; for any other held step it is incidental
     if (pick && pick.id === 'retry-explore' && pick.for && (leafSteps.includes(pick.for) || treeSteps.has(pick.for))) { activate(root, leaf); return pick }
     if (!pick && serving) { activate(root, leaf); return serving }
-    if (!pick) { const home = retEx && homeStep(); if (home) { activate(root, leaf); return home } return maybeHold(root, leaf, leafSteps, t) || null }
+    if (!pick) { const home = retEx && !cargo && homeStep(); if (home) { activate(root, leaf); return home } return maybeHold(root, leaf, leafSteps, t) || null }
     // 4. an incidental step has won the pick: it gets its turn, or the mission goes on
     const reserve = reserveHit(root, leaf, pick.id)
     const verdict = reserve ? { ok: false, rule: 'reserve', why: reserve } : ledger.consider(pick.id)
@@ -293,7 +319,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     }
     X.counters.denied++; if (verdict.rule === 'reserve') X.counters.reserve++; root.spent.held++
     if (serving) { activate(root, leaf); traceHold(root, leaf, pick, serving, verdict.rule, verdict.why || `${pick.id} already had its turn`); return serving }
-    const home = retEx && homeStep()
+    const home = retEx && !cargo && homeStep()
     if (home) { activate(root, leaf); traceHold(root, leaf, pick, home, verdict.rule, verdict.why || `${pick.id} already had its turn`); return home }
     const hold = maybeHold(root, leaf, leafSteps, t)
     if (hold) { traceHold(root, leaf, pick, hold, verdict.rule, verdict.why || `${pick.id} already had its turn`); return hold }
@@ -371,7 +397,10 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     const ok = out === 'ok' || out === 'explore'
     if (ok) c.spent.fails = 0; else if (out !== 'parked') { c.spent.fails++; c.spent.failsTotal++ }
     // progress: the predicate holds now, or it is closer than it has been. A prerequisite that was met by this very run is not a run "without progress"
-    const e = Mi.evalPred(progressPred(c, root), probe), v = e.value
+    const e = Mi.evalPred(progressPred(c, root), probe)
+    // Pickup and return are measurable progress toward the next ingot. A
+    // repeatedly failed climb cannot increase this high-water mark.
+    const v = e.value + (c.trip?.stage === 'deliver' ? 0.75 : c.trip?.stage === 'return' ? 0.5 : c.trip?.stage === 'extract' ? 0.25 : 0)
     if (e.met || !c.progress || v > c.progress.best) { c.progress = { best: Math.max(v, c.progress ? c.progress.best : v), at: t }; c.spent.noProgress = 0 } else c.spent.noProgress++
     touch(c); touch(root)
     let why = null
@@ -391,6 +420,10 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     try {
       if (!X.ready || !store) return
       const root = Mi.rootOf(list()); if (!root) return
+      if (root.trip) {
+        root.trip.cargo = 0
+        X.recordShipment(root.trip, 'prepare', 'death invalidated the shipment')
+      }
       root.spent.deaths++; root.resume = null; touch(root)
       if (root.status === 'active') { root.status = 'paused'; root.pausedBy = 'death'; closeLeg(root, 'death', 'the bot died') } else root.pausedBy = 'death'
       if (root.spent.deaths >= Mi.LIMITS.maxDeaths) finish(root, 'abandoned', 'died on this mission'); else save(true)
@@ -402,7 +435,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     const root = X.ready && store ? Mi.rootOf(list()) : null
     return {
       enabled: X.enabled(), ready: X.ready, tripped: X.tripped, readonly: !!(store && store.readonly), file,
-      active: root ? { id: root.id, kind: root.kind, status: root.status, phase: root.phase, pausedBy: root.pausedBy, motivation: root.motivation, deadline: root.deadline, spent: { ...root.spent }, budget: { ...root.budget }, resume: root.resume, ep: root.ep, children: Mi.childrenOf(list(), root.id).map(c => ({ id: c.id, status: c.status, steps: c.steps })) } : null,
+      active: root ? { ...(root.trip ? { trip: { ...root.trip } } : {}), id: root.id, kind: root.kind, status: root.status, phase: root.phase, pausedBy: root.pausedBy, motivation: root.motivation, deadline: root.deadline, spent: { ...root.spent }, budget: { ...root.budget }, resume: root.resume, ep: root.ep, children: Mi.childrenOf(list(), root.id).map(c => ({ id: c.id, status: c.status, steps: c.steps })) } : null,
       history: store ? store.data.history.slice(-5) : [], backoff: store ? { ...store.data.backoff } : {}, ledger: ledger ? { ...ledger.stats } : null,
       counters: { ...X.counters }, revalidation: X.lastRevalidation,
     }
