@@ -173,7 +173,8 @@ async function play(rc, installed, ctx, spec, monitor) {
   return { start, events, trace, seconds: elapsed(), verified: done.verified }
 }
 
-async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.worldUp, launch = S.start, run = play, guardMs = 30000 } = {}) {
+async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.worldUp, launch = S.start, run = play, guardMs = 30000,
+  prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = seed } = {}) {
   const { bedDir, build, modules, java, jar } = ctx
   checked(await preflight({ bedDir }))
   const monitor = {
@@ -182,10 +183,11 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
       this.bot?.kill()
       this.server?.kill()
     },
-    check() { if (ctx.failure) throw ctx.failure }
+    check() { if (ctx.failure) throw ctx.failure; check() }
   }
   const guard = () => {
     try {
+      check()
       const w = worldUp({ bedDir })
       if (w.up) monitor.abort(new Error('game detected: ' + w.reasons.join('; ')))
     } catch (e) { monitor.abort(e) }
@@ -198,11 +200,11 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
   let srv, installed, result
   try {
     monitor.check()
-    installed = install(dir, build, modules, spec)
+    installed = prepare(dir, build, modules, spec)
     guard()
     monitor.check()
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
-      levelType: 'minecraft\\:flat', generatorSettings, structures: false, seed, difficulty: 'peaceful', minutes: 0, jarInPlace: true,
+      levelType: 'minecraft\\:flat', generatorSettings, structures: false, seed: worldSeed, difficulty, minutes: 0, jarInPlace: true,
       bundlerDir: path.join(bedDir, 'bundler'), onChild(child) { monitor.server = own(child) } })
     monitor.check()
     result = await run(srv.rcon, installed, ctx, spec, monitor)
@@ -222,7 +224,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
   }
   monitor.check()
   assert.equal(monitor.server.child.exitCode, 0, 'server did not stop cleanly')
-  const digestAfter = K.buildDigest(installed.bot).digest
+  const digestAfter = verify(installed.bot)
   assert.equal(digestAfter, build.digest)
   assert.equal(K.buildDigest(build.dir).digest, build.digest)
   return { status: 'completed', ...result, build: { commit: build.commit, digest: installed.digest, digestAfter } }
