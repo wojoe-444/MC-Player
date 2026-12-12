@@ -717,3 +717,21 @@ test('446: prefer unworked rock without crossing the ladder wall or starting ano
   assert.equal(G.state.ironViews.length, 24)
   assert.equal(G.state.ironViews.at(-1).dir, 2)
 })
+
+for (const fresh of [true, false]) test('446: skip a cut recess even as a fallback, fresh heading=' + fresh, async t => {
+  const { G, M, iron, bag } = expedition(t)
+  const level = JSON.stringify(['shared', 0, 55, 0])
+  G.state.mineDir = 3
+  G.state.ironViews = [
+    { level, dir: 1, len: 7, views: [], floor: [{ cut: true, back: false }] },
+    { level, dir: 2, len: 12, views: [] },
+    { level, dir: 3, len: fresh ? 0 : 12, views: [] }
+  ]
+  M.tunnel = async (dir, len, opts) => {
+    assert.equal(dir, fresh ? 3 : 2)
+    bag.raw_iron++
+    opts.onPickup()
+    return { len: 1, mined: 1, reason: 'stop' }
+  }
+  assert.ok(await iron.run())
+})
