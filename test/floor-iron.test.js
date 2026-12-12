@@ -3,14 +3,14 @@ const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const recover = require('../brain/autopilot/floor-iron')
 const v = (...a) => new Vec3(...a)
-function fixture () {
-  const stance = v(3, 20, 0), q = v(4, 19, 0)
-  const shaft = { id: 'a', entry: [0, 40, 0], bottom: [0, 20, 0], wall: [-1, 0], expedition: true }
+function fixture (dx = 1, dz = 0) {
+  const stance = v(3, 20, 0), q = stance.offset(dx, -1, dz), foot = stance.offset(-3 * dx, 0, -3 * dz)
+  const shaft = { id: 'a', entry: [foot.x, 40, foot.z], bottom: [foot.x, 20, foot.z], wall: [-dx, -dz], expedition: true }
   const LD = { shafts: () => [shaft], rooms: () => [] }
   const ore = { position: q, name: 'iron_ore', harvestTools: { 1: true } }
   const blocks = new Map(), set = (p, name) => blocks.set(String(p), name)
   set(q, ore.name)
-  for (let x = 0; x <= 4; x++) for (const y of [20, 21]) set(v(x, y, 0), x ? 'air' : 'ladder')
+  for (let i = 0; i <= 4; i++) for (const y of [0, 1]) set(foot.offset(i * dx, y, i * dz), i ? 'air' : 'ladder')
   const event = {}
   let raw = 0, digs = 0
   const S = {
@@ -78,8 +78,8 @@ for (const [why, change] of Object.entries({
 })
 
 // Full blocks, two-high roof, real collision and momentum. Pickup alone is synthetic.
-function moving (offset, speed = 0) {
-  const f = fixture(), { S, stance, q } = f, { bot } = S
+function moving (offset, speed = 0, dx = 1, dz = 0, lateral = 0.14) {
+  const f = fixture(dx, dz), { S, stance, q } = f, { bot } = S
   const data = require('minecraft-data')('1.21.6')
   const Block = require('prismarine-block')('1.21.6')
   const { Physics, PlayerState } = require('prismarine-physics')
@@ -92,7 +92,7 @@ function moving (offset, speed = 0) {
   const physics = Physics(data, world)
   bot.version = '1.21.6'
   bot.inventory = { slots: [] }
-  Object.assign(bot.entity, { position: stance.offset(0.5 + offset, 0, 0.64), velocity: v(speed, 0, 0), yaw: 0, pitch: 0, effects: {} })
+  Object.assign(bot.entity, { position: stance.offset(0.5 + dx * offset + dz * lateral, 0, 0.5 + dz * offset + dx * lateral), velocity: v(dx * speed, 0, dz * speed), yaw: 0, pitch: 0, effects: {} })
   bot.controlState = {}
   bot.lookAt = async p => {
     const d = p.minus(bot.entity.position)
@@ -187,3 +187,30 @@ test('a stalled correction cannot relax the final stance test', async () => {
   assert.equal(f.event.reason, 'offset')
   assert.equal(f.digs(), 0)
 })
+
+for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+  test('return from the far wall toward the ledge on branch ' + [dx, dz], async () => {
+    const f = moving(-0.013, 0, dx, dz, 0)
+    await f.run()
+    assert.equal(f.event.reason, 'recovered', JSON.stringify(f.event))
+    assert.ok(f.event.back && f.landed)
+  })
+}
+
+for (const why of ['minY', 'protected', 'sight']) {
+  test('tunnel deferral ends the branch without stepping on the ore: ' + why, async () => {
+    const f = moving(-0.23), { S, shaft } = f
+    const M = require('../brain/autopilot/mining')(S, {}, () => {})
+    M.LD = f.LD
+    S.clearCell = () => 'ok'
+    S.key = p => [p.x, p.y, p.z].join(',')
+    S.noDigAt = () => why === 'protected'
+    if (why === 'sight') S.firstHit = () => null
+    const floor = { shaft, events: [] }
+    const result = await M.tunnel(0, 12, { floor, minY: why === 'minY' ? 20 : 0, onPickup () {}, onView () {} })
+    assert.equal(result.reason, 'floor-' + why)
+    assert.equal(f.digs(), 0)
+    assert.equal(floor.events[0].centerTicks, undefined)
+    assert.deepEqual(S.bot.controlState, {})
+  })
+}

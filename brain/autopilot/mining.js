@@ -146,30 +146,29 @@ module.exports = function makeMining(S, api, log) {
     const [dx, dz] = DIRS[dirIdx % 4]
     const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
+    const discontinuity = () => {
+      S.stopMoving()
+      return { len: done, mined, reason: 'floor-discontinuity', plugged }
+    }
+    // Even without history, never resume in a terminal recess or bridge
+    // across it. Check exposed footing again after clearing the next cell.
+    const offLevel = p => p.y !== floor.shaft.bottom[1] || !floorOk(p)
     for (let i = 0; i < len; i++) {
       S.check()
+      if (floor && offLevel(S.flo(bot.entity.position))) return discontinuity()
       if (stop && stop()) { reason = 'stop'; break }
       // a spawner in sight is written down; a tunnel never goes on toward one (st from the plan via M.st)
       if (M.st) { S.noteSpawners(M.st); if (S.nearSpawner(M.st, bot.entity.position, 12)) { reason = 'spawner'; break } }
       if (S.freeSlots() <= 2) { reason = 'full'; break }
-      if (floor && S.flo(bot.entity.position).y !== floor.shaft.bottom[1]) {
-        S.stopMoving()
-        return { len: done, mined, reason: 'floor-discontinuity', plugged }
-      }
       { const hs = S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
         if (hs.length || bot.health < 12) { const r = await M.defend(hs); if (r === 'sealed') {
           const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !protectedWall(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
       const p = S.flo(bot.entity.position)
       const c0 = p.offset(dx, 0, dz), c1 = p.offset(dx, 1, dz)
-      // A terminal recess stays terminal even after history eviction or
-      // interruption. Never resume a branch down in it or bridge across it.
-      if (floor && (p.y !== floor.shaft.bottom[1] || !floorOk(c0))) {
-        S.stopMoving()
-        return { len: done, mined, reason: 'floor-discontinuity', plugged }
-      }
       if (protectedWall(c0) || protectedWall(c1)) { reason = 'ladder-support'; break }
       const b0 = S.block(c0), b1 = S.block(c1)
       if (!b0 || !b1) { reason = 'unloaded'; break }
+      if (floor && (offLevel(p) || (!S.solid(b0) && !floorOk(c0)))) return discontinuity()
       // never open lava/water
       const h0 = S.hazardNear(c0, 2), h1 = S.hazardNear(c1, 2)
       if (h0.sculk || h1.sculk) { reason = 'sculk'; break }
@@ -180,11 +179,8 @@ module.exports = function makeMining(S, api, log) {
       if ((h0.water || h1.water) && [c0, c1].some(c => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => S.isWaterish(S.block(c.offset(x, y, z)))))) { reason = 'water'; break }
       let r = await S.clearCell(c1); if (r !== 'ok') { reason = 'clear-' + r; break }
       r = await S.clearCell(c0); if (r !== 'ok') { reason = 'clear-' + r; break }
+      if (floor && (offLevel(p) || !floorOk(c0) || !S.flo(bot.entity.position).equals(p))) return discontinuity()
       if (floor && onPickup && onView) {
-        if (!floorOk(c0) || !S.flo(bot.entity.position).equals(p)) {
-          S.stopMoving()
-          return { len: done, mined, reason: 'floor-discontinuity', plugged }
-        }
         const ore = S.block(c0.offset(0, -1, 0))
         if (/^(deepslate_)?iron_ore$/.test(ore?.name) && S.canSee(ore)) {
           onView(ore, true)

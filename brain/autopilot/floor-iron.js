@@ -141,7 +141,11 @@ module.exports = async function floorIron (S, LD, shaft, stance, ore, stop, even
         if (failure) { event.invalidated = snapshot(); return failure }
         const s = snapshot(), along = s.x * dx + s.z * dz
         if (back ? along < 0.38 : along > 0.9) break
-        bot.setControlState('jump', back && i === 0)
+        // At the far wall a box flush with the rock can clip the low
+        // ceiling during the jump. Walk to the lip first, then jump once.
+        const jump = back && !event.jump && along <= 0.85 && s.onGround && Math.abs(s.y + 1) < 0.01
+        if (jump) event.jump = s
+        bot.setControlState('jump', jump)
         bot.setControlState('forward', true)
         await S.wait(50)
       }
