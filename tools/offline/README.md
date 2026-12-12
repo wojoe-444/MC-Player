@@ -72,8 +72,42 @@ One scenario flipping alone is **not** worse: one run of a real bot is one noisy
 * **Scheduled** (`bed.js scheduled`): takes the lock, checks the guard, fetches `origin/main`, then judges the deployer's oldest open request, else `origin/main` against the
   last commit it judged (or its parent). Without the bed folder, Java or the jar, every part of the loop works exactly as before.
 
+## Reproducible baselines, world sets and the cache (issue #440)
+
+A verdict is only worth something if both sides played the same start, and a claim about "better" only if it was not tuned on the worlds it is judged on.
+
+```
+node tools/offline/bed.js worlds [--set legacy|dev|acceptance]       the world sets
+node tools/offline/bed.js baseline --commit <ref> [--scenarios iron-shaft-round-trip] [--set dev] [--world dev-01,dev-03 | --limit N] [--repeat N] [--fresh] [--json out.json]
+node tools/offline/bed.js run|compare ... [--set dev] [--world ids] [--limit N] [--repeat N] [--fresh] [--bot-random-seed N] [--bot ozo]
+```
+
+* **A world** is `{ id, seed, terrain, ores? }` (`worlds.js`, `lib/fixture.js`). The seed drives the ore blobs (and the grove and hills of the seeded terrains); terrains: `flat` (the original), `meadow`
+  (seeded grove), `hills` (seeded grove and four hills). The stage (every command, the bag, the clock) is a **pure function of (scenario, world)**: a baseline run and a candidate run of the
+  same world start from byte-identical worlds. The default world set is `legacy` (flat, seed 7): what the fixer, deployer and scheduled job always used, pinned by a test, so nothing that already
+  worked changes.
+* **Sets.** `dev` (10 seeded worlds) is for developing against. `acceptance` is **20 frozen held-out worlds** (`worlds/acceptance-v1.json`, pinned by a sha1 in `worlds.js` and by a digest of what
+  the fixture code builds from them): nobody tunes on it. It needs `--allow-acceptance`, and every use is appended to `acceptance-use.jsonl` in the bed folder. A changed world means a new `-v2` file.
+* **Manifest** (`lib/manifest.js`) in every run's artifacts (`runs/<id>/manifest.json`, inside `result.json`): seed, terrain, world id and set, scenario, the fixture hash, time limit, repeat index, commit,
+  bot profile (hashes of `profile.json` and the seed files), dependencies (node, Java, server jar sha1, installed versions of mineflayer and the other packages, lock hash), the bot's random
+  seeding, the bed version. Two keys: `conditionKey` (the initial conditions only, so a baseline run and a candidate run of one world share it) and `runKey` (everything: also the commit, profile,
+  dependencies, repeat index, bed version). The bot's decisions are not deterministic whatever the seed; `--bot-random-seed` only narrows the noise (it seeds the bot's `Math.random`).
+* **Cache.** A finished run (pass or bot failure) is stored in `run-cache.jsonl` by `runKey` and reused for the same key only. `--fresh` ignores the cache, runs everything anew and replaces the
+  entries. A folder (`--dir`, the fixer's working copy) is never cached. Runs that say nothing about the bot (errors, aborted, invalid fixtures) are never cached.
+* **Outcomes.** Every run ends as `pass`, `bot-failure`, `fixture-invalid` (the stage could not measure the bot: iron outside the work zone, or blocks the server did not place; checked from the plan
+  before the server starts and from the saved world before the bot starts, and the bot is never started), `infra-error` or `aborted`. Only the first two say anything about the bot.
+* **Pairs.** `compare` reports which runs have a twin on the other side (same scenario, world, repeat index and condition key) and lists every incomplete pair with its reason
+  (`missing-candidate`, `baseline-fixture-invalid`, `conditions-differ`, ...) in the record's `pairing`. `lib/pairing.js` is a pure function other scoring can use.
+* **Baseline** pins one commit (resolved to its sha; never a folder; the guard stays on and `--ignore-world` is refused, because it is a client-closed measurement), and writes
+  `<bed>/baselines/<sha>-...json` and `.md`: outcome counts, the success rate with a Wilson interval, per-stage timings (min / median / max and how many runs reached each), where the failed runs
+  stalled, where the brain's steps spent the time, and every non-bot run listed with its reason. The iron stages are: left home area, into the ground (y<=60), below y50, below y40, first raw iron,
+  back on the surface after iron, back at home after iron (3 s sample resolution).
+* A checkout without `node_modules` (a worktree) borrows another's: `--modules PATH` / `--vendor-modules PATH` or `MC_OFFLINE_MODULES` / `MC_OFFLINE_VENDOR_MODULES`.
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
 no Walter, a fresh start every run, a few minutes rather than days. A pass says the code did not break a basic behaviour on a real server; it does not say the bot is better
 at playing in Walter's world. Thresholds (which scenarios, how many minutes, what passes) are first guesses and need calibrating against runs.
+
+Manual runs share the exclusive bed lock with baseline, compare and scheduled trials. Only complete, standard legacy comparisons with the usual guard, Ozo profile, full duration and native bot randomness can enter the automatic deployer verdict history. Save experimental comparisons separately with --json.

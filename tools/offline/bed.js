@@ -8,8 +8,14 @@
 //   node tools/offline/bed.js run [--commit REF | --dir PATH] [--scenarios a,b] [--repeat N]      one code through the scenarios, one suite
 //   node tools/offline/bed.js compare --candidate REF|--candidate-dir PATH [--baseline REF] [--scenarios a,b | --for-order KEY] [--repeat N] [--json FILE]
 //                                                                      candidate against baseline (default origin/main): runs what is not cached, writes a verdict
+//   node tools/offline/bed.js baseline --commit REF [--scenarios a] [--set dev|legacy|acceptance] [--world id,id] [--limit N] [--repeat N] [--fresh]
+//                                                                      a baseline pinned to one immutable commit: stage timings, fixture problems apart from bot failures (never --dir, never --ignore-world)
+//   node tools/offline/bed.js worlds [--set dev|legacy|acceptance]    the world sets (the frozen acceptance set shows only its pin unless --allow-acceptance)
 //   node tools/offline/bed.js scheduled                                what Task Scheduler runs: stays out of the way while Walter's world is up, else judges main
 //   node tools/offline/bed.js install-task [--minutes 120] | uninstall-task | task-status       the "MC-Player Offline Tests" entry
+// Worlds and caching (run, compare, baseline): --set legacy|dev|acceptance (default legacy: the original world), --world ids, --limit N (the first N worlds), --allow-acceptance (needed for the
+//   held-out set; each use is logged), --fresh (ignore every cached run, run it anew and store it), --bot-random-seed N (seed the bot's Math.random), --bot ozo|smeo (profile), --modules PATH / --vendor-modules PATH
+//   (node_modules to borrow when this checkout has none, e.g. a worktree; or MC_OFFLINE_MODULES / MC_OFFLINE_VENDOR_MODULES)
 // Common: --dir-bed PATH (the state folder), --ignore-world (a person by hand only: run although the game is open), --keep (keep worlds and bot folders), --scale X (minutes x X)
 // Exit codes: 0 done (or skipped with a recorded reason), 1 the candidate is worse, 2 could not run.
 'use strict'
@@ -22,6 +28,11 @@ const SU = require('./lib/setup')
 const St = require('./lib/store')
 const Sc = require('./lib/score')
 const C = require('./lib/code')
+const Fx = require('./lib/fixture')
+const M = require('./lib/manifest')
+const Pr = require('./lib/pairing')
+const Bl = require('./lib/baseline')
+const Wd = require('./worlds')
 const { runScenario } = require('./lib/runner')
 const { scenarios, forOrder } = require('./scenarios')
 
@@ -35,7 +46,7 @@ const git = (...a) => execFileSync('git', a, { cwd: REPO, stdio: ['ignore', 'pip
 
 const bedDir = path.resolve(opt('dir-bed', St.defaultDir()))
 // a scenario-file change makes old cached suites incomparable: they carry this version
-const VERSION = crypto.createHash('sha1').update(['scenarios.js', 'lib/runner.js', 'lib/score.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n')).digest('hex').slice(0, 10)
+const VERSION = crypto.createHash('sha1').update(['scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n')).digest('hex').slice(0, 10)
 
 function pickScenarios() {
   if (opt('for-order')) return forOrder(opt('for-order'))
@@ -45,33 +56,48 @@ function pickScenarios() {
   return list
 }
 
+function pickWorlds() {
+  const set = opt('set', 'legacy'), worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: Number(opt('limit', 0)), allowAcceptance: flag('allow-acceptance') })
+  if (set === 'acceptance') St.noteAcceptanceUse(bedDir, { cmd, args: argv.slice(1).join(' ').slice(0, 300), worlds: worlds.length })
+  return worlds
+}
+
 async function env({ needServer = true } = {}) {
   const java = SU.findJava()
   const jar = fs.existsSync(path.join(bedDir, 'server.jar')) ? path.join(bedDir, 'server.jar') : null
-  const modules = fs.existsSync(path.join(REPO, 'node_modules')) ? fs.realpathSync(path.join(REPO, 'node_modules')) : null
-  const vendorModules = fs.existsSync(path.join(REPO, 'vendor', 'node_modules')) ? fs.realpathSync(path.join(REPO, 'vendor', 'node_modules')) : null
-  const missing = [!java && 'Java 21 (the Minecraft launcher\'s runtime, JAVA_HOME or MC_OFFLINE_JAVA)', !jar && `the server jar (run: node tools/offline/bed.js setup)`, !modules && `node_modules in ${REPO}`].filter(Boolean)
+  const real = (p) => p && fs.existsSync(p) ? fs.realpathSync(p) : null
+  const modules = real(opt('modules', process.env.MC_OFFLINE_MODULES)) || real(path.join(REPO, 'node_modules'))
+  const vendorModules = real(opt('vendor-modules', process.env.MC_OFFLINE_VENDOR_MODULES)) || real(path.join(REPO, 'vendor', 'node_modules'))
+  const missing = [!java && 'Java 21 (the Minecraft launcher\'s runtime, JAVA_HOME or MC_OFFLINE_JAVA)', !jar && `the server jar (run: node tools/offline/bed.js setup)`, !modules && `node_modules in ${REPO} (or --modules PATH / MC_OFFLINE_MODULES)`].filter(Boolean)
   return { java, jar, modules, vendorModules, missing, ok: !needServer || !missing.length }
 }
 
-// one code (a commit or a folder) through the scenarios -> suite (cached for commits)
-async function runSuite(spec, list, e, { repeat = 1, abortOn } = {}) {
+// one code (a commit or a folder) through the scenarios x worlds x repeats -> suite. Every run gets a manifest (lib/manifest.js); a commit's finished runs are cached by
+// their runKey (a --fresh run ignores the cache, and its result replaces the entry). A folder (the fixer's working copy) is never cached.
+async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD], fresh = false, abortOn } = {}) {
   let codeDir, commit = null, label
   if (spec.dir) { codeDir = path.resolve(spec.dir); label = 'dir:' + path.basename(codeDir); try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { /* not a checkout */ } }
-  else {
-    const m = C.fromCommit(bedDir, REPO, spec.commit); codeDir = m.dir; commit = m.sha; label = spec.commit
-    const hit = St.cachedSuite(bedDir, { commit, scenarios: list.map(s => s.name), version: VERSION })
-    if (hit && (hit.repeat || 1) >= repeat) { log(`${label} (${commit.slice(0, 9)}): cached suite from ${hit.at}`); return hit }
-  }
-  log(`${label}${commit ? ` (${commit.slice(0, 9)})` : ''}: ${list.length} scenario(s) x ${repeat}`)
+  else { const m = C.fromCommit(bedDir, REPO, spec.commit); codeDir = m.dir; commit = m.sha; label = spec.commit }
+  const scale = Number(opt('scale', 1)), bot = opt('bot', 'ozo'), botRandom = opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
+  if (!['ozo', 'smeo'].includes(bot) || !fs.existsSync(path.join(codeDir, 'bots', bot, 'profile.json'))) throw new Error('unknown or missing bot profile')
+  if (!Number.isSafeInteger(repeat) || repeat < 1 || !Number.isFinite(scale) || scale <= 0 || (botRandom !== null && !Number.isSafeInteger(botRandom))) throw new Error('invalid repeat, scale or bot seed')
+  const code = { commit, label, dirty: !!spec.dir }, profile = M.profileInfo(codeDir, bot), deps = M.depsInfo({ codeDir, modules: e.modules, jar: e.jar, java: e.java })
+  log(`${label}${commit ? ` (${commit.slice(0, 9)})` : ''}: ${list.length} scenario(s) x ${worlds.length} world(s) x ${repeat}${fresh ? ', fresh' : ''}`)
   const runs = []
-  for (let k = 0; k < repeat; k++) for (const sc of list) {
-    const r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: flag('ignore-world'), keep: flag('keep'), minutesScale: Number(opt('scale', 1)), log, depsDiffer: C.depsDiffer(codeDir, REPO) })
+  for (let k = 0; k < repeat; k++) for (const world of worlds) for (const sc of list) {
+    const plan = Fx.plan(sc, world)
+    const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60 }), code, profile, deps, repeatIndex: k, botRandom, bedVersion: VERSION, world, fresh })
+    const got = await St.cachedOrRun(bedDir, { manifest, fresh, dirty: !!spec.dir, run: () => runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: flag('ignore-world'), keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot }) })
+    const r = got.result
+    if (got.cached) log(`  ${sc.name} [${world.id}] #${k}: cached run from ${got.at}`)
     runs.push(r)
-    log(`  ${r.scenario}: ${r.aborted ? 'aborted' : r.error ? 'ERROR ' + r.error : r.pass ? 'pass' : 'FAIL (' + r.failed.join('; ') + ')'}, weighted flags ${r.flags.weight}`)
+    log(`  ${r.scenario} [${world.id}] #${k}: ${r.aborted ? 'aborted' : r.error ? (r.outcome || 'ERROR') + ' ' + r.error : r.pass ? 'pass' : 'FAIL (' + r.failed.join('; ') + ')'}, weighted flags ${r.flags.weight}`)
     if (r.aborted) { if (abortOn) abortOn(r.aborted); return { aborted: r.aborted, runs } }
   }
-  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: VERSION, repeat, runs: runs.map(r => ({ id: r.id, scenario: r.scenario, pass: r.pass, failed: r.failed, checks: r.checks, flags: r.flags, seconds: r.seconds, error: r.error })) }
+  const slim = (r) => ({ id: r.id, scenario: r.scenario, pass: r.pass, failed: r.failed, checks: r.checks, flags: r.flags, seconds: r.seconds, error: r.error, outcome: r.outcome || Fx.outcome(r), world: r.world, cached: r.cached || undefined,
+    manifest: r.manifest && { conditionKey: r.manifest.conditionKey, runKey: r.manifest.runKey, world: r.manifest.world, repeatIndex: r.manifest.repeatIndex, profile: r.manifest.profile, dependencies: { resolved: r.manifest.dependencies && r.manifest.dependencies.resolved } },
+    stages: r.stages, furthestStage: r.furthestStage, stalledBefore: r.stalledBefore, stepSeconds: r.stepSeconds, fixture: r.fixtureInvalid ? r.fixture : undefined })
+  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, fresh, runs: runs.map(slim) }
   if (!spec.dir && s.complete) St.saveSuite(bedDir, s)
   return s
 }
@@ -86,19 +112,24 @@ async function compare(args) {
 async function compareLocked(args) {
   try { return await compareRun(args) } catch (e) { return { status: 'unavailable', reason: 'error: ' + String(e && e.message || e).split('\n')[0].slice(0, 200) } }
 }
-async function compareRun({ candidate, baseline, list, repeat, why = 'by hand' }) {
+async function compareRun({ candidate, baseline, list, repeat, why = 'by hand', worlds = [Wd.LEGACY_WORLD], fresh = false }) {
   const e = await env()
   if (!e.ok) return { status: 'unavailable', reason: 'missing ' + e.missing.join(', ') }
   const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') })
   if (!pf.ok) return { status: 'unavailable', reason: pf.reason }
-  const base = await runSuite({ commit: baseline }, list, e, { repeat })
+  const base = await runSuite({ commit: baseline }, list, e, { repeat, worlds, fresh })
   if (base.aborted) return { status: 'unavailable', reason: base.aborted }
-  const cand = await runSuite(candidate, list, e, { repeat })
+  const cand = await runSuite(candidate, list, e, { repeat, worlds, fresh })
   if (cand.aborted) return { status: 'unavailable', reason: cand.aborted }
   const v = Sc.compare(cand, base)
+  const pairing = Pr.pair(base.runs, cand.runs)         // which runs have a twin on the other side, and why the rest do not (lib/pairing.js)
   const rec = { at: new Date().toISOString(), candidate: cand.commit, baseline: base.commit, candidateLabel: cand.label, verdict: v.verdict, why: v.why, regressions: v.regressions, improvements: v.improvements, weight: v.weight,
-    scenarios: list.map(s => s.name), version: VERSION, repeat, reason: why, table: Sc.compareTable(cand, base, v) }
-  if (cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
+    scenarios: list.map(s => s.name), version: VERSION, repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, reason: why, pairing: { planned: pairing.planned, complete: pairing.complete, incomplete: pairing.incomplete, cells: pairing.cells },
+    table: Sc.compareTable(cand, base, v) + '\n\nPairing: ' + Pr.summary(pairing) }
+  // Only standard complete comparisons may influence the automatic deployer.
+  const standard = worlds.length === 1 && worlds[0].set === 'legacy' && opt('bot', 'ozo') === 'ozo' &&
+    Number(opt('scale', 1)) === 1 && !flag('bot-random-seed') && !flag('ignore-world')
+  if (standard && pairing.complete > 0 && !pairing.incomplete.length && cand.commit && !/\+changes$/.test(cand.commit)) St.saveVerdict(bedDir, rec)
   return { status: v.verdict === 'worse' ? 'worse' : 'ok', verdict: v.verdict, ...rec, candidateSuite: cand, baselineSuite: base }
 }
 
@@ -132,10 +163,58 @@ async function scheduled() {
   } finally { release() }
 }
 
+// a baseline: one commit (resolved to its sha and pinned: never a folder, never a moving ref), the chosen scenarios x worlds x repeats, with the client closed (the guard stays on,
+// and --ignore-world is refused). The report says, for the runs that count, the stage timings, and keeps unreachable fixtures and infrastructure errors apart from bot failures.
+async function manualRun() {
+  const release = St.lock(bedDir)
+  if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
+  try {
+    const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
+    const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
+    const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, pickScenarios(), e, { repeat: Number(opt('repeat', 1)), worlds: pickWorlds(), fresh: flag('fresh') })
+    if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
+    console.log(`\n${s.passCount}/${s.total} pass, weighted flags ${s.weight} (${s.weightPerHour}/h)\n\n` + Sc.table(s.runs.map(r => ({ ...r, weightPerHour: r.seconds ? +(r.flags.weight * 3600 / r.seconds).toFixed(1) : 0 }))))
+    if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(s, null, 1))
+    return 0
+  } finally { release() }
+}
+
+async function baseline() {
+  if (opt('dir')) throw new Error('a baseline is pinned to an immutable commit: use --commit REF, not --dir')
+  if (flag('ignore-world')) throw new Error('a baseline is run with the game closed: --ignore-world is refused')
+  if (!opt('commit')) throw new Error('baseline needs --commit REF')
+  const sha = C.resolveCommit(REPO, opt('commit')), want = opt('scenarios', 'iron-shaft-round-trip').split(',').filter(Boolean)
+  const list = scenarios.filter(sc => want.includes(sc.name)); if (list.length !== want.length) throw new Error('unknown scenario in ' + want.join(','))
+  const worlds = pickWorlds(), repeat = Number(opt('repeat', 1)), fresh = flag('fresh')
+  const e = await env(); if (!e.ok) { console.log('could not run: missing ' + e.missing.join(', ')); return 2 }
+  const release = St.lock(bedDir); if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
+  try {
+    const pf = await G.preflight({ bedDir }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
+    const startedAt = new Date().toISOString()
+    const s = await runSuite({ commit: sha }, list, e, { repeat, worlds, fresh })
+    if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
+    const rep = Bl.report({ sha, ref: opt('commit'), scenarios: list, worlds, repeat, fresh, runs: s.runs, startedAt, finishedAt: new Date().toISOString(), bedVersion: VERSION, guard: { clientClosedAtStart: true, checkedEvery: '30 s while a run goes', preflight: pf.reason || 'ok' }, scale: Number(opt('scale', 1)) })
+    const out = path.join(bedDir, 'baselines'); fs.mkdirSync(out, { recursive: true })
+    const stem = path.join(out, `${sha.slice(0, 9)}-${want.join('+')}-${startedAt.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')}`)
+    fs.writeFileSync(stem + '.json', JSON.stringify(rep, null, 1)); fs.writeFileSync(stem + '.md', Bl.markdown(rep))
+    if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(rep, null, 1))
+    console.log('\n' + Bl.markdown(rep) + `\nreport: ${stem}.json / .md`)
+    return 0
+  } finally { release() }
+}
+
+function worldsCmd() {
+  const set = opt('set', ''), show = (list) => { for (const w of list) console.log(`${w.set.padEnd(10)} ${w.id.padEnd(7)} seed ${String(w.seed).padEnd(5)} ${w.terrain.padEnd(7)} ${w.ores ? `iron ${w.ores.iron} at y ${w.ores.ironY.join('-')}` : ''}`) }
+  if (!set || set === 'legacy') show([Wd.LEGACY_WORLD])
+  if (!set || set === 'dev') show(Wd.DEV)
+  if (!set || set === 'acceptance') { if (flag('allow-acceptance')) show(Wd.select({ set: 'acceptance', allowAcceptance: true })); else console.log(`acceptance  20 frozen held-out worlds (pin ${Wd.ACCEPTANCE_V1_SHA.slice(0, 12)}); --allow-acceptance lists them and logs the look`) }
+  console.log('terrains: ' + Object.entries(Fx.TERRAINS).map(([k, v]) => `${k} (${v.about})`).join('; '))
+}
+
 async function status() {
   const e = await env({ needServer: false }), pf = await G.preflight({ bedDir })
   const st = St.readJson(path.join(bedDir, 'status.json'), {})
-  console.log(JSON.stringify({ bedDir, java: e.java, jar: e.jar, missing: e.missing, usableNow: pf.ok && !e.missing.length, notNow: pf.ok ? undefined : pf.reason, scenarioVersion: VERSION, ports: G.PORTS,
+  console.log(JSON.stringify({ bedDir, java: e.java, jar: e.jar, missing: e.missing, usableNow: pf.ok && !e.missing.length, notNow: pf.ok ? undefined : pf.reason, scenarioVersion: VERSION, ports: G.PORTS, cachedRuns: St.readJsonl(path.join(bedDir, 'run-cache.jsonl')).length, acceptanceUses: St.readJsonl(path.join(bedDir, 'acceptance-use.jsonl')).length,
     lastRun: st.lastRun || null, skipStreak: st.skip || null, verdicts: St.readJsonl(path.join(bedDir, 'verdicts.jsonl')).slice(-5).map(v => ({ at: v.at, candidate: (v.candidate || '').slice(0, 9), baseline: (v.baseline || '').slice(0, 9), verdict: v.verdict, why: v.why })) }, null, 1))
 }
 
@@ -144,24 +223,18 @@ async function status() {
     if (cmd === 'setup') { const j = SU.findJava(); console.log('java: ' + (j || 'NOT FOUND (needs Java 21)')); const jar = await SU.ensureJar(bedDir, { log }); console.log('jar: ' + jar + '\nRunning a scenario accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this private localhost test server.'); process.exit(j ? 0 : 2) }
     if (cmd === 'status') { await status(); process.exit(0) }
     if (cmd === 'list') { for (const s of scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
-    if (cmd === 'run') {
-      const e = await env(); if (!e.ok) throw new Error('missing ' + e.missing.join(', '))
-      const pf = await G.preflight({ bedDir, ignoreWorld: flag('ignore-world') }); if (!pf.ok) { console.log('not now: ' + pf.reason); process.exit(2) }
-      const s = await runSuite(opt('dir') ? { dir: opt('dir') } : { commit: opt('commit', 'HEAD') }, pickScenarios(), e, { repeat: Number(opt('repeat', 1)) })
-      if (s.aborted) { console.log('aborted: ' + s.aborted); process.exit(2) }
-      console.log(`\n${s.passCount}/${s.total} pass, weighted flags ${s.weight} (${s.weightPerHour}/h)\n\n` + Sc.table(s.runs.map(r => ({ ...r, weightPerHour: r.seconds ? +(r.flags.weight * 3600 / r.seconds).toFixed(1) : 0 }))))
-      if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(s, null, 1))
-      process.exit(0)
-    }
+    if (cmd === 'run') process.exit(await manualRun())
     if (cmd === 'compare') {
       const candidate = opt('candidate-dir') ? { dir: opt('candidate-dir') } : opt('candidate') ? { commit: opt('candidate') } : null
       if (!candidate) throw new Error('compare needs --candidate REF or --candidate-dir PATH')
-      const r = await compare({ candidate, baseline: opt('baseline', 'origin/main'), list: pickScenarios(), repeat: Number(opt('repeat', 1)), why: opt('why', 'by hand') })
-      const out = { status: r.status, reason: r.reason, verdict: r.verdict, why: r.why, regressions: r.regressions, improvements: r.improvements, candidate: r.candidate, baseline: r.baseline, scenarios: r.scenarios, table: r.table }
+      const r = await compare({ candidate, baseline: opt('baseline', 'origin/main'), list: pickScenarios(), repeat: Number(opt('repeat', 1)), why: opt('why', 'by hand'), worlds: pickWorlds(), fresh: flag('fresh') })
+      const out = { status: r.status, reason: r.reason, verdict: r.verdict, why: r.why, regressions: r.regressions, improvements: r.improvements, candidate: r.candidate, baseline: r.baseline, scenarios: r.scenarios, worlds: r.worlds, pairing: r.pairing, table: r.table }
       if (opt('json')) fs.writeFileSync(opt('json'), JSON.stringify(out, null, 1))
       console.log(r.table ? '\n' + r.table : `offline bed unavailable: ${r.reason}`)
       process.exit(r.status === 'worse' ? 1 : r.status === 'unavailable' ? 2 : 0)
     }
+    if (cmd === 'baseline') process.exit(await baseline())
+    if (cmd === 'worlds') { worldsCmd(); process.exit(0) }
     if (cmd === 'scheduled') process.exit(await scheduled())
     if (['install-task', 'uninstall-task', 'task-status'].includes(cmd)) {
       const schedule = require('../../reviewer/lib/schedule')
@@ -172,7 +245,7 @@ async function status() {
       console.log(r.ok ? `installed "${job.name}": every ${r.minutes} min while you are logged in, hidden; it runs ${r.nodeExe} ${path.resolve(__filename)} scheduled (launcher ${r.vbsPath})` : 'could not install: ' + r.error)
       process.exit(r.ok ? 0 : 2)
     }
-    console.log('usage: bed.js setup | status | list | run | compare | scheduled | install-task | uninstall-task | task-status   (see the top of this file)'); process.exit(2)
+    console.log('usage: bed.js setup | status | list | worlds | run | compare | baseline | scheduled | install-task | uninstall-task | task-status   (see the top of this file)'); process.exit(2)
   } catch (e) { console.error('offline bed: ' + (e && e.stack || e)); process.exit(2) }
 })()
 

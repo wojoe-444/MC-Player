@@ -6,6 +6,9 @@
 //   results.jsonl                  one suite per line (one code, a set of scenarios)
 //   verdicts.jsonl                 one comparison per line: { candidate, baseline, verdict, why, ... }  <- the deployer reads this
 //   requests.jsonl                 the deployer's asks: "judge <to> against <from>, the live bots were offline"
+//   run-cache.jsonl                one finished run per line, keyed by its manifest's runKey (see lib/manifest.js): the cache. --fresh ignores it.
+//   acceptance-use.jsonl           every use of the frozen acceptance worlds (tools/offline/worlds.js)
+//   baselines/                     the reports of `bed.js baseline`
 //   status.json                    the last scheduled run, and the current streak of skips with its reason (one counting row, not one row per skip)
 'use strict'
 const fs = require('fs')
@@ -48,11 +51,23 @@ function noteSkip(dir, reason, now = Date.now()) {
 function noteRun(dir, summary, now = Date.now()) { const f = path.join(dir, 'status.json'), s = readJson(f, {}); writeJson(f, { ...s, skip: null, lastCheck: new Date(now).toISOString(), lastRun: { at: new Date(now).toISOString(), ...summary } }) }
 
 // a lock held by a dead process is stale at once (the deployer learned this the hard way: docs/guides/hands-off-loop-guide.md, "a stale lock")
-function lock(dir, maxMs = 4 * 3600000) {
-  const f = path.join(dir, 'bed.lock')
-  try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); let alive = true; try { process.kill(j.pid, 0) } catch (e) { alive = !!(e && e.code === 'EPERM') } if (alive && Date.now() - j.at < maxMs) return null } catch { /* none */ }
-  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(f, JSON.stringify({ pid: process.pid, at: Date.now() }))
-  return () => { try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if (j.pid === process.pid) fs.unlinkSync(f) } catch { /* gone */ } }
+function lock(dir) {
+  const guard = require('./campaign-lock').acquire(path.join(dir, 'bed.lock'), { purpose: 'offline bed', legacyBed: true })
+  return guard.ok ? guard.release : null
 }
 
-module.exports = { defaultDir, readJsonl, readJson, writeJson, append, same, cachedSuite, saveSuite, saveVerdict, verdictFor, request, requests, noteSkip, noteRun, lock }
+// the run-level cache: a finished run (it says something about the bot: pass or bot-failure) by its runKey. The latest line for a key wins, so a --fresh run replaces the entry.
+const CACHEABLE = (r) => !!r && !r.aborted && !r.error && !r.fixtureInvalid && !!(r.manifest && r.manifest.runKey)
+function cachedRun(dir, runKey) { return readJsonl(path.join(dir, 'run-cache.jsonl')).reverse().find(x => x.runKey === runKey) || null }
+function saveRun(dir, result) { if (!CACHEABLE(result)) return false; append(path.join(dir, 'run-cache.jsonl'), { runKey: result.manifest.runKey, conditionKey: result.manifest.conditionKey, at: new Date().toISOString(), fresh: !!result.manifest.fresh, result }); return true }
+// run it, unless this exact run (same runKey) is cached. fresh: always run, and the new result replaces the entry. dirty (a working copy that is not a commit): never cached either way.
+async function cachedOrRun(dir, { manifest, fresh = false, dirty = false, run }) {
+  const hit = !dirty && !fresh && manifest ? cachedRun(dir, manifest.runKey) : null
+  if (hit) return { result: { ...hit.result, cached: true }, cached: true, at: hit.at }
+  const result = await run()
+  if (!dirty) saveRun(dir, result)
+  return { result, cached: false }
+}
+const noteAcceptanceUse = (dir, rec) => append(path.join(dir, 'acceptance-use.jsonl'), { at: new Date().toISOString(), ...rec })
+
+module.exports = { CACHEABLE, cachedRun, saveRun, cachedOrRun, noteAcceptanceUse, defaultDir, readJsonl, readJson, writeJson, append, same, cachedSuite, saveSuite, saveVerdict, verdictFor, request, requests, noteSkip, noteRun, lock }
