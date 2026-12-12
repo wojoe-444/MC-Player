@@ -75,7 +75,9 @@ function done(state) {
   const files = Object.keys(T.tree(state).files).filter(f => /^memory\/interests\/.*\.json$/.test(f))
   if (files.length !== 1) return null
   const record = F.readJson(file(state, files[0]))
-  if (record?.kind !== 'whimsy-interests' || record.world?.id !== worldId || !record.ideas) return null
+  if (record?.kind !== 'whimsy-interests' || record.world?.id !== worldId || !record.ideas ||
+      typeof record.ideas !== 'object' || Array.isArray(record.ideas) ||
+      Object.entries(record.ideas).some(([id, i]) => !id || i?.id !== id || typeof i.state !== 'string')) return null
   return Object.values(record.ideas).filter(i => i.state === 'done').map(i => i.id)
 }
 async function stage(cmd) {
@@ -148,6 +150,7 @@ async function play(rc, { bot, saved }, ctx, job, monitor, launch = start) {
   assert.deepEqual(live.inventory, saved ? saved.inventory : Object.fromEntries(sc.items))
   assert.ok(live.pos.every((v, i) => Math.abs(v - (saved?.pos || sc.start)[i]) < 0.01), 'position drift')
   const zero = await time(), wall = Date.now(), trace = []
+  const day = await number('time query day'), daytime = await number('time query daytime')
   let ticks = 0
   if (saved) {
     assert.ok(zero >= saved.time && zero - saved.time <= 600, 'clock drift')
@@ -164,11 +167,11 @@ async function play(rc, { bot, saved }, ctx, job, monitor, launch = start) {
     ticks = (await time()) - zero
   }
   await cmd('save-all flush')
-  return { trace, ticks, live, zero, clock: { saved: saved?.time ?? null, zero, frozen: zero + ticks }, seconds: (Date.now() - wall) / 1000 }
+  return { trace, ticks, live, zero, clock: { saved: saved?.time ?? null, zero, day, daytime, frozen: zero + ticks }, seconds: (Date.now() - wall) / 1000 }
 }
 async function run(ctx, base, job, input, check) {
   const dir = file(base, 'scratch'), bot = file(dir, 'bot'), state = A.stateDirOf(bot)
-  const before = input.world && crafted(input.world), prior = done(input.state) || []
+  const before = input.world && crafted(input.world), prior = input.start.memoryFiles.length ? done(input.state) : []
   const result = await R.session(ctx, dir, job, {
     prepare: (d, b, m) => install(d, b, m, input), run: play, check, difficulty: 'normal', worldSeed: T.policy.seed,
     // Runtime logs are allowed outside state. Verify every original code file.
@@ -193,6 +196,6 @@ async function run(ctx, base, job, input, check) {
   const after = crafted(world), ideas = done(file(base, 'state'))
   assert.ok(C.removeTree(bot))
   return { ...result, crafted: before == null || after == null || after < before ? null : after - before,
-    ideas: ideas ? ideas.filter(id => !prior.includes(id)).length : null }
+    ideas: ideas && prior ? ideas.filter(id => !prior.includes(id)).length : null }
 }
 module.exports = { flags, environment, install, run, play, done }
