@@ -55,7 +55,7 @@ const git = (...a) => execFileSync('git', a, { cwd: REPO, stdio: ['ignore', 'pip
 
 const bedDir = path.resolve(opt('dir-bed', St.defaultDir()))
 // a scenario-file change makes old cached suites incomparable: they carry this version
-const VERSION = crypto.createHash('sha1').update(['scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n')).digest('hex').slice(0, 10)
+const VERSION = crypto.createHash('sha1').update(['../bench/offline-preload.js', 'scenarios.js', 'lib/runner.js', 'lib/score.js', 'lib/fixture.js', 'lib/stages.js', 'lib/manifest.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n')).digest('hex').slice(0, 10)
 
 // Without --suite or --scenarios the answer is the original five (the very same array). Challenges (tools/offline/curriculum.js, issue #447) come only by --suite curriculum[:N] or by name.
 // A list with a challenge carries its own version (Cu.versionFor); the bed's VERSION above is untouched, so every cached default suite and run key stays valid.

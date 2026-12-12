@@ -525,7 +525,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Dig a block as a player would: get a view, dig, collect the drop.
-  S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true } = {}) => {
+  S.mine = async (b, { dig = true, pick = true, force = false, escalate = true, digTerrain = true, beforeDig = null } = {}) => {
     if (S.inProjectField?.() || !b || S.isAir(b) || digRefusal(b, force)) return false
     // no tool in the bag drops this block (S.equipFor refuses it below): no walk to it either. An approach with dig on runs the navigator's dig mode,
     // which breaks the stone and snow on the route by hand before that refusal (flag-no-tool: stone and snow dug bare-handed with no pickaxe in the bag)
@@ -533,7 +533,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!(await S.approach(b, { dig, escalate, digTerrain }))) return false
     const h = S.hazardNear(b.position, 1)
     if (h.lava) { S.ban('b' + key(b.position), 30 * 60000); return false }
-    const ok = await S.digBlock(b, { force })
+    const ok = await S.digBlock(b, { force, beforeDig })
     if (!ok) { S.ban('b' + key(b.position), 2 * 60000); return false }
     if (pick) await S.pickup(6, 4000)
     return true
@@ -562,7 +562,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
   // escalate (default on, as before): a trunk no plain walk reaches may be walked to by nav's digging go-to. The wood step passes false (goals.js ensureWoodForTools)
-  S.chopTree = async (want = 6, { ms = 180000, escalate = true, digTerrain = true } = {}) => {
+  S.chopTree = async (want = 6, { compareWood = false, ms = 180000, escalate = true, digTerrain = true } = {}) => {
     // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
     // S.chopWhy: why a run cut no log (the wood step passes it on as its stepWhy, goals.js ensureWoodForTools; work order step-wood)
@@ -575,6 +575,8 @@ module.exports = function makeSkills({ bot, api, log }) {
     } catch {}
     const t0 = now(); let got = 0, late = null
     const tally = { starts: 0, high: 0, banned: 0, walks: 0, left: 0, finish: null }
+    const choice = compareWood && S.chopNatural ? require('./wood-choice') : null
+    const restricted = b => digRefusal(b) || (choice && !choice.permitted(S, b))
     const protectedLogs = new Set()
     while (got < want && now() - t0 < ms) {
       S.check()
@@ -584,7 +586,12 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (!logs.length) break
       tally.starts++
       // pick the log closest to the ground within the nearest few
-      const start = logs[0]
+      let start = logs[0], decision
+      if (choice && tally.starts === 1) {
+        const remaining = Math.min(ms, S.stepDeadline ? S.stepDeadline - now() : ms)
+        try { decision = choice.choose(S, logs, want, remaining, digRefusal) } catch { /* no reliable comparison */ }
+        if (decision) start = decision.best.start
+      }
       const tree = []
       const seen = new Set([key(start.position)]), q = [start.position]
       while (q.length && tree.length < 40) {
@@ -600,10 +607,11 @@ module.exports = function makeSkills({ bot, api, log }) {
       tree.sort((a, b) => a.position.y - b.position.y)
       // The remnant finisher follows connected logs too. Leave a protected
       // group intact, even when only its unprotected canopy was visible.
-      if (tree.some(b => digRefusal(b))) {
+      if (tree.some(restricted)) {
         for (const b of tree) protectedLogs.add(key(b.position))
         continue
       }
+      const before = decision && { logs: S.logs(), at: now() }
       // Only batch drops for short straight trunks on level, open ground.
       // Keep the ordinary reach and pickup sequence on slopes and in clutter.
       const base = tree[0]?.position
@@ -628,7 +636,8 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (S.banned('b' + key(lg.position))) { tally.banned++; continue }                     // a walk just found it unreachable (S.approach bans it): no new walk to it in this run
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
           tally.walks++
-          if (await S.mine(cur, { dig: false, pick: !batch, escalate, digTerrain })) { got++; cut++ }
+          const beforeDig = choice ? () => !restricted(cur) && S.block(cur.position)?.name === cur.name : null
+          if (await S.mine(cur, { dig: false, pick: !batch, escalate, digTerrain, beforeDig })) { got++; cut++ }
         }
         if (batch && cut) await S.pickup(6, 4000)
       } catch (e) {
@@ -646,7 +655,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         const left = tree.filter(lg => { const c = S.block(lg.position); return c && LOG_RE.test(c.name) })
         const tf = api.treefarm && api.treefarm.engine
         if (left.length && tf && typeof tf.finishRemnant === 'function' && S.ctx &&
-            !S.inProjectField?.() && !left.some(lg => digRefusal(lg))) {
+            !S.inProjectField?.() && !left.some(restricted)) {
           // the finisher refuses a group with a log on soil (a living trunk's stump, which the ground pass may have skipped): it is handed the lowest log
           // that does not stand on soil, so the logs above a cut are taken down rather than left hanging (work order flag-leftover-trees)
           const onSoil = (lg) => isSoil(S.block(lg.position.offset(0, -1, 0)))
@@ -663,6 +672,13 @@ module.exports = function makeSkills({ bot, api, log }) {
         const kind = tree[0].name.replace(/_log$/, '')
         const sap = S.items().find(i => i.name === kind + '_sapling') || S.items().find(i => /_sapling$/.test(i.name))
         if (sap && g && /^(grass_block|dirt|podzol|coarse_dirt)$/.test(g.name) && c && S.isAir(c)) { try { await S.placeAgainst(g, v(0, 1, 0), sap.name) } catch {} }
+      }
+      if (decision) {
+        const { base, best } = decision
+        log('WOOD_CHOICE', JSON.stringify({ nearest: base.start.position, chosen: best.start.position,
+          nearestSeconds: [base.low, base.high], chosenSeconds: [best.low, best.high],
+          savedSecondsLowerEstimate: base.low - best.high, visible: best.units, cut,
+          bagDelta: S.logs() - before.logs, ms: now() - before.at }))
       }
       if (late) break                                                       // the time box is spent: no further tree is started
     }

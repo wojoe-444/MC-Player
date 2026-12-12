@@ -3,10 +3,8 @@ const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const { waypointsOf } = require('../../../brain/nav/travel/follow')
 const { P } = require('../../../brain/nav/travel/model')
-const point = ([x, z]) => ({ x, y: 64, z })
-const survey = [[-100, 0], [-186, 0], [-186, -39], [-100, -39], [-10, -39], [28, 0]].map(point)
-const back = [...survey.slice(0, -1).reverse(), point([-28, 0])]
-const walls = [[-180, -32, -22, -32], [-180, 32, -22, 32], [-22, -32, -22, 32]]
+const { original } = require('./detour-courses')
+const { walls } = original
 const xyz = p => [p.x, p.y, p.z]
 function content(seg) {
   const points = seg.fast && seg.ok >= 3 ? seg.fast.points : seg.points
@@ -58,7 +56,8 @@ async function attempt(nav, goal, emit) {
   } finally { nav.gotoOnce = once; t.prefer = prefer }
 }
 
-async function walk(action, nav, goals, emit) {
+async function walk(action, nav, goals, emit, survey = original.survey) {
+  const back = [...survey.slice(0, -1).reverse(), { x: -28, y: 64, z: 0 }]
   const t = nav.travel
   const p = survey.at(-1)
   const goal = q => new goals.GoalNear(q.x, q.y, q.z, 1)
@@ -88,10 +87,10 @@ function qualifies(trace) {
     !!d.plain && end?.ok === false && !trace.some(e => ['goal', 'memory-used'].includes(e.kind)) &&
     trace.some(e => e.kind === 'sample' && e.during)
 }
-function passed(trace, action) {
-  return trace.some(e => e.kind === 'sample' && e.during && e.action === action && e.pos[0] < -180 && e.pos[2] < -32)
+function passed(trace, action, course = original) {
+  return trace.some(e => e.kind === 'sample' && e.during && e.action === action && e.pos[0] < course.west && course.side * e.pos[2] > course.width)
 }
-function audit(trace, keys) {
+function audit(trace, keys, course = original) {
   const d = trace.find(e => e.kind === 'decision')
   const ready = trace.find(e => e.kind === 'ready')
   const expected = keys.flatMap(key => {
@@ -104,7 +103,7 @@ function audit(trace, keys) {
     trace.some(e => e.kind === 'done' && e.ok && e.via === d.via) && trace.some(e => e.kind === 'goal') &&
     expected.length > 0 && JSON.stringify(actual) === JSON.stringify(expected) &&
     vertices.every(v => trace.some(e => e.kind === 'settled' && e.n === v.n && e.ok)) &&
-    passed(trace.filter(e => e.t >= vertices[0].t && e.t <= d.t), 'probe')
+    passed(trace.filter(e => e.t >= vertices[0].t && e.t <= d.t), 'probe', course)
 }
 function checkLaunch(ready, files, trained) {
   if (trained) {
@@ -112,6 +111,7 @@ function checkLaunch(ready, files, trained) {
     assert.deepEqual(ready.obstacles, trained.obstacles)
   } else {
     assert.deepEqual(Object.keys(files).sort(), ['goals.json', 'profile.json', 'strategy.md', 'zone.json'])
+    assert.deepEqual(ready.segments ?? [], [])
     assert.deepEqual(ready.routes, {})
     assert.deepEqual(ready.obstacles, {})
   }
