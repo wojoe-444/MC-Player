@@ -90,6 +90,10 @@ test('even intact evaluator output must satisfy paired scoring and revision chec
     e => { delete e.candidate.runs[0].invariants.freeTime },
     e => { e.candidate.runs[0].metrics.missionComplete = false },
     e => { e.test.before.outcome = 'recovered' }, e => { e.test.ok = false },
+    e => { e.binding.snapshot = 'other/' + e.failure.id },
+    e => { delete e.failure.counterfactual.budget.maxSteps },
+    e => { e.failure.counterfactual.budget.horizonMs = 'unlimited' },
+    e => { e.failure.counterfactual.control.runs[0].ledgerDigest = 'missing' },
     e => { e.binding.kind = 'learning' }, e => { e.plan[0].partition = 'development' }
   ]) {
     const e = structuredClone(cases.better.evidence)
@@ -121,4 +125,19 @@ test('staging exception rolls back, failed rollback surfaces, initial drift stay
   assert.throws(() => sandboxVerdict(box, pin(e), e), /rollback failed/)
   box.stage = box.restore = assert.fail
   assert.equal(sandboxVerdict(box, pin(e), e).promote, false)
+})
+
+test('a tie on a failed check cannot be hidden by mission completion and six other wins', () => {
+  const e = structuredClone(cases.better.evidence)
+  const i = e.baseline.runs.findIndex(r => r.pass)
+  assert.ok(i >= 0)
+  for (const suite of [e.baseline, e.candidate]) {
+    const row = suite.runs[i]
+    row.checks.push({ id: 'independent follow-up', ok: false })
+    row.failed = ['independent follow-up']
+    row.pass = false
+  }
+  const d = decide(pin(e), e, e.active)
+  assert.equal(d.report.eligible, true)
+  assert.equal(d.promote, false)
 })
