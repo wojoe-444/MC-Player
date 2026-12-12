@@ -8,7 +8,7 @@ const F = require('./campaign-fs')
 const K = require('./experience-fork')
 
 const day = 24000
-const policy = { scenario: 'settled-base-learning-v1', seed: 453001, days: 100, block: 5,
+const policy = { scenario: 'settled-base-learning-v2', probeJitter: 20, seed: 453001, days: 100, block: 5,
   probeDays: [25, 50, 75, 100], probeTicks: 6000, maxAttempts: 54,
   maxBytes: 30 * 1024 ** 3, reserveMB: 6000, maxHours: 120, paidCalls: 0 }
 const arms = ['retained', 'reset']
@@ -43,8 +43,23 @@ function score(samples, ticks, crafted, ideas) {
   const rate = (n, d) => d ? n / d : null
   return { efficiency: crafted == null ? null : crafted * day / ticks,
     independence: rate(healthy, samples.length), navigation: rate(returns, trips),
-    recovery: rate(recovered, injuries), ambitions: ideas == null ? null : ideas * day / ticks,
-    counts: { samples: samples.length, healthy, trips, returns, injuries, recovered, crafted, ideas } }
+    recovery: rate(recovered, injuries), ambitions: null,
+    counts: { samples: samples.length, healthy, trips, returns, injuries, recovered, crafted, ideas: ideas ?? null } }
+}
+// Daylight diverges from gametime after staging or sleep. Gate on starts
+// and projected no-sleep endpoints, never on post-treatment sleep choices.
+const phases = [1800, 2000, 9001, 11500, 12000, 12542, 12700, 13000, 22000, 23000, 23301, 23460, day]
+const phase = t => phases.find(limit => t % day < limit)
+function clocksMatch(a, b) {
+  for (const c of [a, b]) {
+    if (!c || ![c.zero, c.saved, c.day, c.daytime].every(v => Number.isSafeInteger(v) && v >= 0) ||
+        c.daytime >= day || c.zero < c.saved || c.zero - c.saved > 600) return false
+  }
+  const drift = a.zero - b.zero
+  return a.saved === b.saved && Math.abs(drift) <= policy.probeJitter &&
+    a.day === b.day && a.daytime - b.daytime === drift &&
+    [0, policy.probeTicks].every(dt => Math.floor((a.daytime + dt) / day) === Math.floor((b.daytime + dt) / day) &&
+      phase(a.daytime + dt) === phase(b.daytime + dt))
 }
 function report(state) {
   const rows = state.rows
@@ -53,9 +68,10 @@ function report(state) {
     const [a, b] = pair
     const matched = j.kind === 'probe' && a && b && a.start.world === b.start.world &&
       a.start.state !== b.start.state && a.start.memoryFiles.length > 0 &&
-      hash(a.live) === hash(b.live)
+      hash(a.live) === hash(b.live) && clocksMatch(a.clock, b.clock)
     const status = !a || !b ? 'missing' : matched ? 'matched' : 'confounded'
     const delta = Object.fromEntries(metrics.map(k => {
+      if (j.kind === 'probe' && !matched) return [k, null]
       const x = a?.scores[k], y = b?.scores[k]
       return [k, x == null || y == null ? null : x - y]
     }))

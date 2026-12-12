@@ -35,7 +35,7 @@ async function fake(base, job, input) {
     fs.writeFileSync(memory, job.id)
   }
   return { trace: job.from ? [live] : [], ticks: job.ticks + (job.from ? 3 : 0), live, seconds: 5,
-    crafted: job.arm === 'reset' ? 1 : 0, ideas: null }
+    crafted: job.arm === 'reset' ? 1 : 0, ideas: null, clock: { saved: 40, zero: 40, day: 2, daytime: 1500 } }
 }
 test('full synthetic ledger preserves both histories, probes never train, overshoot is charged once', async t => {
   const { step, root } = setup(t)
@@ -56,6 +56,41 @@ test('full synthetic ledger preserves both histories, probes never train, oversh
   s.rows.find(r => r.job.id === 'probe-reset-25').live.food--
   assert.equal(T.report(s).curves.find(c => c.kind === 'probe').status, 'confounded')
   assert.ok((await step(assert.fail)).complete)
+})
+test('probe matching tolerates small jitter only within the same daylight phases', () => {
+  const jobs = T.schedule().filter(j => j.kind === 'probe' && j.day === 25)
+  function check(daytime, jitter, expected, overrides = {}) {
+    const rows = jobs.map((job, i) => ({
+      job, live, ticks: job.ticks, scores: T.score([live], job.ticks, i, null),
+      start: { world: 'same', state: job.arm, memoryFiles: i ? [] : ['memory/map'] },
+      clock: { saved: 40000, zero: 40000 + i * jitter, day: 25, daytime: daytime + i * jitter, ...(i ? overrides : {}) }
+    }))
+    const r = T.report({ plan: { policy: T.policy }, attempts: [], rows })
+    const c = r.curves.find(c => c.kind === 'probe')
+    assert.equal(c.status, expected ? 'matched' : 'confounded', JSON.stringify(rows.map(row => row.clock)))
+    assert.equal(c.delta.efficiency, expected ? -4 : null)
+    assert.equal(r.probeSummary.efficiency.observed, expected ? 1 : 0)
+    assert.equal(r.probeSummary.efficiency.meanDelta, expected ? -4 : null)
+  }
+  check(3200, 20, true)
+  check(3200, 21, false)
+  for (const boundary of [2000, 9001, 11500, 12000, 12542, 12700, 13000, 22000, 23000, 23301, 23460]) {
+    check(boundary - 1, 1, false)
+  }
+  check(6541, 1, false) // nominal endpoint straddles sleep onset
+  check(17999, 1, false) // nominal endpoint straddles the day rollover
+  check(23999, 1, false, { day: 26, daytime: 0 })
+  for (const overrides of [{ zero: undefined }, { zero: null }, { zero: 40001.5 }, { saved: 39999 },
+    { day: 26 }, { daytime: undefined }, { daytime: 3202 }, { daytime: 24000 }]) check(3200, 1, false, overrides)
+})
+test('v1 evidence cannot be resumed under v2', async t => {
+  const { root, plan, step } = setup(t)
+  const policy = { ...plan.policy, scenario: 'settled-base-learning-v1' }
+  delete policy.probeJitter
+  T.save(root, { plan: { ...plan, policy }, attempts: [], rows: [] })
+  const ledger = join(root, 'ledger.json'), original = fs.readFileSync(ledger)
+  await assert.rejects(step(assert.fail), /settled-base-learning-v1/)
+  assert.deepEqual(fs.readFileSync(ledger), original)
 })
 test('guard suspension and hard interruption replay from the last sealed world only', async t => {
   const { root, step } = setup(t)
@@ -110,7 +145,8 @@ test('invalid duration, profile writes, death and retries cannot count as progre
 test('metrics use opportunities and observed increments', () => {
   const away = { pos: [30, 64, 3], hp: 9, food: 10 }
   const r = T.score([away, live, away], 120000, 10, 1)
-  assert.deepEqual([r.efficiency, r.independence, r.navigation, r.recovery, r.ambitions], [2, 1 / 3, 0.5, 0.5, 0.2])
+  assert.deepEqual([r.efficiency, r.independence, r.navigation, r.recovery, r.ambitions], [2, 1 / 3, 0.5, 0.5, null])
+  assert.equal(r.counts.ideas, 1)
 })
 test('operator gates and child environment fail closed', async t => {
   const { root } = setup(t)
@@ -134,6 +170,8 @@ test('fake RCON exercises actual tick sampling and refuses divergent playerdata 
     if (cmd.endsWith(' Inventory')) return '[]'
     if (cmd.endsWith(' Pos')) return '[3.0d, 64.0d, 3.0d]'
     if (cmd.endsWith(' deaths')) return 'OzoOffline has 0 [deaths]'
+    if (cmd === 'time query day') return '2'
+    if (cmd === 'time query daytime') return '1500'
     if (cmd.endsWith('gametime')) return String(clock++)
     return '20'
   } }
@@ -143,6 +181,7 @@ test('fake RCON exercises actual tick sampling and refuses divergent playerdata 
   assert.ok(!calls.includes('tick unfreeze'))
   saved.inventory = {}
   const result = await run()
+  assert.deepEqual(result.clock, { saved: 40, zero: 40, day: 2, daytime: 1500, frozen: 42 })
   assert.equal(result.ticks, 2)
   assert.equal(result.trace.length, 1)
   assert.ok(!calls.some(c => /^(give|tp|fill|time set)/.test(c)))

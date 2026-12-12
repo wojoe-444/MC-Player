@@ -2,6 +2,10 @@
 
 **Audited revision:** main at `2d2848f`. **Method:** I wrote the falsifiers below before reading any implementation. Then I read the judges and harnesses and wrote synthetic negative controls in [`test/offline.audit-cooperation-learning.test.js`](../test/offline.audit-cooperation-learning.test.js). **Not done:** no server, bed, live data, acceptance worlds, network, paid calls or field runs. Production code, judges, existing tests and guides are unchanged. Nothing here shows how the players actually behave. It shows what the referees would credit.
 
+## Learning follow-up after the audit
+
+The original verdict, findings and reproduction counts below describe the audited revision. For #470, [protocol v2](LEARNING-TRIAL.md) addresses F1 and F5 by retaining raw idea counts and retiring ambitions scores in both kinds of window. F4 now requires compatible frozen gametime and daylight, with at most 20 ticks of jitter and no phase mismatch at either projected boundary. L4, L5 and L6 are mandatory synthetic regressions. This follow-up provides no field evidence or authorization to start a study.
+
 ## Verdict
 
 | Campaign | Recommendation | Blocking fix |
