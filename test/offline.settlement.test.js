@@ -18,6 +18,22 @@ const fixture = S.approved(camp, agents, world, describe(H.WORLD).id)
 const registry = require('minecraft-data')('1.21.6')
 const { Recipe } = require('prismarine-recipe')(registry)
 
+test('settlement neither serves nor queries the fallback viewer, ordinary viewer ports unchanged', () => {
+  // Exercise the spawn callback without starting a client or opening sockets.
+  const src = fs.readFileSync(path.join(__dirname, '../join.js'), 'utf8').replace(/\r\n/g, '\n')
+  const spawn = src.slice(src.indexOf("bot.once('spawn', () => {\n  setupMovement()"), src.indexOf('// Outgoing chat is queued'))
+  const senses = fs.readFileSync(path.join(__dirname, '../brain/senses/index.js'), 'utf8')
+  const due = senses.match(/const povDue = (.*)/)[1]
+  for (const [env, expected] of [[{ BOT_SETTLEMENT: fixture.world, VIEWER_PORT: '0' }, []], [{}, [3007]], [{ VIEWER_PORT: '3012' }, [3012]]]) {
+    const ports = []
+    const context = { process: { env }, bot: { once: (_, fn) => fn() }, setupMovement() {}, runs: 0,
+      mineflayerViewer: (_, opts) => ports.push(opts.port) }
+    const query = require('node:vm').runInNewContext(spawn + '\n' + due, context)
+    assert.deepEqual(ports, expected)
+    assert.equal(query, !!expected.length)
+  }
+})
+
 test('campaign only, epoch approval, isolated starts, no grant on resume', async t => {
   assert.ok(!require('../tools/offline/scenarios').scenarios.some(s => s.name === S.name))
   const fx = { ok: true, checks: [], problems: [] }
