@@ -4,6 +4,7 @@
 // gets it with the existing primitives (tunnel at the ore's depth, hunt, gather), and crafts upward whenever a level becomes craftable.
 // Goals live in brain/state/goals.json: ["enchanting_table", "diamond_pickaxe", ...] (first unmet one is pursued).
 const fs = require('fs')
+const DEFER_MS = 10 * 60000          // a deferral from the forward model (brain/autopilot/forward.js) is a cooldown like the other waits below
 
 const SOURCES = {
   diamond: { ore: /^(deepslate_)?diamond_ore$/, y: -54, tool: 3 },
@@ -27,6 +28,9 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const file = api.statePath('goals.json')
   const goalList = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] } }
   const cnt = (n) => S.count(n)
+  // The forward model (issue #455, docs/FORWARD-MODEL.md): off unless AUTOPILOT_FORWARD=shadow|on (or brain/state/forward-shadow|forward-on). With it off `FW.consider` returns null at once
+  // (nothing is read, written or changed) and this step is what it always was. A missing or broken module is the same: pursue runs its own path.
+  const FW = (helpers && helpers.forward !== undefined) ? helpers.forward : (() => { try { return require('./forwards')(G, S, M, api, log) } catch (e) { log('PURSUE', 'forward model not loaded: ' + e.message); return null } })()
   // the step's reason, which the journal's result line carries (goals.js stepEnd reads G.stepWhy): what pursue is waiting on, or why the run failed
   const why = (w) => { G.stepWhy = w }
   // mobs a chase must not pick: an animal standing in one of our built pens is livestock (skills.js S.penned, which S.animals skips too), and a
@@ -34,9 +38,9 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const livestock = (x) => !!(S.penned && S.penned(x))
   const dropped = new Map()
   // a walk pursue waits on: the reason names it while it runs, and the goal log says how it ended (a walk that times out is not silent)
-  async function walk(g, ms, what) {
+  async function walk(g, ms, what, plain = false) {
     why(`walking to the ${what}`)
-    const w = await S.goto(g, { dig: false, ms }), ok = !!(w && w.ok), err = (w && (w.err || w.why)) || 'no reason'
+    const w = await S.goto(g, { dig: false, ms, ...(plain ? { escalate: false } : {}) }), ok = !!(w && w.ok), err = (w && (w.err || w.why)) || 'no reason'
     if (!ok) why(`walk to the ${what} failed (${err})`)
     note(`pursue: walk to the ${what} ${ok ? 'arrived' : 'failed (' + err + ')'}`)
     return ok
@@ -81,7 +85,7 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
 
   // the pickaxe each tool tier needs (SOURCES[..].tool): a goal blocked by tier pursues that pickaxe first
   const TIER_PICK = { 2: 'stone_pickaxe', 3: 'iron_pickaxe', 4: 'diamond_pickaxe' }
-  const step = { id: 'pursue', budget: 600000, cool: 120000, need: () => { const c = current(); return !!c && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && helpers.daylightOk() }, run: async () => work(current(), 0) }
+  const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need: () => { const c = current(); return !!c && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && helpers.daylightOk() }, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
   async function work(goal, depth) {
     if (!goal) { why('no goal left to pursue'); return false }
     if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }
@@ -98,6 +102,7 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       note(`pursue ${goal.name}: blocked (needs a better pickaxe for ${plan.map(m => m.name).join(', ')})`); return false
     }
     const src = next.src, before = cnt(next.name)
+    let fx = null, fxT0 = Date.now()
     if (src.ore) {
       // with a mine, ores come from the iron step's trips (its stairs, its dusk and dawn rules, its 20-block tunnels): pursue's own walk
       // down by a cave route and 48-block tunnel kept it below at nightfall, and creepers at the shaft entry killed it (14:42)
@@ -105,6 +110,11 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       // ores come through the one established shaft (the iron step digs it); without it, digging down from wherever the bot stands breached
       // new holes and ran into water
       if (!(st.mine && st.mine.bottom) && Math.floor(bot.entity.position.y) > src.y + 6) { why('waiting for the mine shaft'); note(`pursue ${goal.name}: waiting for the mine shaft`); G.cool.pursue = Date.now() + 10 * 60000; return false }
+      // The forward model compares retrieving stock, revisiting a remembered mine, starting a branch (the default below) and deferring. In shadow mode it only records what it would do;
+      // in on mode a decision that differs from the default is followed: one leg (a retrieve, a revisit, a deferral), then the next pick plans again from what that found.
+      fx = FW ? FW.consider({ goal: goal.name, item: next.name, need: next.n, src }) : null
+      if (fx && fx.act) { const r = await followForward(fx, goal, next, src, before); if (r !== undefined) return r }
+      fxT0 = Date.now()
       // through the established shaft first (no new surface breach), then deeper from its bottom
       if (st.mine && st.mine.bottom && Math.floor(bot.entity.position.y) > 56) { const e = v(...st.mine.entry), b = v(...st.mine.bottom); await walk(new goals.GoalNear(e.x, e.y, e.z, 2), 120000, 'shaft entry'); await walk(new goals.GoalNear(b.x, b.y, b.z, 2), 150000, 'shaft bottom') }
       if (Math.floor(bot.entity.position.y) > src.y + 6) {
@@ -141,6 +151,32 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       note(`pursue ${goal.name}: gathered ${got} of ${next.n} ${next.name} within 40 blocks`)
       await S.pickup(8, 4000)
     }
+    // the default path ran to its end: what it brought in is compared with what the model forecast for it (shadow and on alike)
+    if (fx && !fx.done) fx.settle({ units: Math.max(0, cnt(next.name) - before), ms: Date.now() - fxT0, why: G.stepWhy || '' })
+    await craftUp(goal.name, goal.n)
+    const gained = cnt(next.name) > before
+    if (gained) why(null); else if (!G.stepWhy) why(`no ${next.name} gained`)
+    return gained
+  }
+  // One leg of a forward-model decision that is not the default (on mode only). Returns undefined when there is nothing to do (the default runs), else the step's result.
+  // The skills are the ones the step always used (walk with dig off, gather, fetch): their own preflights and the rules stay in force; a refusal is an outcome of 0, not a bypass.
+  async function followForward(fx, goal, next, src, before) {
+    const d = fx.decision, t0 = Date.now()
+    if (d.advice === 'defer') { why('forward model: ' + d.why); note(`pursue ${goal.name}: forward model defers (${d.why})`); G.cool.pursue = Date.now() + DEFER_MS; return false }
+    const s = fx.site, ask = fx.forecast ? fx.forecast.ask : next.n
+    if (!s || !s.pos) { fx.abandon('no site to go to'); return undefined }
+    const stock = fx.kind === 'retrieve'
+    const at = new goals.GoalNear(s.pos.x, s.pos.y, s.pos.z, stock ? 2 : 3)
+    const arrived = await walk(at, stock ? 120000 : 150000, stock ? 'remembered chest' : `remembered ${next.name} site`, true)
+    if (arrived) {
+      if (stock && !FW.canFetch(s.pos, next.name, ask)) { fx.abandon('stock or permission changed'); why('remembered stock no longer confirmed'); return false }
+      if (stock) { why(`taking ${next.name} from the remembered chest`); await S.fetch(s.pos, [{ name: next.name, count: ask }], { allowed: !!(s.access && s.access.mode === 'free'), shared: false }) }
+      else { why(`taking ${next.name} at the remembered site`); await S.gather(src.ore, ask, { radius: 12, ms: 90000, escalate: false }); await S.pickup(8, 4000) }
+    }
+    const got = Math.max(0, cnt(next.name) - before)
+    note(`pursue ${goal.name}: forward ${fx.kind} ${arrived ? 'arrived' : 'did not arrive'}, ${next.name} +${got} (forecast ${fx.forecast ? fx.forecast.units : '?'})`)
+    if (!got) fx.cool(s, arrived ? 'visited, nothing taken' : 'walk failed', arrived ? undefined : 15 * 60000, arrived && !stock)
+    fx.settle({ units: got, ms: Date.now() - t0, why: arrived ? '' : 'walk failed' })
     await craftUp(goal.name, goal.n)
     const gained = cnt(next.name) > before
     if (gained) why(null); else if (!G.stepWhy) why(`no ${next.name} gained`)
