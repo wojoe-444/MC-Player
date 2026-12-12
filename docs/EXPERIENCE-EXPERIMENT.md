@@ -1,8 +1,6 @@
 # Matched experience experiment: retained versus reset memory (issue #453, roadmap #439 R2, curriculum level 4)
 
-Status 2026-12-11: **the tooling is built and tested on synthetic fixtures; no real arm has been played and there are no findings about the bot.** Every number below that comes from a run is from
-the synthetic executor (a seeded model), which says nothing about OzoGo444. Nothing here started a server, a bot or Minecraft, touched a campaign, the bed folder, the held-out worlds or a default suite,
-or changed `brain/`. Read "Gaps" before quoting anything.
+**Status.** The route probe has a guarded Minecraft executor and fixture coverage. No Minecraft pair has been measured. All numerical examples here are synthetic.
 
 **The question.** Does the *same frozen build* behave differently when it keeps what it lived (the **retained** arm) than when it starts with a first-life memory (the **reset** arm), from the *same checkpoint of the same
 world with the same bag*? The point is to separate three things that usually arrive together: memory, equipment, terrain. Only the memory may differ inside a pair.
@@ -21,6 +19,26 @@ node --test test/offline.experience.test.js                  40 tests, about 40 
 
 Opt-in and standalone: `bed.js`, the scenarios, the curriculum file, the run cache and the deployer's verdict history do not know it exists (a test pins that `bed.js` and the files the bot and the bed run from are
 unchanged since the base commit). It is not level 4 of `curriculum.js` because a level-4 trial cannot start from a fresh fixture: it starts from a *checkpoint with a history*, which is what a campaign (#452) is.
+
+## One disposable Minecraft route pair
+
+Use the committed checkout with the offline bed already set up. For a worktree without dependencies, supply the main checkout's node_modules directory.
+
+```
+node tools/offline/experience.js route --modules C:/Users/walte/Downloads/MC-Player/node_modules
+node --test test/offline.experience-route.test.js
+```
+
+The command uses the default bed, its lock, preflight, localhost ports, Java, jar and trial-server registry. Training releases the lock before the harness acquires it separately for each arm. Each session checks for live play before launch and every 30 seconds. Interrupts, guard trips and deadlines stop owned child handles and wait for closure. Forced termination of the parent itself cannot run cleanup.
+
+Each invocation creates a new `route-dev-*` workspace under the bed. It archives HEAD there, uses an isolated campaign store and leaves the training trace, checkpoint, arm scratch directories and report for inspection. No existing campaign or world is accepted as input. Rerunning starts a new history. Use `experience.js report --out <workspace>/experiment` to inspect an existing result.
+
+* **Training** uses scenario `route-wall-v1`, a peaceful flat development world with seed 453001, Ozo's profile, offline account OzoOffline and eight bread. A 13-block-wide stone wall crosses the direct path from (-28,64,0) to (28,64,0). The server stages the start once. The real Navigator must walk out and back without excavation. RCON checks both endpoints. The travel recorder must produce a verified outbound plan after the return. The campaign saves only after a clean server exit and playerdata check.
+* **Replay** launches a copy of each fork with its exact state replacing the prepared seed. Both use the same campaign identity, profile, random seed, dependency versions and frozen code. The adapter checks installed hashes, level identity, saved inventory and position, live RCON inventory and position, and wall samples. It neither rebuilds the course nor gives items on replay.
+* **Decision** uses a dedicated Mineflayer worker calling the frozen `nav.travel.route` and `follow` APIs before a plain non-escalating go-to. This explicitly tests route reuse. The scheduler and recurring-obstacle threshold in `prefer` are outside this probe. A plan alone emits no use. The first waypoint dispatch for each attempted segment records its key and target. Successful traversal is separate. A reset with loaded segments or a retained arm missing trained keys is refused.
+* **Timing** starts at unfreeze after starting checks. Only a server observation at task completion within two horizontal blocks of the destination block center at the right elevation counts. The final plain attempt has a 60-second budget. Failure costs the declared 480 seconds. A stalled worker or lost observation is an execution error. Timing includes sampling latency. Death and edit events come from the worker and provide only a partial rules audit.
+
+**Evidence on base 3415dec.** Five isolated tests exercise simulated travel with the real recorder, reloaded network and follower, campaign forks and installed hashes, guard cleanup of two disposable Node children, preflight refusal, and IPC against simulated RCON. A worker claiming success at the start earned no goal. Seven bread instead of eight failed the start check. The iron trial held the bed lock, so training and both Minecraft arms were skipped. Zero gameplay pairs, no paired difference or uncertainty estimate. Next run one real pair and inspect traces and server logs, then add placebo pairs and independent histories before any performance claim.
 
 ## The design
 
@@ -102,14 +120,14 @@ a build that changes mid-arm, an aborted arm, a corrupt event log, missing resul
 
 ## Gaps (what is not proven, and what is missing before a real result exists)
 
-1. **No real executor.** Nothing here has played an arm. `external` is the plug; the adapter that installs a fork into the bed's bot folder (state verbatim, world copy as the server world, the declared new world for transfer), runs the frozen code under the guard, and logs the events does not exist. Until it does, nothing is known about the bot.
-2. **No probe stage exists in the bed.** The four probes are specifications (`stage` in `lib/experience-design.js`). The commands that remove a bridge after the checkpoint, deplete a site or place an obstacle identically in both arms, and the training trips that give the retained arm something to remember, are not written. The curriculum file does not stage multi-segment histories.
-3. **Event names are a contract, not yet an output.** Whether the bot's journal, travel network (#449), world memory (#448) and skill learning (#451) can emit `memory-used`, `memory-learned`, `obstacle`, `site-visit`, `belief-act`, `belief-update` and `false-start` truthfully is unchecked; if an event cannot be emitted without trusting the bot's own account, that measure falls back to `descriptive`. A reset-arm leak check by trace needs `memory-used` to be emitted *honestly*.
-4. **Exposure keys are chosen by hand.** The harness does a text search of the lived files for the keys you declare; it does not know the real files' formats. A wrong key excludes pairs (`no-exposure`) rather than producing a wrong result, but a key that matches by accident would pass.
+1. **Minecraft validation pending.** The dedicated route worker has yet to run against Java. Its protocol fixtures cannot establish actual pathfinding or timing.
+2. **Three probes still need stages.** For depleted-site, verify a server-side depletion and a subsequent visit. For false-belief, change the course identically after training and observe replanning. For transfer, use a new development world identity and check that location-specific routes stay isolated.
+3. **Event coverage is partial.** Site visits, belief updates and false starts need independent observations. The wall samples establish a staged obstacle, not the cause of any individual path failure.
+4. **Generic exposure keys are chosen by hand.** The route command derives keys from the verified plan and checks reloading. The harness does a text search of the lived files for the keys you declare; it does not know the real files' formats. A wrong key excludes pairs (`no-exposure`) rather than producing a wrong result, but a key that matches by accident would pass.
 5. **Few clusters will be the norm.** Each cluster needs an independent campaign (own seed, own history). With the bed's cost of a segment, 6 to 8 is a lot; below that, every reading is `inconclusive` or a lean, by design. Repeats do not substitute.
 6. **Training and evaluation builds.** Only the chosen checkpoint's own `provenance.code` is compared with the frozen build (`trainedOnFrozenBuild`): older segments are pruned (the store keeps 5 checkpoints), so "frozen end to end" cannot be proven from the store. A checkpoint with no recorded code is `unknown`.
 7. **Terrain is proved by bytes, not by a running server.** Both arms get identical world files and must report the same world key; a block census is compared only if the executor reports one (the report notes `terrain-by-world-hash-only`). Entities, weather and the server's own RNG are not controlled; `--bot-random-seed` seeds the bot's `Math.random` only.
 8. **Time is a mixed signal.** Seconds to the goal includes server lag; a paired design cancels most of it only if the two arms of a pair play back to back (they do, in a mixed order) and the machine is stable.
 9. **Exploratory measures are uncorrected** (only the four primaries are Holm-adjusted), and the lean threshold (p at most 0.25) is a presentation choice, declared here, not an inference.
 10. **The statistical model assumes independent, exchangeable clusters.** Campaigns branched from one checkpoint or sharing a world seed are not independent; plan sources accordingly.
-11. **Learned state is not understood, only compared.** The harness proves the reset arm holds nothing the retained arm learned; it cannot tell which learned file the bot used. Ablating one memory family (route only, site only) is the natural next experiment, and needs the reset-arm builder to accept a per-family exclusion list.
+11. **Generic file comparisons cannot prove use.** The harness proves the reset arm holds nothing the retained arm learned; it cannot tell which learned file the bot used. Ablating one memory family (route only, site only) is the natural next experiment, and needs the reset-arm builder to accept a per-family exclusion list.

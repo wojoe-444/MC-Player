@@ -2,6 +2,7 @@
 // The matched experience experiment (issue #453): does the SAME frozen build behave differently when it keeps what it lived (retained) than when it starts from a first life (reset),
 // from the same checkpoint of the same world with the same bag? Opt-in and offline. See docs/EXPERIENCE-EXPERIMENT.md.
 //
+//   node tools/offline/experience.js route [--modules DIR]                  train and run one disposable development pair on the default guarded bed
 //   node tools/offline/experience.js design                                   the four probes, their primary measures and what each is expected to show
 //   node tools/offline/experience.js plan --out DIR --source NAME[:SEQ],NAME2 --build-dir CODEDIR --commit SHA40 [--store DIR] [--bot ozo] [--probes a,b] [--repeats 3] [--placebo 1] [--seed 1]
 //                                         [--exposure "route-revisit=route:a>b|route:c>d;depleted-site=site:x"] [--fresh-state DIR] [--require-trained-on-frozen]
@@ -12,7 +13,7 @@
 //   node tools/offline/experience.js report --out DIR [--json FILE] [--md FILE]
 //   node tools/offline/experience.js demo [--effect positive|null|negative] [--sources 6] [--repeats 2] [--placebo 1] [--keep DIR]      the whole pipeline on SYNTHETIC temp fixtures only
 // --dir-bed PATH moves the bed folder (default ~/.mc-player-offline; the default --store is <bed>/campaigns). Exit codes: 0 done, 1 a validity check failed, 2 refused or could not run.
-// No Minecraft, server or live data is touched unless an external executor does it: that executor runs under the bed's guard and lock, and yields to them.
+// No Minecraft, server or live data is touched unless route or an external executor does it: that executor runs under the bed's guard and lock, and yields to them.
 'use strict'
 const fs = require('fs')
 const os = require('os')
@@ -83,6 +84,7 @@ async function demo() {
 }
 
 async function main() {
+  if (cmd === 'route') return printReport(await require('./lib/experience-route').smoke({ modules: opt('modules'), log }))
   if (cmd === 'design') {
     for (const p of D.PROBES) console.log(`${p.id}: ${p.title}\n  question: ${p.question}\n  exposure: ${p.exposure}\n  stage: ${JSON.stringify(p.stage)}\n  expected: ${p.expected}; primary: ${p.primary}; secondary: ${p.secondary.join(', ')}; limit ${p.limitSeconds} s\n  why: ${p.why}\n`)
     console.log(`measures: ${Object.entries(D.MEASURES).map(([k, v]) => `${k} (${v.direction} is better)`).join('; ')}`)

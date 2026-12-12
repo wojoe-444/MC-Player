@@ -1,0 +1,184 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const path = require('path')
+const os = require('os')
+const cp = require('child_process')
+const { EventEmitter } = require('events')
+const { gzipSync } = require('zlib')
+const E = require('../tools/offline/lib/experience-route')
+const W = require('../tools/offline/lib/experience-walker')
+const K = require('../tools/offline/lib/experience-fork')
+const R = require('../tools/offline/lib/experience-run')
+const Y = require('../tools/offline/lib/experience-synth')
+const { N } = Y
+const { offlineUuid } = require('../tools/offline/lib/agents')
+const { attach } = require('../brain/nav/travel')
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'route-test-'))
+  t.after(() => require('../tools/offline/lib/campaign-fs').removeInside(os.tmpdir(), root))
+  const dir = Y.makeCode(path.join(root, 'code'))
+  const modules = path.join(root, 'modules')
+  fs.mkdirSync(modules)
+  const build = { dir, commit: 'a'.repeat(40), digest: K.buildDigest(dir).digest }
+  return { root, modules, build, bedDir: root, player: 'ozo', worldId: 'campaign:test:1' }
+}
+
+function network(dir) {
+  const bot = Object.assign(new EventEmitter(), {
+    username: 'OzoOffline', entity: { position: { ...W.A } }, time: { timeOfDay: 1000 }, inventory: { items: () => [{ name: 'bread', count: 8 }] }
+  })
+  const nav = { async gotoOnce(g) { bot.entity.position = g; return { ok: true } } }
+  const goals = { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }) } } }
+  nav.travel = attach({ bot, nav, goals, dir, env: { BOT_WORLD_ID: 'campaign:test:1' } })
+  nav.travel.start()
+  return { bot, nav }
+}
+
+test('real recorder verifies a simulated round trip, reloads by identity and reports dispatched waypoints only', async t => {
+  const { root } = fixture(t)
+  const dir = path.join(root, 'memory')
+  const { bot, nav } = network(dir)
+  for (const dest of [W.B, W.A]) {
+    const rec = nav.travel.begin(dest)
+    const from = bot.entity.position.x
+    for (let i = 1; i <= 28; i++) {
+      bot.entity.position = { x: from + (dest.x - from) * i / 28, y: 64, z: Math.min(i, 28 - i, 8) }
+      for (let j = 0; j < 10; j++) bot.emit('physicsTick')
+    }
+    assert.ok(rec.end({ ok: true }).ok)
+  }
+  nav.travel.stop()
+  const retained = network(dir).nav, reset = network(path.join(root, 'empty')).nav
+  const events = []
+  await W.revisit(reset, m => events.push(m))
+  assert.deepEqual(events.map(e => e.kind), ['decision'])
+  await W.revisit(retained, m => events.push(m))
+  assert.deepEqual(events.map(e => e.kind), ['decision', 'decision', 'memory-used', 'traverse'])
+  assert.equal(events[2].key, events[1].keys[0])
+  assert.equal(events[3].edge, events[2].key)
+  const noDispatch = network(dir).nav
+  noDispatch.travel.follow = async () => ({ ok: false, why: 'no driver' })
+  await W.revisit(noDispatch, m => events.push(m))
+  assert.equal(events.filter(e => e.kind === 'memory-used').length, 1)
+})
+
+function savedWorld(root) {
+  const world = path.join(root, 'world'), inv = { bread: 8 }
+  fs.mkdirSync(path.join(world, 'playerdata'), { recursive: true })
+  const nbt = (...fields) => gzipSync(Buffer.concat([Buffer.from([10]), N.str(''), N.compound(...fields)]))
+  const compound = (k, ...fields) => N.named(10, k, N.compound(...fields))
+  const str = (k, v) => N.named(8, k, N.str(v))
+  fs.writeFileSync(path.join(world, 'level.dat'), nbt(compound('Data', str('LevelName', 'world'), N.named(4, 'Time', N.i64(1000)),
+    compound('WorldGenSettings', N.named(4, 'seed', N.i64(453001))), compound('Version', str('Name', '1.21.6')))))
+  const pos = [-27.5, 64, 0.5].map(v => { const b = Buffer.alloc(8); b.writeDoubleBE(v); return b })
+  fs.writeFileSync(path.join(world, 'playerdata', offlineUuid('OzoOffline') + '.dat'), nbt(N.named(9, 'Pos', N.list(6, pos)),
+    N.named(9, 'Inventory', N.list(10, [N.compound(str('id', 'minecraft:bread'), N.named(3, 'count', N.i32(inv.bread)))]))))
+  return world
+}
+
+test('campaign through both scratch installs preserves the source, bag and first-life boundary', async t => {
+  const ctx = fixture(t), { root, build } = ctx
+  const { store } = Y.makeStore(root)
+  const agents = { ozo: { username: 'OzoOffline' } }
+  assert.ok(store.create('route', { world: { seed: 453001, gameVersion: '1.21.6', levelName: 'world' }, agents: [{ id: 'ozo', ...agents.ozo }] }).ok)
+  const train = E.install(path.join(root, 'training'), build, ctx.modules)
+  fs.writeFileSync(path.join(train.state, 'learned'), 'route-key')
+  const saved = store.save('route', { worldDir: savedWorld(root), agents: { ozo: train.state }, identity: { agents }, exclude: [/^(profile|zone)\.json$/], provenance: { code: { commit: build.commit } } })
+  assert.ok(saved.ok, saved.reason)
+  const before = K.treeHash(store.root).hash
+  const expDir = path.join(root, 'experiment')
+  R.createPlan({ expDir, storeRoot: store.root, sources: [{ name: 'route' }], buildDir: build.dir, commit: build.commit, repeats: 1, probes: ['route-revisit'], minFreeBytes: 0 })
+  let locks = 0, held = false
+  const result = await R.run(expDir, { worldUp: () => ({ up: false }), lock() { assert.ok(!held); held = true; locks++; return () => { held = false } },
+    executor: { ...E.executor(ctx), name: 'synthetic-install', async run(spec) {
+      assert.ok(held)
+      const i = E.install(spec.scratchDir, build, ctx.modules, spec)
+      assert.equal(fs.existsSync(path.join(i.state, 'learned')), spec.arm === 'retained')
+      fs.writeFileSync(path.join(i.world, 'change'), 'scratch')
+      assert.deepEqual(i.saved.inventory, { bread: 8 })
+      return { status: 'completed', seconds: 1, events: [], start: { ...i.start, inventory: i.saved.inventory }, build: { ...build, digestAfter: i.digest } }
+    } } })
+  assert.equal(locks, 2)
+  assert.ok(!held && result.integrity)
+  const rep = R.analyze(expDir)
+  assert.equal(rep.probes[0].complete, 1, JSON.stringify(rep.incomplete))
+  assert.equal(K.treeHash(store.root).hash, before)
+})
+
+test('guard abort waits for both owned child handles to close and removes the modules junction', async t => {
+  const ctx = fixture(t), dir = path.join(ctx.root, 'training')
+  const children = []
+  function spawn() {
+    const child = cp.spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { windowsHide: true })
+    children.push(child)
+    return child
+  }
+  await assert.rejects(E.session(ctx, dir, null, {
+    preflight: async () => ({ ok: true }), guardMs: 20, worldUp: () => ({ up: children.length === 2, reasons: ['fixture'] }),
+    async launch(o) { assert.equal(o.serverIp, '127.0.0.1'); o.onChild(spawn()); return { rcon: { close() {} }, async stop() {} } },
+    async run(rc, installed, ctx, spec, m) { m.bot = E.own(spawn()); await m.bot.closed }
+  }), /game detected/)
+  assert.equal(children.length, 2)
+  assert.ok(children.every(c => c.exitCode != null || c.signalCode != null))
+  assert.ok(!fs.existsSync(path.join(dir, 'bot/node_modules')))
+})
+
+test('preflight refusal creates nothing and a resumed stage never rebuilds or gives items', async t => {
+  const ctx = fixture(t), dir = path.join(ctx.root, 'training')
+  await assert.rejects(E.session(ctx, dir, null, { preflight: async () => ({ ok: false, reason: 'busy' }) }), /busy/)
+  assert.ok(!fs.existsSync(dir))
+  const commands = []
+  await E.stage(async c => commands.push(c), false)
+  assert.deepEqual(commands, ['tick freeze'])
+  assert.ok(E.near(await E.position(async () => 'Pos: [28.5d, 64.0d, 0.5d]'), W.B))
+  assert.ok(!E.near([28.5, 72, 0.5], W.B))
+  await assert.rejects(E.position(async () => 'no player'))
+})
+
+test('IPC worker success needs RCON arrival, and an inventory mismatch refuses play', async t => {
+  const ctx = fixture(t), { root, build } = ctx
+  const write = (rel, content) => {
+    const f = path.join(build.dir, rel)
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.writeFileSync(f, content)
+  }
+  write('tools/bench/offline-preload.js', '')
+  write('tools/offline/lib/seed-random.js', '')
+  write('tools/offline/lib/experience-walker.js', `
+    process.send({ kind: 'ready', world: process.env.BOT_WORLD_ID, player: 'ozo', segments: [] })
+    process.on('message', action => {
+      process.send({ kind: 'decision', keys: [] })
+      process.send({ kind: 'done', action, ok: true })
+    })
+  `)
+  build.digest = K.buildDigest(build.dir).digest
+  const train = E.install(path.join(root, 'training'), build, ctx.modules)
+  const worldDir = savedWorld(root)
+  const spec = { bot: 'ozo', probe: 'route-revisit', arm: 'reset', build, stateDir: train.state, worldDir, limitSeconds: 5,
+    expected: { inventory: { bread: 8 }, stateTreeHash: K.treeHash(train.state).hash, worldKey: 'world:' + K.treeHash(worldDir).hash } }
+  async function play(label, count, x) {
+    let samples = 0
+    return E.session(ctx, path.join(root, label), spec, {
+      preflight: async () => ({ ok: true }), worldUp: () => ({ up: false }),
+      async launch(o) {
+        const server = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
+        o.onChild(server)
+        const rcon = { close() {}, async cmd(c) {
+          if (c.endsWith(' Inventory')) return '[{id: "minecraft:bread", count: ' + count + '}]'
+          if (c.endsWith(' Pos')) return '[' + (samples++ ? x : -27.5) + 'd, 64.0d, 0.5d]'
+          return 'Test passed'
+        } }
+        return { rcon, async stop() { server.stdin.end(); await new Promise(resolve => server.once('exit', resolve)) } }
+      }
+    })
+  }
+  const missed = await play('miss', 8, -27.5)
+  assert.deepEqual(missed.events.map(e => e.kind), ['obstacle'])
+  const goal = await play('hit', 8, 28.5)
+  assert.deepEqual(goal.events.map(e => e.kind), ['goal'])
+  assert.equal(goal.events[0].source, 'RCON Pos')
+  await assert.rejects(play('wrong-bag', 7, 28.5), /bread/)
+})
