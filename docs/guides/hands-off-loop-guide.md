@@ -153,6 +153,7 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 23. **Charge an attempt before starting it.** Commit the observations and the new checkpoint together. After a crash, retry from the last committed input and keep the interrupted attempt in the denominator for costs.
 24. **Test the boundary between steps.** Replay the last verified action and the first failed one together. Check the physical result before advancing, bound corrective actions, and preserve receipts for work already completed.
 25. **Try to fool the test before trusting a win.** Give it a policy that suppresses one symptom and one that stops working altogether. Require both to fail. Vary restart timing around expiry and measure successful recovery as well as wasted work.
+26. **Separate a reason to try from evidence of progress.** Let a weak signal prompt a bounded probe. Record failed probes across restarts and require stronger evidence before resetting the failure history.
 
 ## What went wrong
 
@@ -393,6 +394,8 @@ The original check passed 12/12. Visible recovery took 0–0.2 simulated minutes
 * **E2 is a regression.** A follow-up model exposed uncuttable house logs for ten minutes in every thirty, with no inventory churn. The parent stayed at two. The patch reached **4–6** without restarts and **7** with 45-minute restarts. Preventing fresh episodes alone still allowed three. Seeing timber supplies weaker evidence than being able and allowed to cut it. The house and long-chore probes were added during inspection, outside the original plan.
 
 All seven deliberately broken policies failed at least one expanded check. An apple blacklist passed the original judge 12/12. A policy that never reopened could score zero failures while missing every recovery. Keep these controls when judging the next revision. Diagnostic variants explain causes only. Once exposed, these cases belong in regression testing.
+
+**[Follow-up on E1 and E2](../experiments/retry-445-follow-up.md).** The three former TODO cases now run as mandatory regressions. Keeping escalation across expiry and limiting repeated log sightings brought the worst hour back to two failures on the affected development cases. After an unsuccessful sighting, a real tree may wait for the next 45-minute probe plus scheduling delay. These cases are now known to the implementer. Fresh independent verification remains open.
 
 ### When to stop or roll back
 

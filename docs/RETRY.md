@@ -68,9 +68,9 @@ A `cycle` hold depends on `inv` only: the cycle includes the walking.
 * **Time limits grow once and stop**: 1x, 2x, 3x the class limit (reopens 0, 1, 2+), never past 60 minutes.
 * **Escalation**: after 4 reopens, or 6 failing episodes (the step failed in six different places), the hold is escalated: 45 minutes. A dimension change (except for a rule), a named gain, a tier upgrade, or two free slots for a room shortage can still reopen it. A new item of unspecified use cannot. Neither walking nor an incidental change to the terrain hash buys another attempt.
 * The shared [timber matcher](../brain/autopilot/timber.js) covers 1.21.6 logs and wood, crimson and warped stems and hyphae, and their stripped forms. Crop, mushroom and big dripleaf stems supply no timber signal. Only mushroom stem also exists as an item among these exclusions. New wood species need a matcher update. These are offline registry and fake-world checks. Visibility alone does not establish reachability or suitability as fuel.
-* For a missing or unreachable target on `wood`, a gain of timber or planks, or a newly visible log-family block in the existing sample, reopens even an escalated hold. The original route and nearby terrain checks continue before escalation. The picker still applies its own eligibility and cooldowns.
+* For a missing or unreachable target on `wood`, a gain of timber or planks always reopens the hold. After escalation, a new sighting in the existing sample also allows an early probe if wood has yet to fail with a log in view. A failed view spends that chance even on a clock probe. The checkpoint remembers it until the failure record clears. The original route and nearby terrain checks continue before escalation. The picker still applies its own eligibility and cooldowns.
 * The [paired experiment](experiments/retry-445.md) measured the repair at #511. Its results predate this matcher. The current challenge fingerprint includes the matcher. The comparison harness restores the original skill regex and fingerprint file list in its temporary control and verifies the recorded 5386a8e fingerprint before replay.
-* Expiry allows a probe. If the same failure persists, irrelevant inventory changes leave it in the same episode even beyond two hours. A different failure or relevant evidence can still start a fresh episode after that window. Success clears the hold.
+* Expiry allows a probe. If the same failure persists, irrelevant inventory changes leave it in the same episode even beyond two hours. A sighting alone cannot reset escalation. A different failure or stronger evidence such as a real timber gain can still start a fresh episode after that window. Success clears the hold.
 * **Cycles** (`A>B>C>A>B>C`, up to 6 steps): the same step sequence twice within an hour, the bag identical at each corresponding point, and a failure in each pass. The failing members are held with the
   sequence in the reason. A cycle of steps that all report `ok` is **not** declared (the plain loop detector and the mission budgets still apply; see limits).
 * **Distinct approaches** (`retryAdjust` in `goals.js`), once per hold, before it just waits, and never over a survival step or free time:
@@ -98,7 +98,7 @@ Survival and free time are decided before either rule, exactly as in #444.
 | --- | --- |
 | another bot, another world, another version | discarded, reported in `status().lastLoad` |
 | a record with a bad id, class, numbers, or a hold over an hour out | that record is dropped, the rest stay |
-| a hold that expired while the bot was away | not revived |
+| a hold that expired while the bot was away | eligible immediately. Keep non-stale escalated history for the probe and discard ordinary expired records |
 | corrupt file | renamed to `.corrupt`, start clean |
 | a restart | holds persist; they reopen on any relevant change (a death resets the bag, and whatever it gains afterwards that a hold named, or a new kind before escalation, reopens it) |
 
@@ -133,7 +133,7 @@ Run: `node scripts/run-tests.js autopilot.retry` (about 3 seconds). Deterministi
 * **"Progress" is any item gained** (or a tool tier, or room), including junk the step happened to pick up. A step that fails but keeps collecting junk is `partial` for six runs, then `no-effect`. The per-item relevance of a gain is not modelled.
 * **A cycle of steps that all report success** is not detected (their bag is unchanged but each says `ok`); `G.step`'s four-in-a-row park and the mission budgets are the remaining guards. Cycle detection also needs the bag identical at the corresponding points,
   so eating or any gain in between hides it.
-* **The #469 relapse and recovery tests** are in [the paired experiment](experiments/retry-445.md). The new sighting bit records presence only. A second tree while another remains visible may be missed. Unnamed resources for other escalated steps may have to wait for the next clock probe.
+* **The #469 relapse and recovery tests** are in [the paired experiment](experiments/retry-445.md). The [restart and sighting follow-up](experiments/retry-445-follow-up.md) covers repeated false sightings. The sample records presence only. After a failed view, a real tree may wait for the next clock probe. Unnamed resources for other escalated steps may have to wait for the next clock probe.
 * **Holds live in the step id, not its target.** `wood` held because *this* forest has no logs holds `wood` everywhere until the route/terrain/inventory/clock condition says otherwise; a step that works on several targets is held as a whole.
 * **`retry-explore` walks `G.explore(32)`**, which goes along a rotating heading inside the leash; it is not a search for the specific missing thing. Prerequisite promotion needs the failure to carry `recover.item` (the contract does; a `stepWhy` fallback does not).
 * The assistant role (`Smeo444`) shares the code; only the shared picker was exercised, and only with the stand-in step list.
