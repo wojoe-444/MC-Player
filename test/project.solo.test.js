@@ -112,7 +112,7 @@ function rig(t, root = 'observatory', trial = null, arm, projectTestProvider) {
         deposit() { bag.raw_iron--; ore++ }, close() {} }
     }
   })
-  const S = { bot, v, goals, items, eye: () => bot.entity.position.offset(0,1.62,0), block: world.getBlock,
+  let S = { bot, v, goals, items, eye: () => bot.entity.position.offset(0,1.62,0), block: world.getBlock,
     hostilesNear: () => [], foodPoints: () => 20, freeSlots: () => 10, aborted: () => false, isNight: () => false,
     equipFor: () => true, noDigAt: () => false, check() {}, progress() {}, isAbort: () => false,
     count: name => bag[name] || 0, canSee: b => world.raycast(S.eye(), b.position.offset(.5,.5,.5).minus(S.eye()).normalize(), 5)?.position.equals(b.position),
@@ -124,13 +124,14 @@ function rig(t, root = 'observatory', trial = null, arm, projectTestProvider) {
     } }
   if (trial) {
     bot.username = 'OzoOffline'
+    bot.findBlock = () => null
     bot.entity.position = v(...trial.start)
     bot.findBlocks = () => [v(-32,64,4)]
     bot.inventory.slots = []
     bot.getEquipmentDestSlot = () => 0
     bot.entities = {}; bot.clickWindow = () => {}; t.after(() => { clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer) })
     const skills = require('../brain/autopilot/skills')({ bot, api, log: () => {} })
-    Object.assign(S, skills, { ...S }, { count: skills.count, skyVisible: () => true })
+    S = Object.assign(skills, S, { count: skills.count, skyVisible: () => true })
   }
   if (arm) process.env.OFFLINE_PROJECT_ARM = arm
   const r = { dir, bag, bot, S, placed, permit, write, put, opens: () => opens, input: () => input,
@@ -158,6 +159,172 @@ function rig(t, root = 'observatory', trial = null, arm, projectTestProvider) {
   for (const k of mine ? ['build-mining-base','build-storage-room'] : ['build-observatory']) assert.ok(r.X.grant(root,k,'fixture').ok)
   return r
 }
+
+function field(t, root, mode) {
+  return rig(t, root, require('../tools/offline/lib/project-trial').scenario(root, mode))
+}
+
+test('restart with stale progress, real cooldown and obstruction keeps the chest and kit at the site', async t => {
+  const r = field(t, 'mining-base', 'restart')
+  const digs = []
+  r.bot.dig = b => digs.push(b.name)
+  for (let i = 0; i < 8 && !r.placed.size; i++) await r.next()
+  assert.equal(r.placed.size, 1)
+  const file = path.join(r.dir, 'autopilot-projects.json')
+  const saved = JSON.parse(fs.readFileSync(file))
+  saved.progress = { 'storage-room': { pct: 100, at: 1 }, 'mining-base': { pct: 100, at: 1 } }
+  fs.writeFileSync(file, JSON.stringify(saved))
+  r.restart()
+  await r.next()
+  assert.equal(r.placed.size, 2)
+  r.G.cool['project-solo'] = Date.now() + 30000
+  const step = id => r.G.steps.find(s => s.id === id)
+  r.bot.findBlocks = ({ matching }) => matching.includes(mc.blocksByName.chest.id) ? [] : [v(-32,64,4)]
+  assert.ok(step('tool-kit').need())
+  assert.ok(step('storage').need())
+  assert.equal(r.S.projectBill().oak_planks, 6)
+  const block = r.S.block
+  r.S.block = () => null
+  assert.equal(r.S.projectBill().oak_planks, 8, 'unloaded roof gives no placement credit')
+  r.S.block = block
+  assert.equal(await r.S.placeAgainst(block(v(-28,63,3)), v(0,1,0), 'chest'), false)
+  assert.equal(await r.S.digBlock(block(v(1,63,3)), { force: true }), false)
+  const before = { ...r.bag }
+  await r.G.step()
+  assert.equal(r.G.lastStep, 'project-wait')
+  // Simulate a blocked plot. The original job cools down again after failing.
+  r.put([2,64,3], 'torch')
+  r.G.cool['project-solo'] = 0
+  await r.G.step()
+  assert.match(r.event.why, /occupied cell/)
+  assert.ok(r.G.cool['project-solo'] > Date.now())
+  for (const id of ['tool-kit','storage','restock','iron','stone','wood-stock','iron-smelt','stash','furnace','pursue']) {
+    assert.equal(await step(id).run(), false, id)
+  }
+  assert.equal(r.G.pick(), null)
+  assert.equal(r.opens(), 0)
+  assert.deepEqual(r.bag, before)
+  assert.equal(r.bag.chest, 1)
+  r.put([2,64,3], 'air')
+  r.G.cool['project-solo'] = 0
+  for (let i = 0; i < 28; i++) await r.next()
+  assert.equal(r.X.status().projects[0].state, 'done')
+  assert.equal(r.S.block(v(1,64,2)).name, 'chest')
+  assert.equal(r.bag.chest, 0)
+  assert.equal(r.bag.raw_iron, 0)
+  assert.equal(r.placed.size, 29)
+  assert.deepEqual(digs, [])
+  assert.equal(await step('stone').run(), false)
+})
+
+test('real stick recipe respects remaining roof planks, permits surplus, and cannot burn the glass fuel', async t => {
+  const r = field(t, 'observatory', 'stocked')
+  await r.next()
+  await r.next()
+  assert.equal(r.S.fuelPlan(), null)
+  for (let i = 0; i < 50 && r.placed.size < 8; i++) await r.next()
+  assert.equal(r.bag.oak_planks, 3)
+  r.restart()
+  const { bot, S, bag } = r
+  bot.inventory.count = id => bag[mc.items[id].name] || 0
+  bot.recipesAll = id => Recipe.find(id).filter(rec => rec.delta.some(d => d.id === mc.itemsByName.oak_planks.id))
+  bot.recipesFor = bot.recipesAll
+  S.tableNear = () => null
+  S.resyncInventory = async () => {}
+  assert.equal(await S.craft('stick', 4), false)
+  assert.equal(bag.oak_planks, 3)
+  bag.oak_planks += 2
+  assert.equal(await S.craft('stick', 4), true)
+  assert.equal(bag.oak_planks, 3)
+  assert.equal(bag.stick, 4)
+  assert.equal(await S.craft('stick', 8), false)
+  assert.equal(bag.oak_planks, 3)
+})
+
+test('a missing trial checkpoint cannot authorize routine supply work', async t => {
+  const r = field(t, 'mining-base', 'stocked')
+  fs.unlinkSync(path.join(r.dir, 'autopilot-projects.json'))
+  r.restart()
+  assert.equal(r.step.need(), false)
+  assert.equal(r.G.pick(), null)
+  assert.equal(r.S.projectBill().oak_log, 4)
+  assert.equal(r.S.projectBill().cobblestone, 20)
+  assert.equal(r.S.projectBill().raw_iron, 1)
+  assert.equal(r.S.fuelPlan(), null)
+})
+
+test('sleep, eating, free time and unrelated berry picking remain eligible while the site is blocked', async t => {
+  const { G, S, bot, bag, put } = field(t, 'mining-base', 'restart')
+  put([2,64,3], 'torch')
+  G.cool['project-solo'] = Date.now() + 60000
+  bot.food = 10
+  assert.equal(G.pick().id, 'eat')
+  bot.food = 20
+  S.isNight = () => true
+  assert.equal(G.pick().id, 'night-home')
+  S.isNight = () => false
+  bot.time.day = 2
+  G.brief = { at: new Date().toISOString(), until: Date.now() + 60000, focus: ['tool-kit', 'iron'],
+    freeTime: { choice: 'wander' } }
+  assert.equal(G.pick().id, 'whimsy')
+  const walks = []
+  S.goto = (g, opts) => { walks.push(opts); return { ok: true } }
+  await G.step()
+  assert.equal(G.state.whimsyDay, 2)
+  assert.equal(walks.length, 1)
+  assert.equal(walks[0].dig, false)
+  assert.equal(walks[0].escalate, false)
+  const bush = v(-30,64,1)
+  const block = S.block
+  S.block = p => bush.equals(p) ? { name: 'sweet_berry_bush', metadata: 3, position: p } : block(p)
+  bot.findBlocks = ({ matching }) => matching.includes(mc.blocksByName.sweet_berry_bush.id) ? [bush] : []
+  bot.activateBlock = () => { bag.sweet_berries = 2 }
+  S.pickup = async () => {}
+  assert.equal(G.pick().id, 'berries')
+  await G.step()
+  assert.equal(bag.sweet_berries, 2)
+  assert.equal(bag.oak_log, 4)
+})
+
+test('a newly recovered log cancels the dig even when the patch is permitted', async t => {
+  const r = field(t, 'observatory', 'shortage')
+  r.S.equipFor = () => { r.bag.oak_log = 1; return true }
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /shortage changed/)
+  assert.equal(r.bag.oak_log, 1)
+  await r.next()
+  assert.equal(r.bag.oak_planks, 4)
+})
+
+test('withdrawn permit cannot redirect shortages to ordinary mining or chest searches, even without trial focus', async t => {
+  const r = field(t, 'mining-base', 'shortage')
+  delete process.env.OFFLINE_PROJECT_TRIAL
+  r.restart()
+  const file = path.join(r.dir, 'project-solo.json')
+  const permit = JSON.parse(fs.readFileSync(file))
+  const digs = [], dig = r.bot.dig
+  r.bot.dig = b => { digs.push(b.position.toString()); dig(b) }
+  assert.equal(r.G.pick().id, 'project-solo')
+  const equip = r.S.equipFor
+  r.S.equipFor = () => { fs.unlinkSync(file); return true }
+  assert.equal(await r.step.run(), false)
+  assert.deepEqual(digs, [])
+  assert.ok(r.G.steps.find(s => s.id === 'restock').need())
+  assert.equal(r.G.pick(), null)
+  r.S.equipFor = equip
+  fs.writeFileSync(file, JSON.stringify({ ...permit, sources: {} }))
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /needs approved oak_log/)
+  assert.deepEqual(digs, [])
+  fs.writeFileSync(file, JSON.stringify(permit))
+  await r.next()
+  assert.equal(digs.length, 1)
+  assert.ok(permit.sources.oak_log.some(a => v(...a).toString() === digs[0]))
+  r.X.setMode('shadow')
+  assert.equal(r.G.pick().id, 'restock')
+  r.X.setMode('off')
+  assert.equal(r.G.pick().id, 'restock')
+})
 
 for (const root of ['observatory','mining-base']) test(root + ' development stage reloads through the real picker with chores enabled', async t => {
   const sc = require('../tools/offline/lib/project-trial').scenario(root, 'shortage')

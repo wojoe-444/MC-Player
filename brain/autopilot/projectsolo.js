@@ -5,6 +5,46 @@ const air = b => b && ['air', 'cave_air', 'void_air'].includes(b.name)
 const requireThat = (ok, why) => { if (!ok) throw new Error(why) }
 const physical = n => !!n?.site && ['observatory solo v1', 'mining-base solo v1'].includes(n.site.label)
 
+// Focus only changes order. The isolated world's no-mining rule lasts through
+// failed loads, permit withdrawal and the gap between verification and shutdown.
+function trial() {
+  return process.env.OFFLINE_PROJECT_TRIAL === '1' && process.env.BENCH_NAME === 'OzoOffline' &&
+    process.env.BOT_WORLD_ID?.startsWith('offline:')
+}
+
+// These routines can dig, use arbitrary containers, reclaim stations or launch
+// builders with their own movement rules. A field permit authorizes none of that.
+const separateJobs = new Set([
+  'wood', 'wood-stock', 'stone', 'coal', 'iron', 'pursue', 'tool-kit', 'iron-smelt',
+  'restock', 'reset-restock', 'reset-chest', 'storage', 'storage-room', 'stash', 'discard',
+  'move-home', 'grove', 'farm', 'seeds', 'harvest', 'tend', 'tidy', 'close-stairs',
+  'light-home', 'light-mine', 'torch-spacing', 'site-work', 'schematic-build',
+  'mob-farm', 'mob-farm-build', 'mob-farm-repair', 'mob-farm-light', 'retry-explore', 'mission-home'
+])
+
+// Today's bag and the actual cells, never checkpoint percentages. An unloaded
+// site keeps its full bill. A crafted chest replaces eight planks in that bill.
+function supplies(S, roots) {
+  const bill = {}
+  // An isolated trial without a readable active graph has no reliable surplus.
+  if (!roots.length && trial()) {
+    for (const item of ['oak_log', 'oak_planks', 'cobblestone', 'sand', 'coal', 'glass', 'chest', 'raw_iron']) bill[item] = S.count(item)
+    return bill
+  }
+  for (const n of roots) {
+    const origin = S.v(...n.site.pos)
+    const view = S.bot.game.dimension === 'overworld' && inspect(S, n.id, origin)
+    for (const c of view?.missing || blueprint(n.id, origin)) bill[c.item] = (bill[c.item] || 0) + 1
+    if (n.id === 'mining-base') bill.raw_iron = 1
+  }
+  const wood = (bill.oak_planks || 0) + (bill.chest && !S.count('chest') ? 8 : 0)
+  bill.oak_planks = wood
+  bill.oak_log = Math.ceil(Math.max(0, wood - S.count('oak_planks')) / 4)
+  bill.sand = Math.max(0, (bill.glass || 0) - S.count('glass'))
+  bill.coal = Math.ceil(bill.sand / 8)
+  return bill
+}
+
 // Back-to-front canopy, then two wall courses. A pre-existing solid backing at (2,2,depth)
 // gives the first overhead click a visible face without scaffolding or jumping.
 function blueprint(root, origin) {
@@ -107,9 +147,25 @@ function make(G, S, context, api) {
       requireThat(j && j.key === key, 'interrupted or permission changed')
       return j
     }
-    function available(item, node) {
-      const a = check().alloc
+    function available(item, node, j = check()) {
+      const a = j.alloc
       return S.count(item) - (a.byItem[item] || 0) + (a.holds[node]?.[item] || 0)
+    }
+    // A survey or tool swap can outlive the shortage. The permit alone is
+    // never a reason to cut another block.
+    function shortage(item, j) {
+      if (!j.view || j.view.conflict) return false
+      const left = j.view.structures[root].remaining
+      if (item === 'cobblestone') return left.cobblestone > available(item, root, j)
+      if (item === 'oak_log') {
+        const node = root === 'mining-base' ? 'storage-room' : root
+        const wood = j.view.structures[node].remaining
+        const chest = wood.chest && available('chest', node, j) > 0
+        return wood.oak_planks > available('oak_planks', node, j) + (chest ? 8 : 0) &&
+          available(item, undefined, j) < 1
+      }
+      const glass = left.glass - available('glass', root, j)
+      return (item === 'sand' ? glass : Math.ceil(glass / 8)) > available(item, 'glass', j)
     }
     async function walk(p, range = 0) {
       if (strategy) {
@@ -169,10 +225,12 @@ function make(G, S, context, api) {
       }
       requireThat(p, 'no visible approved ' + name)
       if (bot.entity.position.distanceTo(p) > 2.5) await walk(p, 2)
-      const b = visible(p, name), before = S.count(item)
+      const b = visible(p, name)
       requireThat(b && !S.noDigAt(p, name) && air(S.block(p.offset(0, 1, 0))) && await S.equipFor(b), 'unsafe harvest')
-      check()
+      requireThat(shortage(item, check()), 'shortage changed')
+      const before = S.count(item)
       requireThat(visible(p, name) && p.y >= Math.floor(bot.entity.position.y) &&
+        air(S.block(p.offset(0, 1, 0))) &&
         (!b.canHarvest || b.canHarvest(bot.heldItem?.type ?? null)) &&
         !S.noDigAt(p, name) && !S.isEstablished?.(b) && bot.canDigBlock(b), 'lost harvest target')
       await bot.dig(b, true)
@@ -340,4 +398,4 @@ function make(G, S, context, api) {
   }
   return step
 }
-module.exports = { make, inspect, physical, blueprint }
+module.exports = { make, inspect, physical, blueprint, trial, separateJobs, supplies }

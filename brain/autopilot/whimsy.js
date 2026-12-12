@@ -219,7 +219,7 @@ module.exports = function whimsy(G, S, M, api, log) {
       if (!c) return true
       st.whimsyDay = bot.time && bot.time.day; G.save()                                 // the slot is used once it starts, whatever comes of it
       note(`free time: ${c.choice}${c.note ? ` (${c.note})` : ''}`)
-      const r = await outing(c.choice, c)
+      const r = await outing(c.choice, c, !!S.inProjectField?.())
       journal({ choice: c.choice, did: r.what, note: c.note || '', pos: r.where })
       return true
     },

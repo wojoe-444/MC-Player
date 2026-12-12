@@ -21,6 +21,28 @@ module.exports = function makeGoals(S, M, api, log) {
   // the retry policy (#445) learns how every step ended; it never affects the step and fails open (retries.js guards itself)
   const stepEnd = (id, out, t0) => { try { if (G.retry) G.retry.stepEnded(id, out, t0) } catch { /* fail open */ } try { if (G.mission && G.mission.ready) G.mission.stepEnded(id, out, t0 ? Date.now() - t0 : 0) } catch (e) { try { G.mission.fault(e) } catch {} } try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
   G.note = note
+  const solo = require('./projectsolo')
+  const inField = S.inProjectField = () => !!(solo.trial() || G.projects?.inField?.())
+  const bill = S.projectBill = () => G.projects?.fieldBill?.() || solo.supplies(S, [])
+  const allowed = G.allowedStep = id => {
+    if (!inField()) return true
+    if (solo.separateJobs.has(id)) return false
+    // Scouting for food remains useful. A timber shortage belongs to the
+    // approved source list, even when the bag is temporarily empty.
+    if (id === 'scout') return S.foodPoints() + S.rawFood() * 2 < 8
+    if (id === 'furnace') return S.count('cobblestone') >= (bill().cobblestone || 0) + 8
+    if (['wooden-tools', 'stone-tools', 'shield', 'rod', 'torches'].includes(id)) {
+      const keep = bill()
+      const sticks = S.count('stick')
+      if (id === 'rod' && sticks >= 3) return true
+      if (id === 'torches' && sticks && (S.count('charcoal') || S.count('coal') > keep.coal)) return true
+      if (id === 'stone-tools' && S.count('cobblestone') < (keep.cobblestone || 0) + 3) return false
+      if (id === 'stone-tools' && sticks >= 2) return true
+      return S.planks() - Math.min(S.count('oak_planks'), keep.oak_planks) +
+        4 * (S.logs() - Math.min(S.count('oak_log'), keep.oak_log)) >= (id === 'shield' ? 6 : 2)
+    }
+    return true
+  }
   const milestone = (id, text) => { if (st.said[id]) return; st.said[id] = Date.now(); G.save(); S.say(text) }
   G.milestone = milestone
 
@@ -40,6 +62,7 @@ module.exports = function makeGoals(S, M, api, log) {
 
   // ---------- helpers ----------
   async function explore(hop = 32, { walkOnly = false } = {}) {
+    walkOnly ||= inField()
     // never explore from underground: caves are where it drowned and suffocated; get to the sky first
     if (!S.skyVisible() && bot.entity.position.y < 64) {
       if (walkOnly) return false
@@ -53,7 +76,7 @@ module.exports = function makeGoals(S, M, api, log) {
     }
     if (S.nightHold) { await S.wait(1500); return false }      // watchdog night guard: no outdoor wandering in the dark (4 deaths)
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
-    if (bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
+    if (!inField() && bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
     // walk to a new area along a rotating heading, avoiding oceans by trying other headings when the path fails
     let why = 'no path'
     for (let i = 0; i < 8; i++) {
@@ -283,6 +306,7 @@ module.exports = function makeGoals(S, M, api, log) {
     const held = []                                                      // steps that wanted to run and were held by the retry policy, in list order (#445)
     const eligible = (s) => {
       if (exclude && exclude.has(s.id)) return false
+      if (solo.separateJobs.has(s.id) && inField()) return false
       if ((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(s.id) || DAWN_SKIP.has(s.id))) return false
       if (night && NIGHT_SKIP.has(s.id)) return false
       if (assistant && !(G.roleSteps || ASSISTANT_STEPS).has(s.id)) return false
@@ -291,14 +315,14 @@ module.exports = function makeGoals(S, M, api, log) {
       const nt = Date.now()
       try { need = !!s.need() } catch (e) { log('GOAL_NEED_ERR', `${s.id}: ${e.message}`) }
       if (Date.now() - nt > 500) log('SLOW', `need() of ${s.id} took ${Date.now() - nt} ms`)
-      if (!need) return false
+      if (!need || !allowed(s.id)) return false
       // the retry policy (#445): the last attempt failed and nothing it depended on has changed since (a held step is never a survival step or free time; see retries.js).
       // Asked before the cooldown, so the distinct approach for a held step can start at once instead of after its cooldown.
       if (G.retry && !URGENT.has(s.id)) { let b = null; try { b = G.retry.blocks(s.id) } catch { b = null } if (b) { if (!held.includes(s)) held.push(s); return false } }
       if ((G.cool[s.id] || 0) > t) return false
       // committed to a step that the picker keeps leaving for this one (A,B,A,B): let it finish before this one comes back
       // (a committed step that the retry policy holds does not want to run: the other one is not kept waiting for it)
-      if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && !(G.retry && G.retry.holds(id)) && b.need() })) return false
+      if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && allowed(id) && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && !(G.retry && G.retry.holds(id)) && b.need() })) return false
       return true
     }
     return { t, night, dawn, assistant, brief, eligible, held }
@@ -312,7 +336,7 @@ module.exports = function makeGoals(S, M, api, log) {
       if (keep(first)) return first
       for (const id of G.retry.promoted()) { const s = steps.find(x => x.id === id); if (s && s !== first && !keep(s) && eligible(s)) return s }
       const ap = G.retry.approachFor(held[0].id)
-      if (ap) return ap
+      if (ap && allowed(ap.id)) return ap
     } catch (e) { try { G.retry.fault(e) } catch {} }
     return first
   }
@@ -324,8 +348,7 @@ module.exports = function makeGoals(S, M, api, log) {
     first = retryAdjust(first, held, eligible)
     // An isolated development trial can supply a focus without a model brief.
     // The same eligibility, survival and free-time checks still decide the pick.
-    const trial = process.env.OFFLINE_PROJECT_TRIAL === '1' && process.env.BENCH_NAME === 'OzoOffline' &&
-      process.env.BOT_WORLD_ID?.startsWith('offline:') && G.role === 'hillclimber'
+    const trial = solo.trial() && G.role === 'hillclimber'
     if ((!brief && !trial) || !first || BRIEF.SURVIVAL.has(first.id) || (trial && URGENT.has(first.id))) return first
     // The brief may bring one step forward: the bot's free time (once a day, its own slot) or a focus step. Only a step that wants to run anyway
     // (its own need() is true), and never while a survival step is waiting anywhere in the list.
@@ -349,7 +372,7 @@ module.exports = function makeGoals(S, M, api, log) {
     try {
       const out = mi.steer(first, { pick: plainPick, eligible: (s) => pickCtx().eligible(s), info: () => { const c = pickCtx(); return { night: c.night, dawn: c.dawn } } })
       mi.faults = 0
-      return out
+      return out && !allowed(out.id) ? first : out
     } catch (e) { try { mi.fault(e) } catch {} return first }
   }
   // the step ids this bot's role may run: what a brief is allowed to name
@@ -359,13 +382,16 @@ module.exports = function makeGoals(S, M, api, log) {
     G.stepWhy = null                                    // a step that fails may say why (plan.js wood-stock): none carries over to the next step
     const s = G.pick()
     if (!s) {
+      // No idle lighting, escalating trip home or exploratory dig between
+      // placements. Sleep and free time still go through the picker above.
+      if (inField() && !(S.isNight() && st.home)) { G.lastStep = 'project-wait'; await S.wait(1000); return }
       // idle: in the dark, wandering is how it drowned and got shot (PATTERNS). At night stay at home; by day explore on the surface only.
       if (S.isNight() && st.home) {
         G.lastStep = 'home'
         const h = v(st.home[0], st.home[1], st.home[2])
         // out of the mine by its own stairs first: straight for home from y38 the escalating walk went under the sea at y48 (11:23-11:39,
         // 16 minutes, the same place it drowned at 06:55)
-        if (S.dist(h) > 4 && G.role !== 'assistant' && bot.entity.position.y < h.y - 6 && !S.skyVisible() && M.goSurface) { const up = await M.goSurface(); note('nothing to do at night: up from the mine first (' + up + ')') }
+        if (!inField() && S.dist(h) > 4 && G.role !== 'assistant' && bot.entity.position.y < h.y - 6 && !S.skyVisible() && M.goSurface) { const up = await M.goSurface(); note('nothing to do at night: up from the mine first (' + up + ')') }
         if (S.dist(h) > 4) { note('nothing to do at night: going home'); const t0 = Date.now(); const w = await S.goto(new goals.GoalNear(h.x, h.y, h.z, 2), { dig: false, ms: 60000 }); stepEnd('home', w && w.ok ? 'ok' : 'fail', t0) }
         await S.wait(5000)
         return
@@ -413,7 +439,7 @@ module.exports = function makeGoals(S, M, api, log) {
     S.stepDeadline = Date.now() + (s.budget || 240000)
     // surface work picked while the bot is down the mine: walk up the shaft first (a harvest picked at y20 tried to dig straight up to the
     // field and was aborted every time; 34 ripe wheat went uncut)
-    if (SURFACE.has(s.id) && st.home && bot.entity.position.y < st.home[1] - 10 && !S.skyVisible()) {
+    if (!inField() && SURFACE.has(s.id) && st.home && bot.entity.position.y < st.home[1] - 10 && !S.skyVisible()) {
       let up = null
       const failStep = (out, why) => { note(why); G.failedCount = (G.failedCount || 0) + 1; G.fails[s.id] = (G.fails[s.id] || 0) + 1; G.cool[s.id] = Date.now() + Math.min(300000, (s.cool || 15000) * G.fails[s.id]); note(`${s.id} failed x${G.fails[s.id]}`); S.stepDeadline = 0; stepEnd(s.id, out, tUp); G.save() }
       const tUp = Date.now()
