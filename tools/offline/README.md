@@ -130,6 +130,17 @@ node tools/offline/experience.js plan --out DIR --source a,b,c --build-dir CODE 
 
 **Nothing has played a real arm** (no executor starts the bed yet); the tooling is tested on synthetic fixtures (`test/offline.experience.test.js`) and no result says anything about the bot.
 
+## Failure replay: a documented failure, captured and replayed offline (issue #466, opt-in, standalone)
+
+`replay.js` is its own command (`bed.js` does not know it): it keeps a **bounded, redacted capture** of a failure (what the bot could observe, apart from the evaluator's ground truth) and **replays it repeatedly on the bot's real step picker** with a fake clock, no server and no live data. It verifies the symptom in the source logs first, **rejects a replay that cannot reproduce it**, reports state differences, runs negative controls, and can shrink the scenario. Design, bounds, boundary, evidence and gaps: `docs/FAILURE-REPLAY.md`.
+
+```
+node tools/offline/replay.js demo [--kind repeat-failure|cycle] [--no-physics] [--repeats 5] [--minimize]       the pipeline on SYNTHETIC local fixtures
+node tools/offline/replay.js capture ... | run ID | list | show ID | verify ID | remove ID | cleanup [--dry-run] | purge --confirm purge-all
+```
+
+**No real failure has been captured**; the two documented stalls it reproduces (#445 retries, #444 diversion) are local fixtures (`test/offline.replay.test.js`).
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
