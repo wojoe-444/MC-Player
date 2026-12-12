@@ -307,7 +307,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // Dig a block that is in reach and in view. Returns true when it is gone.
-  S.digBlock = async (b, { force = false } = {}) => {
+  S.digBlock = async (b, { force = false, beforeDig = null } = {}) => {
     // Only projectsolo's checked, visible source harvest may dig in the field.
     if (S.inProjectField?.()) return false
     S.check()
@@ -319,6 +319,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!(await S.equipFor(b))) return false
     try { await bot.lookAt(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5), true) } catch {}
     if (!S.canSee(b) || S.inProjectField?.()) return false
+    if (beforeDig && !beforeDig()) return false
     let timer = setTimeout(() => { try { bot.stopDigging() } catch {} }, 25000)
     try { await bot.dig(b, true); S.stats.dug++ } catch (e) { return false } finally { clearTimeout(timer) }
     S.check()
