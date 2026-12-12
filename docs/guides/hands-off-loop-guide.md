@@ -165,12 +165,15 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 31. **Test how the actor reaches a prerequisite.** A fixture that starts in the ideal pose can prove the next action works while a real approach consistently stops short. Record the exact failed check and the measured state at decision time.
 
+32. **Check the whole run window.** Compare the time until the next reservation with setup, measurement and cleanup time. Record a skipped trial separately from a measured failure.
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| [The upper corridor trial](../OFFLINE-IRON-3205B74-REVISIT.md) had a free bed for 38 minutes but needed an uninterrupted hour | A scheduled suite used 82 minutes of a two-hour interval | Preserved the reservation and recorded the skip. Field performance remains unknown. | A free lock proves current availability only. Check the next reservation before launching. |
 | [Longer local searches](../OFFLINE-IRON-6C41EB6-HOUR.md) brought home nine of sixteen, then six runs made no progress | The system could exploit the current landing but had no safe way to select an earlier landing once it moved on | A third heading and longer walks recovered five more units on one corridor. The larger goal remains open. | Track which options disappear after each choice, and report the local gain alongside the unfinished goal and added costs. |
 | The same shaft error appeared before and after another task extended the route | Entry could stall at the surface. A separate writer could leave the player below the last confirmed rung and mark the work finished | Reproduced delayed controls and interrupted placement separately. Slowed the short correction and persisted the pending rung | Split a shared error by decision-time evidence and test the handoff in both directions |
 | [The floor return](../OFFLINE-IRON-446-CENTERING.md) passed in one direction in simulation. In play the agent stayed one step down, then got home anyway. | The jump started flush against the far wall. Mirroring the simulation reproduced the failure. A later recovery hid it from the end-to-end judge. | Start the jump at the ledge. Test every heading and log the immediate landing independently of delivery. | Check intermediate outcomes before a fallback can erase the evidence. Test the same transition from both sides. |
