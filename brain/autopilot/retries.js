@@ -66,7 +66,17 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
       n++
       // Hidden cells must not influence the decision to retry.
       const name = b && S.canSee && S.canSee(b) ? b.name : '?'
-      if (LOG_RE.test(name)) fp.visibleLog = true
+      if (LOG_RE.test(name)) {
+        // Reuse this sight check. A name-only observation has no site identity.
+        const q = b.position
+        if (!q) fp.visibleLog = true
+        else if (fp.free > 1 && S.inReach(b) && S.canHarvest(b) && !S.banned('b' + S.key(q)) && S.inZone(q) &&
+          !S.noDigAt(q, name) && !S.isEstablished?.(b, true)) {
+          fp.visibleLog = true
+          const site = q.x + ',' + q.z
+          if (!fp.logSites.includes(site)) fp.logSites.push(site)
+        }
+      }
       for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) | 0
     }
     return miss * 3 > n ? null : (h >>> 0).toString(36)       // mostly unloaded: no honest sample
@@ -81,7 +91,7 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     const fp = {
       inv, free: S.freeSlots ? num(() => S.freeSlots()) : null,
       tier: { pickaxe: num(() => S.toolTier('pickaxe')), axe: num(() => S.toolTier('axe')) },
-      pos: p ? [p.x, p.y, p.z] : null, dim: (bot.game && bot.game.dimension) || null, terrain: null, visibleLog: false,
+      pos: p ? [p.x, p.y, p.z] : null, dim: (bot.game && bot.game.dimension) || null, terrain: null, visibleLog: false, logSites: [],
     }
     if (p) { try { fp.terrain = terrain(p, fp) } catch { /* no sample */ } }
     cache = { t, fp }
@@ -131,13 +141,21 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
   X.fault = (e) => { X.faults++; log('RETRY_ERR', (e && (e.stack || e.message)) || String(e)); if (X.faults >= MAX_FAULTS && !X.tripped) { X.tripped = true; note(`retry policy switched off for this session after ${X.faults} errors; the plain picker runs`) } }
   const guard = (f, dflt) => { try { const r = f(); X.faults = 0; return r } catch (e) { X.fault(e); return dflt } }
 
-  X.begin = (id) => guard(() => { if (X.mode() === 'off') { pending = null; return } init(); pending = { id, t: now(), fp: observe(true) } })
+  X.begin = (id) => guard(() => {
+    if (X.mode() === 'off') { pending = null; return }
+    init()
+    if (id === 'wood' || id === 'wood-stock') S.chopNatural = false
+    pending = { id, t: now(), fp: observe(true) }
+  })
   X.stepEnded = (id, out, t0) => guard(() => {
     if (X.mode() === 'off') return
     init()
     if (!G.steps.some(s => s.id === id)) { pending = null; return }
     const p = pending && pending.id === id ? pending : null; pending = null
     const fp1 = observe(true)
+    // Reuse the permission read by the actual chop. Re-running naturalPolicy
+    // in the picker would inspect the farm on every look.
+    if (api.treefarm && (id === 'wood' || id === 'wood-stock')) fp1.natural = !!p && S.chopNatural === true
     const res = policy.record({ step: id, out, why: G.stepWhy || undefined, results: contractSince(p ? p.t : (t0 || now())), fp0: p ? p.fp : null, fp1 })
     X.counters.recorded++
     if (!res) return

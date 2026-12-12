@@ -295,6 +295,8 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
   const reachOk = (b) => S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) <= 4.6
 
+  S.inReach = reachOk
+
   // First solid block on the ray from the eye to the centre of target (what the crosshair would hit).
   S.firstHit = (target) => {
     const eye = S.eye(), c = v(target.x + 0.5, target.y + 0.5, target.z + 0.5)
@@ -413,8 +415,10 @@ module.exports = function makeSkills({ bot, api, log }) {
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
     // S.chopWhy: why a run cut no log (the wood step passes it on as its stepWhy, goals.js ensureWoodForTools; work order step-wood)
     S.chopWhy = null
+    S.chopNatural = false
     try {
       const pol = api.treefarm && api.treefarm.naturalPolicy ? api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }) : null
+      S.chopNatural = !pol || !!pol.natural
       if (pol && !pol.natural) { S.treeRefusal = pol.why; S.chopWhy = `tree farm keeps natural trees: ${pol.why}`; return 0 }
     } catch {}
     const t0 = now(); let got = 0, late = null
