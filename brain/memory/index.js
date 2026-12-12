@@ -15,12 +15,17 @@
 // Also (issue #448): the per-world, per-player map of what the bot has observed (./world, docs/WORLD-MEMORY.md). Its observation source starts here, with the module,
 // and does NOT depend on the brief, the planner or the autopilot: a planner-off profile, a hand-driven bot and the autopilot all feed it. bot._memory.world is the handle
 // (recall / stock / hazardsNear / travelCost). Off with BOT_WORLDMEM=0, a file brain/state/worldmem-off, or api.worldMemory === false; deleting memory/world/ resets it.
+//
+// And (issue #450): bounded, evidence-linked experience (./consolidate, docs/EXPERIENCE-MEMORY.md): episodes, facts, lessons and promises consolidated from the journal once per
+// in-game dawn, per world and per player, recalled with bot._memory.experience.recall()/why()/promise. Like the map it needs no planner, brief or autopilot. Off with BOT_EXPERIENCE=0,
+// a file brain/state/experience-off, or api.experienceMemory === false; deleting memory/consolidate/ resets it.
 'use strict'
 const fs = require('fs')
 const path = require('path')
 const { createStore } = require('./store')
 const B = require('./brief')
 const WM = require('./world')
+const EX = require('./consolidate')
 const { rulesText } = require('../gate/rules-text')
 const { rollup } = require('../journal/rollup')
 
@@ -69,10 +74,13 @@ module.exports = function register(api) {
       bag: Object.fromEntries(Object.entries(bag).sort((a, b) => b[1] - a[1]).slice(0, 16)),
       schematicJob: schematicJob(),
       worldMap: worldBrief(p),
+      experience: expBrief(),
     }
   }
   // what the world map holds on the main resources (issue #448), so the dawn brief can ask for what the bot does not know; null when the map is off
   function worldBrief(p) { try { return wm ? wm.mem.forBrief(p ? { x: p.x, y: p.y, z: p.z } : null) : null } catch { return null } }
+  // what the bot has learned and promised that may leave the bot: shareable records only (never a private promise's words); null when nothing or off (issue #450)
+  function expBrief() { try { return ex ? ex.mem.forBrief({ max: 5 }) : null } catch { return null } }
   // the blueprint being followed for a big build (brain/schematic), as the world reads it: the dawn brief can focus `schematic-build` while it is building, or hold it when stuck
   function schematicJob() {
     try {
@@ -171,28 +179,47 @@ module.exports = function register(api) {
   }
   const worldStatus = () => ({ enabled: worldEnabled(), running: !!wm, why: wmWhy, ...(wm ? { world: wm.identity.world, player: wm.identity.player, digest: wm.mem.digest(), observer: wm.observer && wm.observer.status(), legacy: wm.imported } : {}) })
 
+  // ---- experience (issue #450): independent of enabled(), of the planner and of the autopilot; one bounded pass per in-game dawn ----
+  let ex = null, exTimer = null, exWhy = null
+  const experienceEnabled = () => { try { return api.experienceMemory !== false && process.env.BOT_EXPERIENCE !== '0' && !fs.existsSync(api.statePath('experience-off')) } catch { return false } }
+  function startExperience() {
+    if (ex || !experienceEnabled()) return
+    try {
+      const r = EX.attach({ bot, api, dir, log: (m) => api.log && api.log('memory', m), cfg: api.experienceCfg || {}, identity: wm ? wm.identity : null, worldMap: () => (wm ? wm.mem : null) })
+      if (r.mem) { ex = r; exWhy = null; if (api.log) api.log('memory', `experience memory on: ${r.identity.world.id} for ${r.identity.player}`); r.tick() } else exWhy = r.reason
+    } catch (e) { exWhy = 'error: ' + e.message; if (api.log) api.log('memory', 'experience memory did not start: ' + e.message) }
+  }
+  function stopExperience() {
+    if (exTimer) clearInterval(exTimer); exTimer = null
+    if (ex) { try { ex.stop() } catch { /* stopping */ } ex = null }
+  }
+  const experienceStatus = () => ({ enabled: experienceEnabled(), running: !!ex, why: exWhy, ...(ex ? ex.status() : {}) })
+
   let timer = null
-  bot._memory = { v: 1, store, brief, request, status: () => status(), get world() { return wm ? wm.mem : null }, look: () => (wm && wm.observer ? wm.observer.sample() : null) }
-  function status() { const b = brief(); return { world: worldStatus(), enabled: enabled(), dir, lastRequestAt: st.lastReqAt || null, waiting: !!(st.lastReqId && st.lastReqId !== st.appliedId), lastError, brief: b ? { intent: current.intent, at: current.at, focus: b.focus, holds: b.holds, freeTime: b.freeTime, ask: current.ask } : null, refused: st.refused } }
+  bot._memory = { v: 1, store, brief, request, status: () => status(), get world() { return wm ? wm.mem : null }, look: () => (wm && wm.observer ? wm.observer.sample() : null), get experience() { return ex ? ex.mem : null }, consolidate: (why) => (ex ? ex.pass(why || 'manual') : null) }
+  function status() { const b = brief(); return { world: worldStatus(), enabled: enabled(), dir, experience: experienceStatus(), lastRequestAt: st.lastReqAt || null, waiting: !!(st.lastReqId && st.lastReqId !== st.appliedId), lastError, brief: b ? { intent: current.intent, at: current.at, focus: b.focus, holds: b.holds, freeTime: b.freeTime, ask: current.ask } : null, refused: st.refused } }
   return {
     name: 'memory',
     start() {
       try { if (enabled()) store.ensure() } catch (e) { if (api.log) api.log('memory', 'could not set up the memory folder: ' + e.message) }
       current = readJson(briefFile)
       startWorld()
+      startExperience()
+      exTimer = setInterval(() => { try { if (!ex) startExperience(); else ex.tick() } catch (e) { if (api.log) api.log('memory', 'experience tick failed: ' + e.message) } }, 30000); if (exTimer.unref) exTimer.unref()
       bot.on('death', onDeath); bot.on('spawn', onSpawn)
       timer = setInterval(() => { try { tick() } catch (e) { lastError = e.message; if (api.log) api.log('memory', 'tick failed: ' + e.message) } }, TICK_MS)
       if (timer.unref) timer.unref()
     },
     stop() {
       clearInterval(timer); timer = null
+      stopExperience()
       stopWorld()
       bot.removeListener('death', onDeath); bot.removeListener('spawn', onSpawn)
       const g = G(); if (g && g.brief === current) delete g.brief
       if (bot._memory && bot._memory.v === 1) delete bot._memory
     },
     status,
-    _tick: { tick, request, takeAnswer, wanted, state: st }
+    _tick: { tick, request, takeAnswer, wanted, state: st, experience: () => ex }
   }
 }
 module.exports.meta = require('./meta.json')

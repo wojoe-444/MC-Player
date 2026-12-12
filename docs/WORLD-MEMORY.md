@@ -148,5 +148,6 @@ Reverting the commit is safe: nothing else reads these files; `brain/autopilot/m
 * Legacy files carry no dimension; they land in the overworld. The "claim" rule means a second world never gets them (by design, but it also means they are not reused there).
 * Travel cost is the direct leg between two places walked at least once (8-block tolerance), either way; there is no route graph or multi-leg planning (#449).
 * Time is the injected clock (`api.now`), so an accelerated offline clock ages beliefs accelerated. Half-lives are first guesses, not tuned.
+* What happened and why (abandoned routes and sites, lessons, promises) is a different memory: [EXPERIENCE-MEMORY.md](EXPERIENCE-MEMORY.md) (#450). It reads this map only to name the place an event happened near.
 * Not wired into any decision: no step, skill or goal reads `recall()` yet. The autopilot's `think.js` could include `world.forBrief`/`recall` in its observation (not done: out of scope here).
 * Not proven in a live or isolated-world run: the evidence is fixtures. The first real check is an isolated-bed run reading `digest()` and `corrections()` afterwards.

@@ -1,6 +1,7 @@
 // brain/autopilot/reflect.js: the bot's own failure-pattern statistics and its persistent strategy (Walter 2026-11-02: "exercise more abstract thinking").
 // No item rules live here. Two generic things:
 //   patterns(): facts about the bot's own history (how it died, what it was missing when it died, how often it stalled, which progress it never reached).
+//   experience: (issue #450) what brain/memory/consolidate has learned for THIS world and player, with evidence: recall(q), why(subject), promises, and the few shareable lines patterns() adds.
 //   strategy:   a short persistent text of standing policies the planner reads on every step and rewrites itself (revise_strategy) when a pattern repeats.
 // The planner (think.js) turns patterns into capabilities and processes; this file only keeps the evidence and the memory.
 const fs = require('fs')
@@ -10,6 +11,8 @@ module.exports = function makeReflect(api) {
   const state = (f) => api.statePath(f)
   const stratFile = state('strategy.md'), histFile = state('strategy-history.jsonl')
   const read = (f) => { try { return fs.readFileSync(f, 'utf8') } catch { return '' } }
+  // the experience handle of this bot folder (brain/memory/consolidate): null when it is off or has no world identity. Looked up each time: the memory module may start after this.
+  const exp = () => { try { return require('../memory/consolidate').lookup(path.dirname(state('memory/x'))) } catch { return null } }
 
   function deaths(n = 25) {
     const out = []
@@ -43,7 +46,8 @@ module.exports = function makeReflect(api) {
         if (t.length) lines.push(`survival ticks: median ${t[Math.floor(t.length / 2)]}, best ${t[t.length - 1]} (24000 = one day)`)
       }
     } catch {}
-    return lines.join('\n').slice(0, 1500)
+    const base = lines.join('\n').slice(0, 1500), h = exp(), b = h && h.forBrief({ max: 4 })       // shareable records only: a private promise's words never reach the planner text
+    return b && b.lines.length ? base + '\nexperience (each backed by recorded events; ask recall/why for the evidence): ' + b.lines.join(' | ').slice(0, 700) : base
   }
 
   const SEED = [
@@ -64,5 +68,7 @@ module.exports = function makeReflect(api) {
     return true
   }
   if (!read(stratFile).trim()) { try { fs.writeFileSync(stratFile, SEED + '\n') } catch {} }
-  return { patterns, strategy, revise, deaths }
+  const experience = (q) => { const h = exp(); return h ? h.recall({ ...(q || {}), shareable: true }) : { verdict: 'unknown', items: [], note: 'experience memory is not running' } }
+  const whyAbandoned = (subject) => { const h = exp(); return h ? h.why({ subject, shareable: true }) : { known: false, verdict: 'unknown', answer: 'unknown: experience memory is not running', reasons: [], related: [] } }
+  return { patterns, strategy, revise, deaths, experience, whyAbandoned }
 }
