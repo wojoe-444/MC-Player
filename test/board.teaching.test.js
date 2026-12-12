@@ -86,7 +86,7 @@ test('declines, no need, survival, free time, jobs, property and expiry win', t 
   const { ozo, smeo } = pair(t)
   ozo(seen)
   for (const x of [{ decline: true }, { fuel: true }, { paused: true }, { health: 5 }, { tod: 5000 },
-    { hold: true }, { protected: true }, { radius: 9 }, { job: true }, { age: 6100 }]) {
+    { hold: true }, { protected: true }, { radius: 9 }, { job: true }, { age: 6100 }, { digMode: true }]) {
     const b = smeo(x)
     stayed(b)
     if (x.job) assert.equal(b.running, 'existing')
@@ -137,3 +137,52 @@ for (const failure of ['unreachable', 'falseArrival', 'wall', 'unloaded', 'dark'
     if (failure === 'unreachable' || failure === 'wall') stayed(smeo())
   })
 }
+
+test('continuous autopilot yields its empty pick once at scheduler IDLE', t => {
+  const { ozo, smeo } = pair(t)
+  const autonomy = true
+  const a = ozo({ ...seen, autonomy })
+  assert.deepEqual(a.records.map(r => r.body), [lead], JSON.stringify(a))
+  const b = smeo({ autonomy })
+  for (const r of [a, b]) {
+    assert.equal(r.error, null)
+    assert.deepEqual(r.starts, [['autopilot', 45], ['board.teaching', 1], ['autopilot', 45]])
+    assert.deepEqual(r.tasks, [['autopilot', 'running']])
+    assert.equal(r.step, 'home')
+  }
+  assert.equal(b.walks.length, 1)
+  assert.equal(b.records[1].body.result, 'confirmed')
+})
+
+test('a scheduler tick alone cannot dispatch under autopilot, and normal work wins', t => {
+  const { ozo, smeo } = pair(t)
+  ozo(seen)
+  for (const option of ['original', 'off', 'disabled', 'chat', 'queued', 'sleeping', 'gate', 'stale', 'eat', 'whimsy']) {
+    const need = ['eat', 'whimsy'].includes(option) ? option : undefined
+    const r = smeo({ autonomy: true, [option]: true, need, tod: need === 'whimsy' ? 5000 : 600 })
+    stayed(r)
+    assert.equal(r.error, null, option)
+    assert.equal(r.enabled, option !== 'off')
+    assert.equal(r.step, need || 'home', option)
+    assert.equal(r.running, 'autopilot', option)
+    assert.equal(r.tasks.length, option === 'queued' ? 2 : 1, option)
+    assert.equal(r.starts.length, option === 'stale' ? 3 : option === 'gate' ? 2 : 1, option)
+  }
+})
+
+test('a cancelled or failed check does not requeue a second walk or strand autonomy', t => {
+  const { ozo, smeo } = pair(t)
+  ozo(seen)
+  for (const option of ['chatDuring', 'preempt', 'stop', 'cancel', 'throwWalk']) {
+    const r = smeo({ autonomy: true, [option]: true })
+    assert.equal(r.walks.length, 1, option)
+    assert.equal(r.error, null)
+    assert.equal(r.records.length, 1)
+    assert.equal(r.cell, undefined)
+    assert.ok(!r.tasks.some(([key]) => key === 'board.teaching'), option)
+    if (option === 'stop') assert.deepEqual(r.tasks, [['autopilot', 'parked']])
+    else if (option === 'cancel') assert.deepEqual(r.tasks, [])
+    else assert.equal(r.running, option === 'preempt' ? 'eat' : 'autopilot', option)
+  }
+  stayed(smeo({ autonomy: true }))
+})

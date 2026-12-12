@@ -50,7 +50,10 @@ function register(api) {
     try {
       while (ap.active()) {
         ctx.checkpoint()
-        try { await ap.G.step() } catch (e) {
+        try {
+          await ap.G.step()
+          if (ctx.idleRetry) return ctx.idleRetry
+        } catch (e) {
           if (e && e.name === 'AbortError') throw e
           ap.lastError = e && (e.stack || e.message); log('LOOP_ERR', ap.lastError)
           await ctx.sleep(3000)
