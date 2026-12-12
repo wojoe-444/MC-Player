@@ -56,7 +56,11 @@ async function start({ jar, dir, port, rconPort, seed, difficulty, structures = 
   const stop = async () => {
     clearTimeout(watchdog)
     const running = () => onChild ? child.exitCode == null && child.signalCode == null && !!child.pid : alive(child.pid)
-    if (!running()) return
+    if (!running()) {
+      // The owner may already have stopped and reaped its child over RCON.
+      if (onChild) writeRegistry(readRegistry().filter(e => e.pid !== child.pid || e.dir !== path.resolve(dir)))
+      return
+    }
     try { const c = await rcon.connect({ port: rconPort, password: rconPassword, timeoutMs: 4000 }); await c.cmd('save-all flush').catch(() => {}); await c.cmd('stop').catch(() => {}); c.close() } catch {}
     for (let i = 0; i < 40 && running(); i++) await sleep(500)      // a clean stop writes the world
     if (onChild && running()) child.kill('SIGKILL')

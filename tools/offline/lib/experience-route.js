@@ -12,6 +12,7 @@ const { A, B } = require('./experience-walker')
 const D = require('./detour')
 const { original, sealExit } = require('./detour-courses')
 const G = require('./guard')
+const { scan } = require('./experience-guard')
 const C = require('./code')
 const F = require('./campaign-fs')
 const I = require('./campaign-identity')
@@ -227,30 +228,73 @@ async function play(rc, installed, ctx, spec, monitor) {
   return { start, events, trace, reuse, seconds: elapsed(), verified: done.verified }
 }
 
-async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.worldUp, launch = S.start, run = play, guardMs = 30000,
+function verifyStop(child, log) {
+  if (child.failure) throw child.failure
+  assert.ok(child.exitCode === 0 && child.signalCode == null && !child.killed,
+    'server did not stop cleanly: exit=' + child.exitCode + ' signal=' + child.signalCode + ' killed=' + child.killed)
+  assert.doesNotMatch(log, /\/(?:ERROR|FATAL)\]|failed to save|error saving|exception saving/i)
+  const stop = log.lastIndexOf('[Server thread/INFO]: Stopping server')
+  assert.ok(stop >= 0, 'missing server stop')
+  assert.match(log.slice(stop), /Saving players[\s\S]*Saving worlds[\s\S]*ThreadedAnvilChunkStorage: All dimensions are saved\b/, 'incomplete shutdown save')
+}
+
+async function shutdown(srv, monitor) {
+  const { child, closed } = monitor.server
+  try {
+    monitor.check()
+    const flush = await srv.rcon.cmd('save-all flush')
+    assert.doesNotMatch(flush, /error|failed|exception/i)
+    assert.match(flush, /Saved the game\s*$/)
+    monitor.check()
+    assert.match(await srv.rcon.cmd('stop'), /^Stopping the server\s*$/)
+  } catch (e) {
+    monitor.check()
+    throw e
+  } finally { srv.rcon.close() }
+  // The session and series timers, interrupts and live-game guard remain armed.
+  await closed
+  monitor.check()
+  verifyStop(child, srv.log())
+}
+
+async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan, launch = S.start, run = play, guardMs = 30000,
   prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = ctx.course?.seed ?? seed } = {}) {
   const { bedDir, build, modules, java, jar } = ctx
   checked(await preflight({ bedDir }))
+  const sessionMs = ((spec?.limitSeconds || 180) + 240) * 1000
+  const expires = performance.now() + sessionMs
   const monitor = {
     abort(e) {
       ctx.failure ||= e
       this.bot?.kill()
       this.server?.kill()
     },
-    check() { if (ctx.failure) throw ctx.failure; check() }
-  }
-  const guard = () => {
-    try {
+    check() {
+      if (ctx.failure) throw ctx.failure
+      // Promise continuations can run before an already-due Node timer.
+      if (ctx.detour && performance.now() >= ctx.deadline) throw new Error('development budget exhausted')
+      if (performance.now() >= expires) throw new Error('session deadline')
       check()
-      const w = worldUp({ bedDir })
+    }
+  }
+  const guard = async () => {
+    try {
+      const w = await worldUp({ bedDir })
       if (w.up) monitor.abort(new Error('game detected: ' + w.reasons.join('; ')))
+      else assert.equal(w.up, false, 'invalid process guard result')
     } catch (e) { monitor.abort(e) }
   }
   const interrupt = () => monitor.abort(new Error('interrupted'))
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
-  const timer = setInterval(guard, guardMs)
-  const timeout = setTimeout(() => monitor.abort(new Error('session deadline')), ((spec?.limitSeconds || 180) + 240) * 1000)
+  let checking
+  const poll = () => {
+    try { monitor.check() } catch (e) { monitor.abort(e); return }
+    if (!checking) checking = guard().finally(() => { checking = null })
+    return checking
+  }
+  const timer = setInterval(poll, guardMs)
+  const timeout = setTimeout(() => monitor.abort(new Error('session deadline')), sessionMs)
   let srv, installed, result
   try {
     monitor.check()
@@ -260,7 +304,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
       monitor.budget = setTimeout(() => monitor.abort(new Error('development budget exhausted')), remaining)
     }
     installed = prepare(dir, build, modules, spec, ctx.course)
-    guard()
+    await poll()
     monitor.check()
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
       levelType: 'minecraft\\:flat', generatorSettings, structures: false, seed: worldSeed, difficulty, minutes: 0, jarInPlace: true,
@@ -271,15 +315,18 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
   } finally {
     try {
       await monitor.bot?.dispose()
-      if (srv) { srv.rcon.close(); await srv.stop() }
+      if (srv && result) await shutdown(srv, monitor)
+      else if (srv) { srv.rcon.close(); await srv.stop() }
     } finally {
       await monitor.server?.dispose()
+      clearInterval(timer)
+      await checking
       clearTimeout(monitor.budget)
       clearTimeout(timeout)
-      clearInterval(timer)
       process.removeListener('SIGINT', interrupt)
       process.removeListener('SIGTERM', interrupt)
       if (installed) assert.ok(C.dropLink(path.join(installed.bot, 'node_modules')))
+      if (srv && result) await srv.stop() // unregister only after close
     }
   }
   monitor.check()
@@ -375,4 +422,4 @@ async function smoke({ modules, log = console.log, detour = false, course = orig
   return report
 }
 
-module.exports = { install, near, session, executor, smoke, own, position, stage }
+module.exports = { install, near, session, executor, smoke, own, position, stage, verifyStop }
