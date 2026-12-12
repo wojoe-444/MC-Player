@@ -346,3 +346,72 @@ test('wood recovers at the next eligible pick after a visible log or a wood gain
     })
   }
 })
+
+const dryWood = ({ step, w, reject }) => [
+  step('wood', () => !w.done, () => {
+    if (!w.available) { reject('gather', 'unreachable'); return false }
+    w.done = true; w.bag.oak_log = 8
+  }, { cool: 20000 }),
+  step('storage', () => true, () => {}, { cool: 60000 }),
+]
+
+test('an overdue checkpoint admits one wood probe and keeps escalation on failure', async () => {
+  const a = await solo({ steps: dryWood }, async r => {
+    r.on()
+    await r.play(T0 + 180 * MIN, { max: 4000 })
+    const held = r.retry.holds('wood')
+    assert.ok(held?.escalated)
+    r.clock.t = held.until
+  })
+  await solo({ steps: dryWood, dir: a.dir, world: a.w, clock: a.clock }, async r => {
+    r.on()
+    r.w.pos.x += 50
+    r.w.bag.apple = 1
+    assert.equal(r.G.pick()?.id, 'wood')
+    assert.equal(r.retry.status().stats.reopenedBy.expired, 1)
+    await r.G.step()
+    assert.equal(r.count('wood'), 1)
+    const held = r.retry.holds('wood')
+    assert.ok(held?.escalated)
+    assert.equal(held.until, r.clock.t + 45 * MIN)
+    r.clock.t += MIN
+    r.w.pos.x += 50
+    assert.notEqual(r.G.pick()?.id, 'wood')
+  })
+})
+
+test('a failed sighting stays spent through expiry and restart, even when the next view comes with planks', async () => {
+  const a = await solo({ steps: dryWood }, async r => {
+    r.on()
+    await r.play(T0 + 180 * MIN, { max: 4000 })
+    const held = r.retry.holds('wood')
+    assert.ok(held?.escalated)
+    const since = held.since
+    const key = [r.w.pos.x, r.w.pos.y, r.w.pos.z].map(Math.floor).join(',')
+    r.w.blocks[key] = 'birch_log'
+    r.clock.t += MIN
+    assert.equal(r.G.pick()?.id, 'wood')
+    await r.G.step()
+    assert.ok(r.retry.holds('wood')?.escalated)
+    assert.equal(r.retry.holds('wood').since, since)
+    delete r.w.blocks[key]
+    r.clock.t = r.retry.holds('wood').until
+    await r.G.step()
+    assert.equal(r.retry.holds('wood').fp.visibleLog, false)
+  })
+  await solo({ steps: dryWood, dir: a.dir, world: a.w, clock: a.clock }, async r => {
+    r.on()
+    const key = [r.w.pos.x, r.w.pos.y, r.w.pos.z].map(Math.floor).join(',')
+    r.w.blocks[key] = 'birch_log'
+    r.clock.t += MIN
+    assert.notEqual(r.G.pick()?.id, 'wood')
+    assert.ok(r.retry.holds('wood')?.escalated)
+    r.w.bag.oak_planks++
+    r.w.available = true
+    r.clock.t += 3000
+    assert.equal(r.G.pick()?.id, 'wood')
+    await r.G.step()
+    assert.ok(r.w.done)
+    assert.equal(r.retry.holds('wood'), null)
+  })
+})

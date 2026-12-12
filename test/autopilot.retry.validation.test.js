@@ -1,7 +1,7 @@
 'use strict'
 // Independent validation of the #445/#469 retry repair (docs/experiments/retry-445-validation.md): a subset of the prespecified matrix, on the production picker played by the
 // unmodified replay simulator, 6 development seeds. The full matrix: node test/retry-validation.run.js. Thresholds are the prespecified ones (M1 <= 2, M2v <= 10 min,
-// M2i <= 65 min, M3 gap <= 30 min). Two findings that the repaired policy FAILS are kept as `todo` tests: they run, print their failure, and do not fail the suite.
+// M2i <= 65 min, M3 gap <= 30 min). E1 and E2 are required regressions.
 // (In a worktree without node_modules set NODE_PATH, as the other offline tests do.)
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -89,22 +89,42 @@ test('the unchanged #469 judge cannot tell an "apple is junk" blacklist from a f
   }
 })
 
-// E1, found in the code and then in the prespecified C1/C5 cells: retry.js restore() drops a hold that expired while the brain was down (`r.blocked && r.until <= t`),
-// counters and escalation with it. The next failure starts a fresh episode and wandering reopens it again. D1 (keep an expired escalated record) removes it on every seed.
-test('OBJECTION E1: restarts every 46 min with two churn sources (prespecified C1/C5 cell)', { todo: 'repaired policy violates M1 on 4/6 seeds; see docs/experiments/retry-445-validation.md' }, async () => {
+// A restart between expiry and the next eligible pick must preserve escalation.
+test('E1: restarts every 46 min with two churn sources (prespecified C1/C5 cell)', async () => {
   const runs = await each('repaired', { churn: 'two-sources' }, { restartMin: 46 })
   assert.ok(m1(runs).every((n) => n <= 2), 'M1 per seed: ' + m1(runs))
 })
-test('E1 attribution: keeping an expired escalated record across the restart restores the bound in that cell', async () => {
-  const runs = await each('D1_keep_expired_escalated', { churn: 'two-sources' }, { restartMin: 46 })
-  assert.ok(m1(runs).every((n) => n <= 2), 'D1: ' + m1(runs))
+test('E1 control: dropping expired escalation breaks the bound', async () => {
+  const runs = await each('D1_drop_expired_escalated', { churn: 'two-sources' }, { restartMin: 46 })
+  assert.ok(m1(runs).some((n) => n > 2), 'D1: ' + m1(runs))
 })
-test('OBJECTION E1: a restart between an escalated hold\'s expiry and its probe drops the hold (50-minute restarts, a 6-minute chore)', { todo: 'repaired policy violates M1 here; see docs/experiments/retry-445-validation.md' }, async () => {
+test('E1: a restart between expiry and the next probe keeps escalation (50-minute restarts, a 6-minute chore)', async () => {
   const runs = await each('repaired', { churn: 'apple', longChore: true }, { restartMin: 50 })
   assert.ok(m1(runs).every((n) => n <= 2), 'M1 per seed: ' + m1(runs))
 })
 
-test('OBJECTION E2: logs in view that cannot be cut (a log house, 10 min in 30) reopen an escalated hold and restart the episode, with no bag churn at all', { todo: 'regression against the parent; see docs/experiments/retry-445-validation.md' }, async () => {
-  const runs = await each('repaired', { churn: 'none', house: true })
-  assert.ok(m1(runs).every((n) => n <= 2), 'M1 per seed: ' + m1(runs))
+test('E2: a log house in view 10 min in 30 cannot repeatedly reopen an escalated hold', async () => {
+  const opts = { churn: 'none', house: true }
+  for (const restartMin of [0, 45]) {
+    const runs = await each('repaired', opts, { restartMin })
+    assert.ok(m1(runs).every((n) => n <= 2), 'M1 per seed: ' + m1(runs))
+  }
+  const repeat = await each('D2_repeat_sightings', opts)
+  assert.ok(m1(repeat).some((n) => n > 2), 'D2: ' + m1(repeat))
+})
+
+test('E1: a real log gain recovers quickly and the second dry spell stays bounded across 7-minute restarts', async () => {
+  for (const returnAt of [3 * HOUR, 5 * HOUR, 7 * HOUR + 20 * MIN]) {
+    const goneAt = returnAt + 30 * MIN
+    const runs = await each('repaired', { churn: 'new-kinds', returnHow: 'bag', returnAt, goneAt }, { restartMin: 7, horizonMs: goneAt + 4 * HOUR })
+    for (const { seed, w, r } of runs) {
+      const gift = r.ledger.find(x => x.step === 'gift' && x.gained[w.progress] > 0)
+      assert.ok(gift, seed)
+      const latency = L.recovery(r.ledger, w.target, w.progress, gift.t)
+      assert.ok(latency != null && latency <= 10 * MIN, seed + ' latency: ' + latency)
+      assert.ok(L.worstWindow(r.ledger, w.target, w.progress, HOUR, returnAt) <= 2, seed)
+    }
+    const after = m1(runs, goneAt + HOUR)
+    assert.ok(after.every(n => n <= 2), 'second dry spell: ' + after)
+  }
 })

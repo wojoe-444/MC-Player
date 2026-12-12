@@ -143,14 +143,13 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
   const isExempt = (id) => exempt.has(id) || id === 'whimsy' || /^(mission|retry)-/.test(id)
 
   // has anything that could change the answer changed since the failure ended? -> why, or null
-  function changed(r, cur) {
+  function changed(r, cur, allowSighting = true) {
     const a = r.fp || {}, deps = r.deps || []
     if (!cur) return null
     if (a.dim && cur.dim && a.dim !== cur.dim && r.code !== 'forbidden') return 'dimension'
-    // A positive sighting is stronger evidence than a different terrain hash.
+    const woodTarget = r.step === 'wood' && (r.code === 'no-target' || r.code === 'unreachable')
     // Use the step and code here so v1 checkpoints without a watch list work too.
-    if (r.step === 'wood' && (r.code === 'no-target' || r.code === 'unreachable')) {
-      if (cur.visibleLog && !a.visibleLog) return 'visible log'
+    if (woodTarget) {
       if (a.inv && cur.inv) for (const k of Object.keys(cur.inv)) {
         if ((LOG_RE.test(k) || /_planks$/.test(k)) && cur.inv[k] > (a.inv[k] || 0)) return 'inventory: ' + k
       }
@@ -161,6 +160,8 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     }
     if (deps.includes('inv')) { const x = invChange(r, a, cur); if (x) return 'inventory: ' + x }
     if (deps.includes('terrain') && a.terrain && cur.terrain && a.terrain !== cur.terrain && a.pos && cur.pos && Math.hypot(a.pos[0] - cur.pos[0], a.pos[2] - cur.pos[2]) <= L.nearBlocks && Math.abs(a.pos[1] - cur.pos[1]) <= 2) return 'terrain'
+    // A sighting can justify a probe, but cannot renew the route budget.
+    if (allowSighting && woodTarget && cur.visibleLog && !a.visibleLog && !(r.escalated && r.logTried)) return 'visible log'
     return null
   }
   function invChange(r, a, cur) {
@@ -218,9 +219,12 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
       }
       if (cls !== 'ok' && !(cls === 'partial')) {
         let r = keys[id]
-        const same = r && r.code === c.code && r.cls === cls && !changed(r, trim(a.fp0 || a.fp1))
+        const same = r && r.code === c.code && r.cls === cls && !changed(r, trim(a.fp0 || a.fp1), false)
+        // Charge failed views even on clock probes. Picker reads alone spend nothing.
+        const logTried = id === 'wood' && (r?.logTried || r?.reopenedBy === 'visible log' || a.fp0?.visibleLog || a.fp1?.visibleLog)
         if (same) { r.fails++; r.at = t; r.fp = trim(a.fp1) || r.fp; if (r.blocked) r.blocked = false }
         else r = keys[id] = mk(id, c, a, t, r)
+        if (logTried) r.logTried = true
         if (r.fails > (CLASS[cls] || CLASS['no-effect']).free || r.episodes > L.maxEpisodes) { suspend(r, t); res.held = r.reason }
       }
     }
@@ -284,7 +288,7 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
   // routine steps that could supply what a held step lacks, in the order the held steps were held (the picker keeps only the ones that are eligible)
   function promoted() { const out = []; for (const r of Object.values(keys).sort((x, y) => x.at - y.at)) if (r.blocked && now() < r.until) for (const p of r.promote || []) if (!out.includes(p)) out.push(p); return out }
 
-  const slim = (r) => ({ step: r.step, cls: r.cls, code: r.code, why: r.why, watch: r.watch, deps: r.deps, recover: r.recover, fp: r.fp, fails: r.fails, episodes: r.episodes, reopens: r.reopens, since: r.since, at: r.at, blocked: r.blocked, until: r.until, explored: r.explored, promote: r.promote, reason: r.reason, escalated: r.escalated })
+  const slim = (r) => ({ step: r.step, cls: r.cls, code: r.code, why: r.why, watch: r.watch, deps: r.deps, recover: r.recover, fp: r.fp, fails: r.fails, episodes: r.episodes, reopens: r.reopens, since: r.since, at: r.at, blocked: r.blocked, until: r.until, explored: r.explored, promote: r.promote, reason: r.reason, escalated: r.escalated, logTried: r.logTried })
   function snapshot() { prune(now()); return { v: 1, keys: Object.values(keys).sort((x, y) => x.at - y.at).slice(-L.maxKeys).map(slim), explores: explores.filter(x => now() - x < 3600000), streaks: { ...streaks } } }
   // a checkpoint is a hypothesis: bad records are dropped, expired holds are not revived, strings are cut
   function restore(s) {
@@ -293,13 +297,15 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     for (const r of s.keys.slice(0, L.maxKeys)) {
       if (!r || typeof r !== 'object' || typeof r.step !== 'string' || !STEP_RE.test(r.step) || !CLASS[r.cls] || typeof r.code !== 'string') continue
       if (![r.since, r.at, r.until].every(finite) || r.at > t + 60000 || t - r.at > L.staleMs) continue
-      if (r.blocked && r.until <= t) continue
+      // Preserve counters for the overdue probe. holds() and promoted()
+      // already ignore expired deadlines. blocked() reopens on first use.
+      if (r.blocked && r.until <= t && r.escalated !== true) continue
       if (r.until - t > L.maxTtlMs + MIN) continue
       keys[r.step] = {
         step: r.step, cls: r.cls, code: cut(r.code, 30), why: cut(r.why, 120), watch: (Array.isArray(r.watch) ? r.watch : []).filter(x => typeof x === 'string').slice(0, L.watch).map(x => cut(x, 40)),
         deps: (Array.isArray(r.deps) ? r.deps : []).filter(x => ['inv', 'route', 'terrain'].includes(x)), recover: r.recover && typeof r.recover === 'object' ? { kind: cut(r.recover.kind, 16), item: r.recover.item ? cut(r.recover.item, 40) : undefined } : null,
         fp: trim(r.fp), fails: Math.max(0, Math.min(99, r.fails | 0)), episodes: Math.max(1, Math.min(99, r.episodes | 0)), reopens: Math.max(0, Math.min(99, r.reopens | 0)), since: r.since, at: r.at,
-        blocked: r.blocked === true, until: r.until, explored: r.explored === true, promote: (Array.isArray(r.promote) ? r.promote : []).filter(x => typeof x === 'string' && STEP_RE.test(x)).slice(0, 4), skips: 0, reason: cut(r.reason, L.reason), escalated: r.escalated === true,
+        blocked: r.blocked === true, until: r.until, explored: r.explored === true, promote: (Array.isArray(r.promote) ? r.promote : []).filter(x => typeof x === 'string' && STEP_RE.test(x)).slice(0, 4), skips: 0, reason: cut(r.reason, L.reason), escalated: r.escalated === true, logTried: r.logTried === true,
       }
       n++
     }

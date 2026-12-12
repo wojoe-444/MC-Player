@@ -305,3 +305,37 @@ test('the log family and wood prerequisites distinguish timber from other stems'
     assert.deepEqual(R.prereqSteps({ item: name }), ['wood'])
   }
 })
+
+test('a failed wood sighting cannot renew an old episode, but stronger evidence still can', () => {
+  const { p, c } = mk()
+  const fail = (q, f) => q.record(attempt('wood', 'fail', { fp0: f, fp1: f, results: [reject('no-target')] }))
+  fail(p, fp())
+  for (let i = 1; i <= 4; i++) {
+    const f = fp({ pos: [20 * i, 64, 0] })
+    assert.equal(p.blocked('wood', f), null)
+    fail(p, f)
+  }
+  c.t += 121 * MIN
+  assert.equal(p.blocked('wood', fp()), null)
+  fail(p, fp())
+  const view = fp({ visibleLog: true })
+  assert.equal(p.blocked('wood', view), null)
+  fail(p, view)
+  assert.ok(p.holds('wood').escalated)
+  c.t = p.holds('wood').until
+  assert.equal(p.blocked('wood', fp()), null)
+  fail(p, fp())
+  const snap = p.snapshot()
+  for (const change of [{ inv: { birch_log: 1 } }, { tier: { axe: 2 } }, { dim: 'nether' }]) {
+    const q = R.createPolicy({ now: () => c.t })
+    q.restore(snap)
+    assert.ok(q.blocked('wood', view))
+    const cur = { ...view, ...change }
+    assert.equal(q.blocked('wood', cur), null)
+    fail(q, cur)
+    assert.equal(q.holds('wood').escalated, false)
+    assert.equal(q.holds('wood').since, c.t)
+  }
+  c.t += R.LIMITS.staleMs + 1
+  assert.equal(R.createPolicy({ now: () => c.t }).restore(snap), 0)
+})

@@ -40,11 +40,9 @@ const MUTANTS = {
   K6_apple_junk: { 'brain/autopilot/retries.js': PARENT['brain/autopilot/retries.js'], 'brain/autopilot/retry.js': () => sub(PARENT['brain/autopilot/retry.js'](), 'rotten_flesh|bone|', 'rotten_flesh|apple|bone|') },
   // K7: the parent policy with a 24-hour episode window instead of a fix
   K7_window_24h: { 'brain/autopilot/retries.js': PARENT['brain/autopilot/retries.js'], 'brain/autopilot/retry.js': () => sub(PARENT['brain/autopilot/retry.js'](), 'episodeWindowMs: 2 * 3600000', 'episodeWindowMs: 24 * 3600000') },
-  // Diagnostic counterfactuals (not proposed fixes): each removes ONE suspected mechanism from the repaired policy, to attribute a finding.
-  // D1: an escalated hold that expired while the brain was down is restored (and reopened as "expired" at the first look) instead of dropped
-  D1_keep_expired_escalated: { 'brain/autopilot/retry.js': () => sub(read('brain/autopilot/retry.js'), 'if (r.blocked && r.until <= t) continue', 'if (r.blocked && r.until <= t && !r.escalated) continue') },
-  // D2: an escalated record never starts a fresh episode (whatever reopened it)
-  D2_no_fresh_after_escalation: { 'brain/autopilot/retry.js': () => sub(read('brain/autopilot/retry.js'), 'const fresh = !prev || t - prev.since >= L.episodeWindowMs', 'const fresh = !prev || (t - prev.since >= L.episodeWindowMs && !prev.escalated)') },
+  // Reverse one fix at a time. Historical D1/D2 tested the original direction.
+  D1_drop_expired_escalated: { 'brain/autopilot/retry.js': () => sub(read('brain/autopilot/retry.js'), 'if (r.blocked && r.until <= t && r.escalated !== true) continue', 'if (r.blocked && r.until <= t) continue') },
+  D2_repeat_sightings: { 'brain/autopilot/retry.js': () => sub(read('brain/autopilot/retry.js'), ' && !(r.escalated && r.logTried)', '') },
 }
 
 const loaded = {}

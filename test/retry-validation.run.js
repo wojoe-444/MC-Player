@@ -27,9 +27,9 @@ for (const [fail, how] of [['wood-no-target', 'bag'], ['wood-no-target', 'visibl
 add({ case: 'C4', name: 'wood/apple/retry-off', opts: { churn: 'apple', retry: 'off' }, horizonMs: 12 * HOUR, restartMin: 0, policies: ['repaired'] })
 add({ case: 'C4', name: 'wood/apple/retry-off', opts: { churn: 'apple', retry: 'off' }, horizonMs: 12 * HOUR, restartMin: 45, policies: ['repaired'] })
 // E1 (found while reading the code): a restart after an escalated hold has expired but before the probe drops the record. A slow chore widens that gap.
-for (const rs of [0, 45, 46, 47, 50]) add({ case: 'E1', name: 'wood/apple/long-chore', opts: { churn: 'apple', longChore: true }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent', 'D1_keep_expired_escalated'] })
+for (const rs of [0, 45, 46, 47, 50]) add({ case: 'E1', name: 'wood/apple/long-chore', opts: { churn: 'apple', longChore: true }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent', 'D1_drop_expired_escalated'] })
 // E2 (found while reading the code): logs in view that cannot be cut (a log-built house) 10 minutes in every 30, no bag churn at all
-for (const rs of [0, 45]) add({ case: 'E2', name: 'wood/house/no-churn', opts: { churn: 'none', house: true }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent', 'D2_no_fresh_after_escalation'] })
+for (const rs of [0, 45]) add({ case: 'E2', name: 'wood/house/no-churn', opts: { churn: 'none', house: true }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent', 'D2_repeat_sightings'] })
 for (const rs of [0]) add({ case: 'E2', name: 'wood/no-house/no-churn', opts: { churn: 'none' }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent'] })
 
 async function runCase(c, policy, s) {
