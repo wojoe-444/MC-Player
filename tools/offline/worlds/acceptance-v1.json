@@ -1,0 +1,246 @@
+{
+ "_note": "FROZEN held-out acceptance worlds, v1 (issue #440). Never edit: add acceptance-v2.json.",
+ "sha1": "d960105c33f3afd834e68a6439d982ca62a3f7d5",
+ "worlds": [
+  {
+   "id": "acc-01",
+   "seed": 6409,
+   "terrain": "flat",
+   "ores": {
+    "iron": 150,
+    "ironY": [
+     30,
+     54
+    ]
+   }
+  },
+  {
+   "id": "acc-02",
+   "seed": 7705,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 146,
+    "ironY": [
+     26,
+     53
+    ]
+   }
+  },
+  {
+   "id": "acc-03",
+   "seed": 6280,
+   "terrain": "hills",
+   "ores": {
+    "iron": 128,
+    "ironY": [
+     25,
+     52
+    ]
+   }
+  },
+  {
+   "id": "acc-04",
+   "seed": 5852,
+   "terrain": "flat",
+   "ores": {
+    "iron": 187,
+    "ironY": [
+     29,
+     54
+    ]
+   }
+  },
+  {
+   "id": "acc-05",
+   "seed": 8573,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 187,
+    "ironY": [
+     27,
+     50
+    ]
+   }
+  },
+  {
+   "id": "acc-06",
+   "seed": 8526,
+   "terrain": "hills",
+   "ores": {
+    "iron": 181,
+    "ironY": [
+     25,
+     53
+    ]
+   }
+  },
+  {
+   "id": "acc-07",
+   "seed": 9126,
+   "terrain": "flat",
+   "ores": {
+    "iron": 144,
+    "ironY": [
+     30,
+     52
+    ]
+   }
+  },
+  {
+   "id": "acc-08",
+   "seed": 9422,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 168,
+    "ironY": [
+     30,
+     53
+    ]
+   }
+  },
+  {
+   "id": "acc-09",
+   "seed": 9073,
+   "terrain": "hills",
+   "ores": {
+    "iron": 176,
+    "ironY": [
+     24,
+     51
+    ]
+   }
+  },
+  {
+   "id": "acc-10",
+   "seed": 6106,
+   "terrain": "flat",
+   "ores": {
+    "iron": 145,
+    "ironY": [
+     30,
+     50
+    ]
+   }
+  },
+  {
+   "id": "acc-11",
+   "seed": 6218,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 124,
+    "ironY": [
+     26,
+     54
+    ]
+   }
+  },
+  {
+   "id": "acc-12",
+   "seed": 9274,
+   "terrain": "hills",
+   "ores": {
+    "iron": 155,
+    "ironY": [
+     26,
+     54
+    ]
+   }
+  },
+  {
+   "id": "acc-13",
+   "seed": 7490,
+   "terrain": "flat",
+   "ores": {
+    "iron": 173,
+    "ironY": [
+     30,
+     51
+    ]
+   }
+  },
+  {
+   "id": "acc-14",
+   "seed": 5443,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 194,
+    "ironY": [
+     27,
+     54
+    ]
+   }
+  },
+  {
+   "id": "acc-15",
+   "seed": 7364,
+   "terrain": "hills",
+   "ores": {
+    "iron": 171,
+    "ironY": [
+     24,
+     52
+    ]
+   }
+  },
+  {
+   "id": "acc-16",
+   "seed": 7926,
+   "terrain": "flat",
+   "ores": {
+    "iron": 129,
+    "ironY": [
+     28,
+     53
+    ]
+   }
+  },
+  {
+   "id": "acc-17",
+   "seed": 5412,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 184,
+    "ironY": [
+     27,
+     52
+    ]
+   }
+  },
+  {
+   "id": "acc-18",
+   "seed": 8205,
+   "terrain": "hills",
+   "ores": {
+    "iron": 148,
+    "ironY": [
+     30,
+     50
+    ]
+   }
+  },
+  {
+   "id": "acc-19",
+   "seed": 8057,
+   "terrain": "flat",
+   "ores": {
+    "iron": 157,
+    "ironY": [
+     30,
+     53
+    ]
+   }
+  },
+  {
+   "id": "acc-20",
+   "seed": 8670,
+   "terrain": "meadow",
+   "ores": {
+    "iron": 136,
+    "ironY": [
+     25,
+     54
+    ]
+   }
+  }
+ ]
+}

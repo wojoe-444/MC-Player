@@ -12,7 +12,9 @@ const W = require('./world')
 const Sc = require('./score')
 const G = require('./guard')
 const C = require('./code')
-const { generatorSettings, ores, SURF, R } = require('../scenarios')
+const Fx = require('./fixture')
+const Stg = require('./stages')
+const { generatorSettings, SURF, R } = require('../scenarios')
 
 const NAME = 'OzoOffline'                // an offline-mode name: never one of the bots' Microsoft accounts
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
@@ -21,13 +23,13 @@ const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8'))
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')
 const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^ANTHROPIC|^CLAUDE|^GH_|^GITHUB_|^OPENROUTER|^AWS_|^AZURE_|^GOOGLE_|^NODE_TEST_CONTEXT$|^NODE_OPTIONS$/i
 
-function botEnv(runDir, port) {
+function botEnv(runDir, port, { botRandom = null } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
-  return { ...env, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"`, BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
+  return { ...env, MC_EMAIL: NAME, MC_PORT: String(port), BENCH_PORT: String(port), BENCH_NAME: NAME, NODE_OPTIONS: `--require "${pre}"` + (botRandom != null ? ` --require "${path.join(__dirname, 'seed-random.js').split(path.sep).join('/')}"` : ''), ...(botRandom != null ? { OFFLINE_BOT_RANDOM_SEED: String(botRandom) } : {}), BOT_DASHBOARD_PORT: '-1', VIEWER_PORT: '0', SKIP_HELLO: '1', SUPERVISOR_POLL_MS: '600000',
     // brain/survival's harness resets a night-start life to day with "/time set 1000" (Walter's exception, join.js). The bed's bot is not op, so the server refuses
     // it anyway; switching it off keeps a night scenario a night and the bot's log free of refused commands.
     SURVIVAL_TIME_RESET: '0',
@@ -62,16 +64,22 @@ async function waitLoaded(rc, pts, ms = 60000) {
 }
 
 // -> a scenario result (score.scenarioResult) with aborted / error when it did not finish. o: { sc, codeDir, commit, bedDir, jar, java, modules, vendorModules, ports,
-//    ignoreWorld, keep, log, minutesScale }
+//    ignoreWorld, keep, log, minutesScale, world (a worlds.js world; default the legacy one), manifest (lib/manifest.js; bed.js builds it), botRandom }
 async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
   const id = `${sc.name}-${stamp()}`, runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server'), botDir = path.join(runDir, 'bot')
   const minutes = sc.minutes * (o.minutesScale || 1)
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
-  const base = { scenario: sc.name, id, commit: o.commit || null, code: o.codeLabel || null, minutes }
+  const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
+  const base = { scenario: sc.name, id, commit: o.commit || null, code: o.codeLabel || null, minutes, world: { id: wspec.id, seed: wspec.seed, terrain: wspec.terrain }, manifest }
+  if (manifest) fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   let srv = null, bot = null, aborted = null
-  const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
+  const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; r.outcome = Fx.outcome(r); fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
+  // a fixture that cannot measure the bot: recorded as such, and the bot is never started
+  const fixtureFail = (why, fx) => { const r = { ...base, error: ('fixture-invalid: ' + why.join('; ')).slice(0, 300), fixtureInvalid: true, fixture: fx, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0, outcome: 'fixture-invalid' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
+  const pre = Fx.preCheck(plan)
+  if (!pre.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid before the server started: ${pre.problems.join('; ')}`); return fixtureFail(pre.problems, { stage: 'plan', ok: false, problems: pre.problems }) }
   try {
     srv = await S.start({ jar: o.jar, java: o.java, dir: serverDir, port: ports.game, rconPort: ports.rcon, serverIp: '127.0.0.1', levelType: 'minecraft\\:flat', generatorSettings, structures: false,
       difficulty: sc.difficulty || 'normal', motd: 'mc-player offline bed', minutes: minutes + 12, jarInPlace: true, bundlerDir: path.join(bedDir, 'bundler'), xmx: '1G' })
@@ -84,18 +92,19 @@ async function runScenario(o) {
     await c(`setworldspawn ${Math.floor(sx)} ${Math.floor(sy)} ${Math.floor(sz)}`)
     await c(`forceload add ${-R} ${-R} ${R - 1} ${R - 1}`)
     if (!await waitLoaded(rc, [[-R, -R], [R - 1, R - 1], [-R, R - 1], [R - 1, -R], [0, 0]])) throw new Error('the arena chunks did not load')
-    for (const cmd of ores(7, sc.ores || {})) await c(cmd)
-    for (const cmd of sc.build()) await c(cmd)
+    for (const cmd of plan.cmds) await c(cmd)
     await c('kill @e[type=!minecraft:player]')
     await c('scoreboard objectives add deaths deathCount')
     await c('tick freeze')
     await c('save-all flush')
     const world = path.join(serverDir, 'world'), box = [-R, -R, R - 1, R - 1]
     const before = T.blockCounts(world, ...box)
+    const fx = Fx.verify(plan, before)
+    if (!fx.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid, the bot is not started: ${fx.problems.join('; ')}`); await srv.stop(); srv = null; cleanup(); return fixtureFail(fx.problems, { stage: 'world', ...fx }) }
     let wb = W.blocks(world); const pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
 
-    C.prepareBot(botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules })
-    const env = botEnv(runDir, ports.game)
+    C.prepareBot(botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: o.bot || undefined })
+    const env = botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null })
     bot = startBot(botDir, env)
     let s = null
     for (let i = 0; i < 90 && !s; i++) { await sleep(2000); s = await sampleOnce(rc); if (bot.exitCode != null) throw new Error('the bot exited before it joined (see join.log in ' + runDir + ')') }
@@ -124,7 +133,7 @@ async function runScenario(o) {
     killTree(bot); bot = null
     await sleep(500)
     await srv.stop(); srv = null
-    if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
+    if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
     // ---- judge, from the saved world, the server's stats and the bot's own records
     const afterCounts = T.blockCounts(world, ...box)
@@ -138,11 +147,13 @@ async function runScenario(o) {
     const loops = readJson(path.join(st, 'runlog', 'step-loops.json'), {})
     const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
     const stall = Sc.stall(samples, steps, t0)
-    const ctx = { samples, stats, flags, steps, loops, probes, placed, newPillars, deaths, stallPct: stall.pct }
+    const ctx = { samples, stats, flags, steps, loops, probes, placed, newPillars, deaths, stallPct: stall.pct, world: plan }
     const checks = sc.judge(ctx)
+    const stg = Stg.stageTimes(sc, ctx), stepSec = Stg.stepSeconds(steps, t0, t0 + seconds * 1000)
     const bench = BSc.analyze({ samples, seconds, stats, placedDelta: placed, deathLog: [] })
     const r = Sc.scenarioResult({ scenario: sc.name, checks, flags, seconds, extra: { ...base, stall, restarts, newPillars, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
-      depsDiffer: o.depsDiffer || undefined } })
+      depsDiffer: o.depsDiffer || undefined, stages: stg.stages, furthestStage: stg.furthest, stalledBefore: stg.stalledBefore, stepSeconds: stepSec, fixture: { ok: true, checks: fx.checks, ironCells: plan.ironCells, ironReachable: plan.ironReachable } } })
+    r.outcome = Fx.outcome(r)
     // keep the small records of the run; the world and the bot folder go (disk)
     for (const [f, to] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, path.join(runDir, to)) } catch { /* none */ } }
     try { const j = fs.readFileSync(path.join(botDir, 'join.log'), 'utf8'); fs.writeFileSync(path.join(runDir, 'join-tail.log'), j.slice(-200000)) } catch { /* none */ }
