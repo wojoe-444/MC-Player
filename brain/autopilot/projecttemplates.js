@@ -67,5 +67,24 @@ const TEMPLATES = {
   },
 }
 
-function make(name, opt) { const t = TEMPLATES[name]; return t ? t(opt || {}) : null }
+function make(name, opt) {
+  const spec = TEMPLATES[name]?.(opt || {})
+  if (opt?.physical && spec && ['observatory', 'mining-base'].includes(name)) {
+    const root = spec.nodes[0]
+    for (const n of spec.nodes) if (n.site) n.site.label = name + ' solo v1'
+    // A separate approval scope and unit. Daytime observations cannot satisfy the night-sky project.
+    root.facility.graceH = 10 / 3600
+    root.facility.range = 8
+    if (name === 'observatory') {
+      root.facility.unit = 'clear sky views'
+      root.facility.purpose = spec.why = 'watch the sky through a glass canopy from inside an open-entry shelter'
+    } else {
+      const storage = spec.nodes[1]
+      storage.done = { k: 'structure', id: storage.id }
+      root.needs = ['storage-room', 'cobble']
+      spec.nodes = spec.nodes.filter(n => !['torches', 'fuel'].includes(n.id))
+    }
+  }
+  return spec || null
+}
 module.exports = { TEMPLATES, make, names: () => Object.keys(TEMPLATES) }

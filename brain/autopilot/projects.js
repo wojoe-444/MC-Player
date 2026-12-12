@@ -3,15 +3,15 @@
 // What it sits above, and how it reads each:
 //   brain/roadmap   predicates.js `evaluate(loadFacts())`: a roadmap item the bot's own records prove (`2.2.storage`) satisfies a node. An unmeasured item is never done.
 //   brain/outcome   outcome.json: for a facility judged by brain/outcome (mob farm, tree farm, pens) its eligible hours and output ARE the evidence; brain/outcome/expect.js is the judge.
-//   pursue.js       the one wired consumer: `pursueGoal()` hands the step the next ready stock leaf that pursue can source, `[item, qty]`. Every other leaf (a wood trip, a build, a smelt) is
-//                   reported in status() and for the dashboard (#459) but does not steer the picker; no step, skill or default is changed.
+//   pursue.js       the default consumer: `pursueGoal()` hands the step the next ready stock leaf that pursue can source, `[item, qty]`.
 // Modes: off (default: nothing is read, written or changed), shadow (evaluates, plans, keeps its checkpoint and says what it WOULD offer; pursue.js is not steered), on (pursue.js follows it).
 // AUTOPILOT_PROJECTS=off|shadow|on (or 1), the files brain/state/projects-on / projects-shadow; `off` always wins (AUTOPILOT_PROJECTS=0|off, file projects-off). Takes effect within two seconds.
-// Fail open: an error returns null and pursue runs its own path; three in a row switch the layer off for the session. It never moves the bot, digs, places, opens a chest or asks anyone anything.
+// projectsolo.js is a separate opt-in scheduler step for physical templates. Only it can act on the dedicated field permit.
 // Approvals are read, never made: `brain/state/project-approvals.json` (a human writes it) or G.projects.grant() on a human's word. Nothing this layer, a model or a score says counts as one.
 'use strict'
 const fs = require('fs')
 const path = require('path')
+const Solo = require('./projectsolo')
 const P = require('./project')
 const V = require('./projectverify')
 const J = require('./projectjoint')
@@ -30,6 +30,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
   let graph = P.blankGraph(), elig = {}, progress = {}, lastStates = {}, loaded = false, readonly = false, flagAt = -1e12, flagVal = 'off', override = null, ident = null
   let lastSave = 0, lastTick = -1e12, ev = null, evAt = -1e12, rmAt = -1e12, rm = {}, apprAt = -1e12, appr = {}, dirty = false
 
+  let views = {}, receipt = null
   // ---------------------------------------------------------------- the switch
   X.mode = () => {
     if (X.tripped) return 'off'
@@ -90,6 +91,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     // restart bookkeeping: eligible time is kept, but the gap while the bot was not running earns nothing (lastAt and `eligible` are reset); a build that was part way is marked interrupted
     for (const [k, e] of Object.entries(P.isObj(raw.eligible) ? raw.eligible : {})) if (graph.nodes[k] && graph.nodes[k].kind === 'facility' && P.isNum(e.liveMs)) elig[k] = { liveMs: Math.max(0, e.liveMs), base: P.isNum(e.base) ? e.base : null, lastAt: null, eligible: false }
     for (const [k, e] of Object.entries(P.isObj(raw.progress) ? raw.progress : {})) if (graph.nodes[k] && P.isNum(e.pct)) { progress[k] = { pct: e.pct, at: P.isNum(e.at) ? e.at : 0, restarted: e.pct < 100 }; rep.resumed.push(k) }
+    receipt = raw.receipt || null
     lastStates = P.isObj(raw.lastStates) ? raw.lastStates : {}
     if (rep.dropped.length) note('projects: dropped on load: ' + rep.dropped.slice(0, 4).map(d => `${d.id} (${d.why})`).join('; '))
   }
@@ -98,7 +100,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     if (readonly || !f || !id.world || !id.player) return false
     if (!force && now() - lastSave < 5000) return false
     lastSave = now()
-    const data = { v: P.SCHEMA, world: id.world, player: id.player, pid: process.pid, savedAt: now(), graph, eligible: elig, progress, lastStates }
+    const data = { v: P.SCHEMA, world: id.world, player: id.player, pid: process.pid, savedAt: now(), graph, eligible: elig, progress, lastStates, receipt }
     try { fs.writeFileSync(f + '.tmp', JSON.stringify(data, null, 1)); fs.renameSync(f + '.tmp', f); X.stats.saves++; dirty = false; return true } catch { return false }
   }
 
@@ -130,7 +132,8 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
   function structure(id) {
     let st = null
     try {
-      if (deps.structure) st = deps.structure(id)
+      if (Solo.physical(graph.nodes[id])) st = views[graph.nodes[id].site.label]?.structures[id]
+      else if (deps.structure) st = deps.structure(id)
       else { const j = bot && bot._schematic && bot._schematic.job && bot._schematic.job(); if (j && (j.room === id || j.id === id)) st = { state: j.state === 'complete' ? 'complete' : 'partial', pct: j.pct } }
     } catch { st = null }
     if (!st) return null
@@ -143,6 +146,12 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     const n = graph.nodes[id]; if (!n || !n.facility) return {}
     const spec = n.facility, st = structure(id)
     const out = { structure: st, facts: deps.facts ? deps.facts(id) : {}, inspection: deps.inspection ? deps.inspection(id) : undefined }
+    if (Solo.physical(n)) {
+      const e = elig[id], proof = e?.proof
+      return { structure: st, liveMs: e?.liveMs || 0, got: proof?.got ?? null,
+        facts: id === 'observatory' ? { glassCells: st ? 12 - st.remaining.glass : undefined, skyOpen: proof?.skyOpen }
+          : { storageChests: proof ? 1 : undefined } }
+    }
     if (spec.outcomeKind && spec.outcomeBuild) {
       const o = ((deps.outcome ? deps.outcome() : readJson(api.statePath('outcome.json'), {})) || {}).builds || {}, b = o[spec.outcomeBuild]
       out.liveMs = b ? (b.liveH || 0) * V.HOUR : 0; out.got = b ? b.got || 0 : 0; out.seen = undefined
@@ -157,6 +166,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
   // ---------------------------------------------------------------- planning: what each node will do, and the facts it rests on
   function supports(item) { try { return deps.supports ? !!deps.supports(item) : false } catch { return false } }
   function sourceOf(item, node) {
+    if (Object.values(graph.nodes).some(n => Solo.physical(n) && P.closure(graph, n.id).includes(node.id))) return node.via === 'smelt' ? 'smelt' : 'step:project-solo'
     if (deps.sources) return deps.sources(item, node)
     if (node.via === 'smelt') return deps.canSmelt === false ? 'none' : 'smelt'
     if (supports(item)) return 'pursue'
@@ -186,6 +196,10 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
       const st = structure(id)
       if (!elig[id]) { elig[id] = { liveMs: 0, base: null, lastAt: null, eligible: false }; dirty = true }
       const entry = elig[id]
+      if (Solo.physical(n)) {
+        if (st?.state !== 'complete') { entry.liveMs = 0; entry.eligible = false; delete entry.proof }
+        continue
+      }
       const complete = !!st && st.state === 'complete'
       if (complete && entry.base == null && deps.output) { entry.base = deps.output(id); dirty = true }
       const near = !n.site || !pos || Math.hypot(pos.x - n.site.pos[0], pos.z - n.site.pos[2]) <= n.facility.range
@@ -201,6 +215,13 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     evAt = t
     const r = P.replan(graph, factsFor(), planner)
     if (r.replanned.length) { graph = r.graph; X.stats.replans++; dirty = true; X.events.push({ at: t, kind: 'replan', nodes: r.replanned.slice(0, 8) }) }
+    views = {}
+    if (process.env.AUTOPILOT_PROJECT_EXECUTE === 'on' && X.mode() === 'on' && bot?.game?.dimension === 'overworld') {
+      for (const p of P.liveProjects(graph)) {
+        const n = graph.nodes[p.root]
+        if (Solo.physical(n) && ['observatory', 'mining-base'].includes(n.id)) views[n.site.label] = Solo.inspect(S, n.id, S.v(...n.site.pos))
+      }
+    }
     accrueTime()
     ev = P.evaluate(graph, probe(), { bag: bag(), env: env() })
     // a project whose root is verified done (a facility PRODUCING over its eligible time, never merely built) is finished: its reservations and claims are released with it
@@ -245,6 +266,57 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
       return [nx.leaf.item, nx.leaf.qty]
     } catch (e) { X.fault(e); return null }
   }
+  // A solo permit cannot assign joint work, move a site or replace the graph's approvals.
+  X.soloStep = Solo.make(G, S, () => {
+    if (X.mode() !== 'on' || bot.game.dimension !== 'overworld') return null
+    load()
+    const id = identity(), permit = readJson(api.statePath('project-solo.json'))
+    if (readonly || !id.world || !id.player || permit?.world !== id.world || permit.player !== id.player ||
+        permit.dimension !== 'overworld' || permit.status !== 'granted') return null
+    apprAt = flagAt = -1e12
+    if (X.mode() !== 'on') return null
+    const e = refresh(true), p = graph.projects[permit.project], root = p?.root, n = graph.nodes[root]
+    if (!p || p.status !== 'active' || p.agents.length || (p.owner && p.owner !== id.player) ||
+        !Solo.physical(n) || n.site.label !== root + ' solo v1' || !['observatory', 'mining-base'].includes(root) ||
+        JSON.stringify(n.site.pos) !== JSON.stringify(permit.site)) return null
+    if (root === 'mining-base') {
+      const [x,y,z] = permit.site
+      if (JSON.stringify(permit.storage) !== JSON.stringify([x + 1, y, z + 2])) return null
+    }
+    const template = T.make(root, { physical: true, site: permit.site })
+    for (const raw of template.nodes) {
+      const a = graph.nodes[raw.id], expected = P.normNode(raw).node
+      if (!a || graph.claims[a.id]) return null
+      for (const k of ['site', 'approval', 'consumes', 'needs', 'done', 'facility', 'via']) {
+        if (JSON.stringify(a[k]) !== JSON.stringify(expected[k])) return null
+      }
+      if (!a.approval) continue
+      const k = a.approval.key, scope = P.scopeOf(a), status = approvalFile(k, scope)
+      if (status === 'denied' || (status !== 'granted' && p.approved[k]?.scope !== scope)) return null
+    }
+    const key = JSON.stringify([permit, p.createdAt])
+    const deposit = root === 'mining-base' && receipt?.project === p.id && receipt.createdAt === p.createdAt &&
+      (receipt.got === 1 || receipt.pending === true) && JSON.stringify(receipt.site) === JSON.stringify(permit.site) ? receipt : null
+    return { root, permit, key, now, deposit, origin: S.v(...permit.site), alloc: e.alloc, view: views[n.site.label],
+      prepareDeposit(before, bagBefore) {
+        const previous = receipt
+        receipt = { project: p.id, createdAt: p.createdAt, site: permit.site, pending: true, before, bagBefore }
+        if (save(true)) return true
+        receipt = previous
+        return false
+      },
+      start() { elig[root].eligible = false },
+      record(proof) {
+        const entry = elig[root]
+        if (now() - entry.lastAt > 2000) entry.eligible = false
+        entry.proof = { ...proof }
+        V.accrue(entry, { now: now(), online: true, near: true, complete: true, open: proof.skyOpen !== false })
+        receipt = { project: p.id, createdAt: p.createdAt, site: permit.site, ...proof, liveMs: entry.liveMs }
+        dirty = true
+        refresh(true)
+        return graph.projects[p.id]?.status === 'done'
+      } }
+  })
   X.tick = () => { if (X.mode() === 'off') return null; try { load(); if (P.liveProjects(graph).length) refresh() } catch (e) { X.fault(e) } return null }
   X.bind = (b) => { Object.assign(deps, b); return X }
 
@@ -282,7 +354,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     try {
       load(); const e = refresh(true)
       return {
-        mode: m, tripped: X.tripped, report: X.report, stats: { ...X.stats }, last: X.last, events: X.events.slice(-12), readonly,
+        mode: m, tripped: X.tripped, report: X.report, receipt, stats: { ...X.stats }, last: X.last, events: X.events.slice(-12), readonly,
         projects: Object.values(graph.projects).map(p => ({ id: p.id, title: p.title, origin: p.origin, status: p.status, state: (e.projects[p.id] || {}).state || p.status, why: p.why, awaiting: (e.projects[p.id] || {}).awaiting || [], blocked: (e.projects[p.id] || {}).blocked || [] })),
         nodes: Object.fromEntries(Object.entries(e.states).map(([id, s]) => [id, { state: s.state, why: s.why, who: s.who, planVersion: s.planVersion, have: s.have, want: s.want }])),
         reserved: e.alloc.byItem, short: e.alloc.short,

@@ -1,0 +1,293 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os')
+const { EventEmitter } = require('node:events')
+const { Vec3 } = require('vec3')
+const World = require('prismarine-world/src/worldsync')
+const { goals } = require('mineflayer-pathfinder')
+const mc = require('minecraft-data')('1.21.6')
+const { Recipe } = require('prismarine-recipe')('1.21.6')
+const v = (...a) => new Vec3(...a)
+const shape = [[0, 0, 0, 1, 1, 1]]
+
+function rig(t, root = 'observatory') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-solo-'))
+  const saved = { ...process.env }
+  process.env.AUTOPILOT_PROJECTS = process.env.AUTOPILOT_PROJECT_EXECUTE = 'on'
+  t.after(() => {
+    for (const k of ['AUTOPILOT_PROJECTS','AUTOPILOT_PROJECT_EXECUTE']) {
+      if (saved[k] == null) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+    fs.rmSync(dir, { recursive: true })
+  })
+  let now = 50000
+  const api = { statePath: f => path.join(dir, f), worldId: 'trial456', now: () => now }
+  const mine = root === 'mining-base'
+  const permit = { world: api.worldId, player: 'solo', project: root, status: 'granted', site: [0,64,0],
+    dimension: 'overworld', storage: [1,64,2], furnace: [-2,64,1], table: [-2,64,2], sources: {}, survey: {} }
+  const write = () => fs.writeFileSync(api.statePath('project-solo.json'), JSON.stringify(permit))
+  const blocks = new Map(), bag = { raw_iron: 1 }, placed = new Set()
+  const put = (a, name) => blocks.set(v(...a).toString(), name)
+  put([2,66,mine ? 4 : 6], 'stone')
+  put(permit.furnace, 'furnace')
+  put(permit.table, 'crafting_table')
+  for (const [name, n, x] of [['sand',12,10],['oak_log',4,16],['stone',40,23],['coal_ore',2,32]]) {
+    const list = permit.sources[name] = []
+    permit.survey[name] = [x,64,0]
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+      if ((!dx && !dz) || dx*dx + dz*dz > 13 || list.length >= n) continue
+      const a = [x+dx,64,dz]
+      list.push(a)
+      put(a, name)
+    }
+  }
+  write()
+  const world = new World()
+  world.getBlock = p => {
+    const name = blocks.get(p.floored().toString()) || (p.y < 64 ? 'stone' : 'air')
+    return { position: p.floored(), name, boundingBox: name === 'air' ? 'empty' : 'block', shapes: name === 'air' ? [] : shape }
+  }
+  const items = () => Object.keys(bag).filter(k => bag[k]).map(name => ({ name, count: bag[name] }))
+  let ore = 0, input = 0, fuel = 0, output = 0, opens = 0, heat = 0
+  function advance(ms) {
+    now += ms
+    if (input && fuel) {
+      heat += ms
+      while (input && heat >= 10000) {
+        heat -= 10000
+        input--
+        output++
+        if (input === 4 || !input) fuel--
+      }
+    }
+  }
+  const bot = Object.assign(new EventEmitter(), { username: 'solo', version: '1.21.6', registry: mc,
+    game: { dimension: 'overworld', minY: -64, height: 384 }, health: 20, food: 20, time: { timeOfDay: 6000 },
+    entity: { position: v(-3.5,64,.5) }, inventory: { items }, world, findBlocks: () => [], canDigBlock: () => true,
+    dig(b) {
+      blocks.delete(b.position.toString())
+      const k = ({ stone: 'cobblestone', coal_ore: 'coal' })[b.name] || b.name
+      bag[k] = (bag[k] || 0) + 1
+    },
+    recipesFor: id => Recipe.find(id),
+    craft(r) { for (const d of r.delta) { const k = mc.items[d.id].name; bag[k] = (bag[k] || 0) + d.count } },
+    equip(it) { bot.heldItem = it },
+    placeBlock(b, face) {
+      const p = b.position.plus(face)
+      assert.equal(world.getBlock(p).name, 'air')
+      assert.ok(!placed.has(p.toString()))
+      blocks.set(p.toString(), bot.heldItem.name)
+      bag[bot.heldItem.name]--
+      placed.add(p.toString())
+    },
+    lookAt() { bot.entity.pitch = Math.PI / 2 },
+    openFurnace: () => ({
+      inputItem: () => input && { name: 'sand', count: input }, fuelItem: () => fuel && { name: 'coal', count: fuel },
+      outputItem: () => output && { name: 'glass', count: output },
+      putInput(id, m, n) { bag.sand -= n; input += n },
+      putFuel(id, m, n) { bag.coal -= n; fuel += n },
+      takeOutput() { bag.glass = (bag.glass || 0) + output; output = 0 },
+      close() {}
+    }),
+    openContainer() {
+      opens++
+      return { inventoryStart: 27, containerItems: () => [{ name: 'raw_iron', count: ore }],
+        deposit() { bag.raw_iron--; ore++ }, close() {} }
+    }
+  })
+  const S = { bot, v, goals, items, eye: () => bot.entity.position.offset(0,1.62,0), block: world.getBlock,
+    hostilesNear: () => [], foodPoints: () => 20, freeSlots: () => 10, aborted: () => false, isNight: () => false,
+    equipFor: () => true, noDigAt: () => false, check() {}, progress() {}, isAbort: () => false,
+    count: name => bag[name] || 0, canSee: b => world.raycast(S.eye(), b.position.offset(.5,.5,.5).minus(S.eye()).normalize(), 5)?.position.equals(b.position),
+    wait: advance, goto(g,o) {
+      assert.equal(o.escalate, false)
+      assert.equal(o.dig, false)
+      bot.entity.position = v(g.x+.5,g.y,g.z+.5)
+      return { ok: true }
+    } }
+  const r = { bag, bot, S, placed, permit, write, put, opens: () => opens, input: () => input,
+    restart() {
+      const M = {}, log = () => {}
+      const G = r.G = require('../brain/autopilot/goals')(S, M, api, log)
+      try { require('../brain/autopilot/plan')(G, S, M, api, log) } finally { G.dispose() }
+      r.X = G.projects
+      r.step = G.steps.find(s => s.id === 'project-solo')
+      assert.ok(r.step)
+      // Keep production ordering, picker and step bookkeeping. Other chores are satisfied.
+      for (const s of G.steps) if (s !== r.step) s.need = () => false
+      G.onStepEnd = e => { r.event = e }
+    },
+    async next() {
+      r.G.cool = {}
+      assert.equal(r.G.pick()?.id, 'project-solo', JSON.stringify(r.X.status()))
+      await r.G.step()
+      assert.equal(r.event.out, 'ok', r.event.why)
+    } }
+  r.restart()
+  assert.ok(r.X.begin(root, { physical: true, site: permit.site }).ok)
+  assert.equal(r.step.need(), false)
+  for (const k of mine ? ['build-mining-base','build-storage-room'] : ['build-observatory']) assert.ok(r.X.grant(root,k,'fixture').ok)
+  return r
+}
+
+test('solo observatory from surface resources, restart in furnace and mid-roof, obstructed then clear view', async t => {
+  const r = rig(t)
+  for (let i = 0; i < 80 && !r.input(); i++) await r.next()
+  assert.equal(r.input(), 12)
+  r.restart()
+  for (let i = 0; i < 45 && r.placed.size < 11; i++) await r.next()
+  assert.equal(r.placed.size, 11)
+  r.restart()
+  assert.equal(r.X.status().nodes.glass.want, r.bag.glass)
+  for (let i = 11; i < 60; i++) await r.next()
+  assert.equal(r.placed.size, 60)
+  r.put([2,90,2], 'stone')
+  await r.next()
+  assert.equal(r.X.status().projects[0].state, 'broken')
+  r.put([2,90,2], 'air')
+  r.bot.entity.pitch = 0
+  const look = r.bot.lookAt
+  r.bot.lookAt = () => {}
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /looking up/)
+  r.bot.lookAt = look
+  await r.next()
+  const st = r.X.status()
+  assert.equal(st.projects[0].status, 'done')
+  assert.equal(st.receipt.got, 1)
+  assert.equal(st.receipt.liveMs, 10000)
+  assert.equal(r.step.need(), false)
+})
+
+test('mining base crafts and places its own storage, reopens it to verify ore', async t => {
+  const r = rig(t, 'mining-base')
+  for (let i = 0; i < 70 && r.placed.size < 29; i++) await r.next()
+  assert.equal(r.placed.size, 29)
+  const wait = r.S.wait
+  r.S.wait = ms => { wait(ms); if (ms === 1000) r.bot.food = 2 }
+  assert.equal(await r.step.run(), false)
+  assert.equal(r.X.status().projects[0].state, 'warming')
+  assert.equal(r.bag.raw_iron, 0)
+  r.S.wait = wait
+  wait(86400000)
+  r.bot.food = 20
+  r.restart()
+  await r.next()
+  assert.equal(r.X.status().receipt.liveMs, 10000)
+  assert.equal(r.X.status().projects[0].status, 'done')
+  assert.equal(r.opens(), 4)
+  assert.equal(r.bag.raw_iron, 0)
+})
+
+
+test('off, shadow, wrong site, wrong world, revoked permission, hunger, night and free time all yield', async t => {
+  const r = rig(t)
+  assert.ok(r.step.need())
+  process.env.AUTOPILOT_PROJECT_EXECUTE = 'off'
+  assert.equal(r.step.need(), false)
+  process.env.AUTOPILOT_PROJECT_EXECUTE = 'on'
+  r.X.setMode('shadow')
+  assert.equal(r.step.need(), false)
+  r.X.setMode('on')
+  for (const [key, value] of [['site',[1,64,0]],['world','elsewhere'],['player','someone'],['status','denied']]) {
+    const old = r.permit[key]
+    r.permit[key] = value
+    r.write()
+    assert.equal(r.step.need(), false)
+    r.permit[key] = old
+    r.write()
+  }
+  r.bot.food = 4
+  assert.equal(r.step.need(), false)
+  r.bot.food = 20
+  r.bot.time.timeOfDay = 14000
+  assert.equal(r.step.need(), false)
+  r.bot.time.timeOfDay = 6000
+  const whimsy = r.G.steps.find(s => s.id === 'whimsy')
+  whimsy.need = () => true
+  assert.equal(r.G.pick().id, 'whimsy')
+  assert.equal(r.step.need(), false)
+  whimsy.need = () => false
+  r.G.steps.find(s => s.id === 'eat').need = () => true
+  assert.equal(r.G.pick().id, 'eat')
+  const go = r.S.goto
+  r.S.goto = async (...args) => {
+    const out = await go(...args)
+    r.X.revoke('observatory','build-observatory')
+    return out
+  }
+  assert.equal(await r.step.run(), false)
+  assert.equal(r.bag.oak_log, undefined)
+  assert.equal(r.step.need(), false)
+})
+
+test('a higher-priority hold survives crafting and a false craft result cannot pass', async t => {
+  const r = rig(t)
+  r.bag.oak_log = 1
+  assert.ok(r.X.addSpec({ id: 'prior', priority: 9, root: 'hut', nodes: [
+    { id: 'hut', kind: 'build', done: { k: 'structure', id: 'hut' }, consumes: { oak_log: 1 }, needs: [] }
+  ] }).ok)
+  assert.equal(r.X.reserved().oak_log, 1)
+  await r.next()
+  assert.equal(r.bag.oak_log, 2)
+  const craft = r.bot.craft
+  r.bot.craft = () => true
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /craft delta/)
+  r.bot.craft = craft
+  await r.next()
+  assert.equal(r.bag.oak_log, 1)
+  assert.equal(r.bag.oak_planks, 4)
+})
+
+test('a hidden supply, occupied plot, foreign furnace and unacknowledged placement stop work', async t => {
+  const r = rig(t)
+  const see = r.S.canSee
+  r.S.canSee = () => false
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /no visible/)
+  r.S.canSee = see
+  r.put([2,66,5], 'barrel')
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /occupied/)
+  r.put([2,66,5], 'air')
+  Object.assign(r.bag, { oak_planks: 8, cobblestone: 40, sand: 12, coal: 2 })
+  let closed = false
+  r.bot.openFurnace = () => ({ inputItem: () => ({ name: 'raw_iron' }), fuelItem: () => null,
+    outputItem: () => null, close() { closed = true } })
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /foreign/)
+  assert.ok(closed)
+  r.bag.glass = 12
+  r.bot.placeBlock = () => true
+  assert.equal(await r.step.run(), false)
+  assert.match(r.G.stepWhy, /placement delta/)
+  assert.equal(r.placed.size, 0)
+})
+
+test('lost deposit acknowledgement survives restart without spending a second ore', async t => {
+  const r = rig(t, 'mining-base')
+  r.bag.raw_iron = 2
+  for (let i = 0; i < 70 && r.placed.size < 29; i++) await r.next()
+  const open = r.bot.openContainer
+  r.bot.openContainer = () => {
+    const w = open()
+    const deposit = w.deposit
+    w.deposit = () => { deposit(); throw Error('disconnected after transfer') }
+    return w
+  }
+  assert.equal(await r.step.run(), false)
+  assert.equal(r.bag.raw_iron, 1)
+  r.bot.openContainer = open
+  r.restart()
+  assert.equal(r.X.status().receipt.pending, true)
+  r.bag.raw_iron = 2
+  assert.equal(await r.step.run(), false, 'inconsistent counts cannot confirm or repeat a deposit')
+  assert.equal(r.bag.raw_iron, 2)
+  r.bag.raw_iron = 1
+  await r.next()
+  assert.equal(r.X.status().projects[0].status, 'done')
+  assert.equal(r.bag.raw_iron, 1)
+})

@@ -54,7 +54,7 @@ function validPred(p, depth = 0) {
 function targetOf(g, node, p, ctx) {
   if (p.gte !== 'auto') return p.gte
   let sum = 0
-  for (const d of dependentsOf(g, node.id)) if (ctx.live.has(d.id) && !ctx.done.has(d.id)) sum += Math.ceil(((d.consumes && d.consumes[p.item]) || 0) * (ctx.frac[d.id] != null ? ctx.frac[d.id] : 1))
+  for (const d of dependentsOf(g, node.id)) if (ctx.live.has(d.id) && !ctx.done.has(d.id)) sum += ctx.remaining?.[d.id]?.[p.item] ?? Math.ceil(((d.consumes && d.consumes[p.item]) || 0) * (ctx.frac[d.id] != null ? ctx.frac[d.id] : 1))
   return sum
 }
 // -> { met, have, want }. A probe that cannot answer makes the predicate unmet and never throws.
@@ -273,7 +273,7 @@ function allocate(g, bag, opt = {}) {
       const own = {}
       for (const [item, q] of Object.entries(n.consumes || {})) {
         if (!q) continue
-        const want = Math.ceil(q * (opt.frac && opt.frac[id] != null ? opt.frac[id] : 1))     // a build that is part way holds only what it has not placed yet
+        const want = opt.remaining?.[id]?.[item] ?? Math.ceil(q * (opt.frac && opt.frac[id] != null ? opt.frac[id] : 1))     // a build that is part way holds only what it has not placed yet
         if (!want) continue
         const give = Math.min(want, Math.max(0, left[item] || 0))
         left[item] = (left[item] || 0) - give
@@ -309,22 +309,23 @@ function evaluate(g, probe, opt = {}) {
   const visit = (id) => { if (seen.has(id) || !g.nodes[id]) return; seen.add(id); for (const n of g.nodes[id].needs) visit(n); order.push(id) }
   for (const p of projects) visit(p.root)
   // what a part-built node has not placed yet (its share of the material still to come), before any predicate is read
-  const frac = {}
+  const frac = {}, remaining = {}
   for (const id of order) {
     const n = g.nodes[id]
     if (n.kind !== 'build' && n.kind !== 'facility') continue
     const st = n.kind === 'facility' ? (probe.facility(id) || {}).structure : probe.structure(id)
+    if (st?.remaining) remaining[id] = st.remaining
     if (st && st.state === 'complete') frac[id] = 0
     else if (st && isNum(st.pct)) frac[id] = Math.max(0, 1 - st.pct / 100)
   }
   // dependents first: a shared stock's 'auto' target depends on which of its dependents are already done
-  const ctx = { live, done, frac }
+  const ctx = { live, done, frac, remaining }
   for (const id of [...order].reverse()) { const n = g.nodes[id], r = evalPred(g, n, n.done, probe, ctx, env); detail[id] = r; if (r.met) done.add(id) }
   // a prerequisite is NEEDED only while something unfinished above it needs it: finished work upstream never asks to run again
   const needed = new Set()
   for (const p of projects) if (!done.has(p.root)) needed.add(p.root)
   for (const id of [...order].reverse()) if (needed.has(id)) for (const x of g.nodes[id].needs) if (!done.has(x)) needed.add(x)
-  const alloc = allocate(g, opt.bag || {}, { done, frac })
+  const alloc = allocate(g, opt.bag || {}, { done, frac, remaining })
   const stuckStates = new Set(['blocked', 'awaiting-approval', 'broken', 'warming', 'unmeasured'])
   const approvalOf = (n) => {
     const owner = projects.find(p => p.approved[n.approval.key] && closure(g, p.root).includes(n.id))
