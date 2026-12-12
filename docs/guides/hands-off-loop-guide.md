@@ -155,6 +155,7 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 25. **Try to fool the test before trusting a win.** Give it a policy that suppresses one symptom and one that stops working altogether. Require both to fail. Vary restart timing around expiry and measure successful recovery as well as wasted work.
 26. **Separate a reason to try from evidence of progress.** Let a weak signal prompt a bounded probe. Record failed probes across restarts and require stronger evidence before resetting the failure history.
 27. **Trace the action that actually ran.** Record the selected step, nested calls, observed outcome and final classification together. Test changed labels with unchanged evidence, then changed evidence with the same label.
+28. **Test what survives abrupt exit.** Interrupt after confirmation and reopen the log from a fresh process. Compare recorded actions by type with an independent count. Keep a missing observation unknown even when the final state looks right.
 
 ## What went wrong
 
@@ -162,6 +163,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| Both [restart controls](../OFFLINE-PROJECT-456-LEDGER.md) passed with one missing roof placement each. | The actor could exit with confirmed events still in its five-second queue. | Append pending rows when a new placement is confirmed. Both repeats retained the first plank. | Verify the action record separately from the final result. |
 | Two [completed builds](../OFFLINE-PROJECT-456-MOVEMENT.md) triggered high oscillation flags. | Every cell had a preferred position. Following them in order repeatedly crossed the same room. | Recheck reach and visibility from the current position and group dependent actions by side. Both repeats passed, though a failed placement check delayed one. | Measure travel and completed work together. Report recovery time separately because less travel need not mean faster completion. |
 | In the [solo trials](../OFFLINE-PROJECT-456-FIELD-TRIALS.md), a restarted builder placed another block, then routine work spent its materials and mined outside the permit. | Priority affected the next choice only while the project was eligible. | In simulation, keep restrictions through cooldown and reload, check the actual recipe and recheck the shortage before digging. Server validation remains open. | Test competing work during the gaps between successful actions. Include a control where the same action has surplus to spend. |
 | In [#446](../OFFLINE-IRON-446-RECOVERY.md) a repaired ladder was followed by a failed drop and two long waits at the entrance. | Being in the right cell still permits contact with an edge. Two such positions reproduced the stalls offline. | Short movement pulses released both simulated contacts. An unchanged jam yielded to other work. World validation remains open. | Check progress and arrival separately. A successful repair proves only the repair. |
