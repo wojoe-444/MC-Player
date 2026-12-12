@@ -132,8 +132,7 @@ Existing suites that cover the hooks still pass: `nav.*`, `ladders`, `reach`, `w
   First real check: `BOT_ROUTES=shadow` on the offline bed, then compare `nav.travel.status().decision` (`considered`, `notRecurring`, `noRoute`, `shadow`) with the dig counts of the same scenarios.
 * **Graph density is unmeasured.** Nodes are journey ends merged within 8 blocks; a later journey that crosses an earlier line does not split it. Autopilot trips may be too scattered to join into routes. If that is
   so, the fix is junction detection (split a stored line where another walk crosses it), not a larger merge radius.
-* **Not in the offline runner's manifest.** `BOT_ROUTES` and `BOT_TRAVELNET` should be added to `experimentFlags` in `tools/offline/lib/manifest.js` so a run records them. Left out on purpose: the offline runner is changed
-  concurrently (issue instruction). One line each.
+* Offline runs record the BOT_ROUTES and BOT_TRAVELNET environment overrides in the profile and cache key.
 * **Nothing drives a multi-day trip or a return yet.** `planReturn`, `itinerary` and `resumePlan` are tested functions on `api.nav.travel`; no mission, expedition or step calls them (`goals.js`, `missions.js` and `skills.js` were off
   limits as concurrent work). The only wired decision is the dig-versus-route one in `reach.js`. Wiring "return before night" into the expedition code (#444 / #479) is the next step.
 * **Camps:** the node, the arrival check (`camp.js`) and the shelter notion inside the network exist; the camp builder, the camp blueprint, the kit manager, the Xaero "Camps" set and the link to `brain/safety/shelter.js`

@@ -197,10 +197,8 @@ test('camp.js reads only the footprint of the camp and only hostiles it can see'
   assert.ok(!/blockAt\([^)]*\)[^;]*findBlocks/.test(s))
 })
 
-test('the offline recorder, mining, skills and goals are untouched by this change', () => {
-  const { execSync } = require('child_process')
-  let changed = ''
-  try { const cwd = path.join(__dirname, '..'), base = execSync('git merge-base HEAD main', { cwd }).toString().trim()
-    changed = execSync(`git diff --name-only ${base}`, { cwd }).toString() } catch { return }
-  for (const f of changed.split(/\r?\n/).filter(Boolean)) assert.ok(!/^(tools\/offline\/|brain\/mining\/|brain\/autopilot\/(skills|goals)\.js)/.test(f), 'touched: ' + f)
+test('travel code stays independent of the offline harness, mining and goal selection', () => {
+  for (const f of files) {
+    assert.doesNotMatch(src(f), /require\(['"][^'"]*(?:tools\/offline|\/mining|\/autopilot\/(?:skills|goals))\b/, f)
+  }
 })

@@ -116,6 +116,11 @@ test('manifest: the conditions pair a baseline with a candidate; every other inp
   const other = M.runManifest({ ...base, code: { commit: 'b'.repeat(40), label: 'y' } })
   assert.strictEqual(other.conditionKey, m.conditionKey, 'another commit, the same initial conditions'); assert.notStrictEqual(other.runKey, m.runKey)
   const keyOf = (o) => M.runManifest({ ...base, ...o }).runKey
+  for (const key of ['BOT_ROUTES', 'BOT_TRAVELNET', 'BRAIN_SKILLLEARN']) {
+    const flags = M.experimentFlags({ [key]: '0' })
+    assert.deepStrictEqual(flags, { [key]: '0' })
+    assert.notStrictEqual(keyOf({ profile: { ...base.profile, flags } }), m.runKey)
+  }
   const withMissions = M.experimentFlags({ AUTOPILOT_MISSIONS: '1', UNRELATED: 'ignored' })
   assert.deepStrictEqual(withMissions, { AUTOPILOT_MISSIONS: '1' })
   assert.notStrictEqual(keyOf({ profile: { ...base.profile, flags: withMissions } }), m.runKey)

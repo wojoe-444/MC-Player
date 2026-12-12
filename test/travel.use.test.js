@@ -196,3 +196,14 @@ test('stairs: the verified route climbs a ridge and comes down the other side, w
     assert.ok(Math.hypot(r.bot.entity.position.x - 40.5, r.bot.entity.position.z - 0.5) < 1.5)
   } finally { r.close() }
 })
+
+test('without a daylight reading a recurring obstacle cannot trigger a detour', async () => {
+  const r = await rigWith(wall, { mode: 'on', walkTwice: [DETOUR], tod: null })
+  try {
+    r.travel.net.noteObstacle({ from: { x: 0.5, y: 64, z: 0.5 }, to: { x: 40.5, y: 64, z: 0.5 } })
+    const res = await r.run(GOAL(), { maxTicks: 4500 })
+    assert.equal(res.ok, true)
+    assert.equal(r.travel.use.status().missing, 1)
+    assert.equal(r.follows.length, 0)
+  } finally { r.close() }
+})

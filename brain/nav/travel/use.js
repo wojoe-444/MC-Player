@@ -37,14 +37,23 @@ function createUse({ net, nav, bot, goals, now = Date.now, log = () => {}, cfg =
     const hits = net.noteObstacle({ from, to, err: plain && plain.err })
     if (hits < C.minHits) { stats.notRecurring++; set('first time: the normal way', { hits }); return null }
     if (net.obstacleCool(from, to) > 0) { stats.cooling++; set('cooling down after two failed routes'); return null }
-    const clock = tod()
-    const hz = hazards()
-    const bg = bag()
-    let r = P.route(net, from, to, { bag: bg, supplies: bg !== undefined, hazards: hz })
-    if (!r.ok) { if (r.err === 'missing supplies') { stats.missing++; set('missing supplies', { missing: r.missing }) } else { stats.noRoute++; set('no verified route: ' + r.err) } return null }
-    if (!r.legs.length) { stats.noRoute++; set('the network has nothing between here and there'); return null }
-    if (r.legs.some(l => l.seg.mode === 'boat') && !boat()) { stats.noRoute++; set('the route needs a boat and there is no boat driver'); return null }
-    if (clock != null && clock + r.totals.worst + C.margin > P.SAFE_END) { stats.late++; set('too late in the day for that route', { clock, worst: r.totals.worst }); return null }
+    // A failed walk may consume supplies or leave too little daylight for a longer detour.
+    function planFrom(position, exclude) {
+      const clock = tod(), inventory = bag()
+      if (!Number.isFinite(clock) || !inventory) { stats.missing++; set('unknown daylight or inventory'); return null }
+      const route = P.route(net, position, to, { bag: inventory, supplies: true, hazards: hazards(), exclude })
+      if (!route.ok) {
+        if (route.err === 'missing supplies') { stats.missing++; set('missing supplies', { missing: route.missing }) }
+        else { stats.noRoute++; set('no verified route: ' + route.err) }
+        return null
+      }
+      if (!route.legs.length) { stats.noRoute++; set('the network has nothing between here and there'); return null }
+      if (route.legs.some(l => l.seg.mode === 'boat') && !boat()) { stats.noRoute++; set('the route needs a boat and there is no boat driver'); return null }
+      if (clock + route.totals.worst + C.margin > P.SAFE_END) { stats.late++; set('too late in the day for that route', { clock, worst: route.totals.worst }); return null }
+      return route
+    }
+    let r = planFrom(from)
+    if (!r) return null
     if (m === 'shadow') { stats.shadow++; set('shadow: would walk the verified route', { legs: r.legs.map(l => l.seg.id), ticks: r.totals.ticks, reliability: r.totals.reliability }); log(`travel: shadow: would prefer ${r.legs.length} verified leg(s) to "${label}" (${r.totals.ticks} ticks, reliability ${r.totals.reliability}) over digging`); return null }
 
     stats.tried++
@@ -62,8 +71,8 @@ function createUse({ net, nav, bot, goals, now = Date.now, log = () => {}, cfg =
       tried.add(res.failed)
       if (attempt >= C.maxReplans) break
       stats.replans++
-      r = P.route(net, bot.entity.position, to, { bag: bg, supplies: bg !== undefined, hazards: hz, exclude: tried })
-      if (!r.ok || !r.legs.length) { r = null; break }
+      r = planFrom(bot.entity.position, tried)
+      if (!r) break
       log(`travel: ${res.failed} failed (${res.why}); replanned over ${r.legs.length} other leg(s)`)
     }
     if (failure) {
