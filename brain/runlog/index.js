@@ -6,9 +6,13 @@
 //   brain/state/runlog/steps.jsonl     one line per autopilot step change: { t, day, step, prev, x, y, z, hp, held }  (rotated at 2 MB)
 //   brain/state/runlog/step-loops.json { pairs: { "A|B": { count, ys: [y of each 4-run], last } }, since }  A,B,A,B within 10 min = a step ping-pong
 //                                      (the planner's own loop detector only sees A,A,A,A; ladder bobbing is the expected A,B,A,B)
+//   bot._runInfo.trace             the contract recorder (brain/contracts, brain/INTERFACE.md section 15): observe / decide / start / outcome, never throws
+//   brain/state/runlog/trace.jsonl     one contract record per line, rotated at 2 MB (off with BRAIN_TRACE=off, a brain/state/trace-off file, or profile.json trace.enabled=false)
 const fs = require('fs')
 const path = require('path')
 const { execFileSync } = require('child_process')
+const { createTraceRecorder } = require('./trace')
+const C = require('../contracts')
 
 const ROOT = path.join(__dirname, '..', '..')
 const COMMIT_TTL_MS = 60000, LOOP_WINDOW_MS = 10 * 60000, ROTATE_BYTES = 2 * 1024 * 1024, MAX_YS = 20
@@ -82,6 +86,24 @@ module.exports = function register(api) {
     } catch { /* a log is a nicety */ }
   }
 
+  // contract recorder. Off switch (checked every 5 s, so a flag file works without a restart): BRAIN_TRACE=off, brain/state/trace-off, profile.json "trace": { "enabled": false }
+  let onAt = 0, onVal = true
+  const traceEnabled = () => {
+    const t = now(); if (t - onAt < 5000) return onVal
+    onAt = t
+    let v = process.env.BRAIN_TRACE !== 'off' && !fs.existsSync(api.statePath('trace-off'))
+    if (v) { try { const p = JSON.parse(fs.readFileSync((api.profile && api.profile.file) || api.statePath('profile.json'), 'utf8')); if (p && p.trace && p.trace.enabled === false) v = false } catch { /* no profile */ } }
+    return (onVal = v)
+  }
+  const trace = createTraceRecorder({ dir, now, enabled: traceEnabled, limits: api.traceLimits, botName: bot.username || null, log: api.log || undefined })
+  // A step change is a decision by the autopilot: it opens a chain (what the bot saw, the step it picked). brain/journal closes it with G.onStepEnd; a step that never reports an end is closed as superseded.
+  function traceStep(step, row) {
+    if (trace.findOpen({ action: step, by: 'runlog' })) return                 // the same step again: a reloaded module re-reading G.lastStep, not a new decision
+    for (const o of trace.open()) if (o.by === 'runlog' && o.action !== step) trace.outcome(o.cid, { status: 'unknown', verified: 'none', action: o.action, why: 'superseded by ' + step })
+    const cid = trace.observe({ source: 'runlog', facts: C.adapters.factsFromStepRow(row) })
+    if (cid) trace.decide(cid, { by: 'runlog', action: step, planner: 'unknown', why: row.prev ? 'after ' + row.prev : undefined })
+  }
+
   const loops = createLoopTracker()
   let saveSoon = null
   function writeLoops() { saveSoon = null; try { fs.writeFileSync(loopsFile, JSON.stringify({ since, savedAt: now(), commit: cached, pairs: loops.pairs }, null, 1)) } catch {} }
@@ -93,6 +115,7 @@ module.exports = function register(api) {
     const row = { t, day: day(), step, prev: prevStep, x: p ? Math.floor(p.x) : null, y: p ? +p.y.toFixed(1) : null, z: p ? Math.floor(p.z) : null, hp: bot.health, held: bot.heldItem ? bot.heldItem.name : '' }
     prevStep = step
     append(stepsFile, row)
+    try { traceStep(step, row) } catch { /* observer */ }
     const loop = loops.note(step, t, row.y)
     if (loop) {
       if (api.log) api.log('runlog', `step ping-pong ${loop.a} <-> ${loop.b} at y ${loop.ys.join(', ')}`)
@@ -112,7 +135,7 @@ module.exports = function register(api) {
   }
   let hookedG = null
 
-  bot._runInfo = { v: 1, commit, dayCommits }
+  bot._runInfo = { v: 1, commit, dayCommits, trace }
   return {
     name: 'runlog',
     start() {
@@ -125,9 +148,10 @@ module.exports = function register(api) {
       clearInterval(hookTimer); clearInterval(commitTimer)
       if (hookedG) { try { Object.defineProperty(hookedG, 'lastStep', { configurable: true, enumerable: true, writable: true, value: stepValue }) } catch {} hookedG = null; hooked = false }
       if (saveSoon) { clearTimeout(saveSoon); writeLoops() }
+      try { trace.flush() } catch {}
       if (bot._runInfo && bot._runInfo.v === 1) delete bot._runInfo
     },
-    status() { return { commit: cached, steps: prevStep, loops: Object.fromEntries(Object.entries(loops.pairs).map(([k, v]) => [k, v.count])) } },
+    status() { return { commit: cached, steps: prevStep, trace: trace.status(), loops: Object.fromEntries(Object.entries(loops.pairs).map(([k, v]) => [k, v.count])) } },
     _tick: { onStep, hook, commit, loops }
   }
 }

@@ -1,6 +1,7 @@
 // brain/journal/parse: the pure parts of the journal (no bot, no clock, no files). Each function turns one row of an existing log into one journal event,
 // or null when the row carries nothing worth keeping. The event shape is in brain/journal/README.md.
 'use strict'
+const C = require('../contracts')
 
 const iso = (t) => { const d = new Date(t); return Number.isFinite(d.getTime()) ? d.toISOString() : null }
 const cut = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s }
@@ -117,6 +118,16 @@ function gateEvents(recent, sinceT = 0) {
     return ev
   })
 }
+// brain/state/runlog/trace.jsonl row (a contract record, brain/contracts) -> one journal event { k: 'trace', ...record }. A record that is malformed, of a newer version or of a kind this
+// code does not know is not kept (the caller counts it): the trace file stays the full record, the journal keeps only what it can read.
+// Salient: an outcome that failed, an interruption that was not an ordinary preemption.
+function traceEvent(row) {
+  const r = C.read(row)
+  if (!r.rec) return { skipped: r.status }
+  const e = { ...r.rec, k: 'trace' }
+  if (e.ev === 'outcome' && e.status === 'failure') e.sal = 1
+  return { event: e }
+}
 // the shared registry { worlds: { key: { rooms: [{ id, type }], shafts: [{ id }] } } } -> the set of things the bots have registered
 function registryIds(reg) {
   const out = []
@@ -127,4 +138,4 @@ function registryIds(reg) {
   return out.sort()
 }
 
-module.exports = { splitLessons, lessonEvent, stepEvent, commitEvent, flagEvent, itemEvents, gateEvents, registryIds, iso, cut, ITEM_BUCKET_MS }
+module.exports = { traceEvent, splitLessons, lessonEvent, stepEvent, commitEvent, flagEvent, itemEvents, gateEvents, registryIds, iso, cut, ITEM_BUCKET_MS }

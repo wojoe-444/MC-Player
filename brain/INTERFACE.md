@@ -274,3 +274,71 @@ goals = step ids in `goals.js`/`plan.js`). A new planner action or goal step sho
 `brain/graph.js` `createGraph({ name, nodes, edges, file })` writes down what ONE job does as a state graph, exports it in the Behavior tab's contract (`brain/state/behavior-tree.json`)
 and runs inside that job's scheduler task (`g.run(ctx)`: `ctx.checkpoint()` between states, a resumed task continues in its node). It never submits tasks and has no priority: a graph is
 not another arbiter. mineflayer-statemachine graphs (plugin-eval) export through the same contract.
+
+## 15. Contracts: observation, decision, skill, outcome (v1; issue #441, roadmap #439)
+
+`brain/contracts/` is a **library** (no bot, no clock, no files; like `los.js`, not a module folder) that defines one record format and who owns which part of it.
+`bot._runInfo.trace` (brain/runlog) is the one writer; `brain/journal` is the reader that files them by day. Nothing here changes how the bot plays: the recorder observes.
+
+```
+observation  ->  decision  ->  (skill)  ->  outcome          every record of one chain shares a cid, e.g. c-mxjpm1za-3
+```
+
+One record is one JSON line `{ v, ev, cid, at, ...fields }` (`v` = contract version, `ev` = kind, `cid` = correlation id, `at` = ISO UTC; the recorder adds `n`, `ep`, `bot`). The kinds and their fields are JSDoc in `brain/contracts/schema.js`:
+
+| `ev` | who writes it | fields (required first) | meaning |
+|---|---|---|---|
+| `observation` | perception | `source`; `facts` (small flat object: `pos`, `hp`, `held`, ...) | what was seen |
+| `decision` | executive | `by`, `action`; `goal`, `args`, `why`, `planner`, `resumes` | what was chosen. `why` is one short sentence from code or a model's *answer* |
+| `skill` | body | `skill`; `skillV`, `args`, `expect` | a skill started; `expect` is the prediction an outcome is judged against |
+| `outcome` | body, then learning | `status` (`success` `failure` `partial` `aborted` `unknown`); `verified` (`none` `self` `checked`), `ms`, `evidence`, `why`, `action` | how it ended. `self` = the code that acted said so; `checked` = a post-condition was read from the world afterwards. Only `checked` counts as proof |
+
+`SkillSpec` (a skill's static description: `id`, `version`, `requires`, `predicts`, `verifies`) is a JSDoc type in `schema.js` for #443; it is not a record.
+
+### Who owns what
+
+| layer | modules today | writes | reads |
+|---|---|---|---|
+| perception | `senses`, `telemetry`, `difficulty`, `los.js`, `runlog` (adapter) | `observation` | the world |
+| memory | `journal`, `memory`, `bases`, `ledger` | nothing into a chain (it files and summarises) | all records; `journal` day files and rollup (`trace` section) |
+| executive | `autopilot`, `pilot`, `router`, `roadmap`, the scheduler | `decision` (and, from #458, goals, candidates, selection) | observations, memory |
+| body | `nav`, `mining`, `crafting`, `build`, `routines`, the skills in `autopilot/skills.js` | `skill`, `outcome` | decisions |
+| social | `chat`, `router`, `villagers` | an `observation` that a person asked for something, **never the text** | - |
+| safety | `safety`, `combat`, `breath`, reflexes | interruptions (#458); they never wait for the trace and are never gated by it | - |
+| learning | `reviewer`, the dream, `outcome` | an `outcome` with `verified: 'checked'` | everything, offline |
+
+Reflexes still beat the scheduler beats the planner (section 0). A contract record can neither give nor take a lease, a priority or a task.
+
+### Writing a record (the recorder: `bot._runInfo.trace`)
+
+```js
+const tr = bot._runInfo && bot._runInfo.trace            // absent when runlog is not loaded: guard it; with the recorder off every call is a no-op that returns null
+const cid = tr && tr.observe({ source: 'senses', facts: { pos: [x, y, z], hp: bot.health } })
+tr && tr.decide(cid, { by: 'autopilot', action: 'iron', goal: 'iron-tools', planner: 'deterministic', why: 'no pickaxe yet' })
+tr && tr.start(cid, { skill: 'mine-iron', skillV: 1, expect: { gain: { raw_iron: 3 } } })
+tr && tr.outcome(cid, { status: 'success', verified: 'checked', evidence: { raw_iron: 3 }, ms: 90000 })
+```
+
+`tr.findOpen({ action, by })` returns the cid of the open chain for an action (how `brain/journal` closes the chain `brain/runlog` opened). Every call returns null instead of throwing.
+A record goes through `contracts.scrub` first: only the declared fields survive; keys that name a credential, a message, chat, a prompt or reasoning are dropped; strings are pattern-redacted and cut;
+a record over 2 KB loses its free-form fields; 120 records a minute and 40 per chain at most. Writers are strict, readers are tolerant: `contracts.read(line)` returns `{ rec, status }` with status
+`ok`, `upgraded`, `malformed`, `invalid`, `unknown-version` or `unknown-ev` and never throws; unreadable records are skipped and counted, not guessed at.
+
+### The one example that runs today (the step chain)
+
+`brain/runlog` turns each autopilot step change into `observation` + `decision` (`by: 'runlog'`, `action` = the step id, the recorder's `findOpen` keeps the chain open).
+`brain/journal`'s `G.onStepEnd` hook closes it through `contracts.adapters.fromStepEnd`: `ok` becomes `success` / `self`, `explore` `partial`, `fail` `error` `timeout` `failure`, `aborted` `parked` `aborted` / `none`.
+A step that never reports an end is closed as `unknown` / `none` ("superseded by <next step>"). So the autopilot gets traces with no change to `autopilot/`. `brain/journal` files each record as `k: 'trace'` and the day rollup has a `trace` section.
+Proof: `test/contracts.test.js`. What it does **not** prove: nothing here checks the world, so every outcome is `self` until #443 adds `verifies`.
+
+### Versioning, migration, rollback
+
+- **Additive changes keep `v: 1`** (a new optional field, a new kind). Old readers skip a kind they do not know (`unknown-ev`) and ignore extra fields. **Anything that renames, removes or changes the meaning of a field** bumps `VERSION` in `schema.js`
+  and adds `MIGRATIONS[oldVersion]` (record -> record of the next version); readers upgrade on read (`contracts.upgrade`). Code that reads a newer `v` than it knows skips the record and counts it.
+- **Incremental adoption**: (1) the library and the step chain (this change); (2) one module at a time starts calling `tr.observe/decide/start/outcome` and drops its private log only when its readers moved;
+  (3) a skill gains `verifies` and its outcome becomes `checked` (#443); (4) required fields are tightened only with a version bump. No module is forced to emit; a module that does not emit is simply absent from the trace.
+- **Hot reload**: a reload of `runlog` or `journal` re-creates the recorder from `runlog/trace-state.json` and keeps open chains (a re-read of the current step does not open a second chain). `brain/contracts/` itself is not a module folder, so a reload does **not** clear it from `require.cache`:
+  a changed contract goes live at the next restart. That is safe because records carry their version.
+- **Rollback**: switch the recorder off without a restart with any one of `BRAIN_TRACE=off`, an empty file `brain/state/trace-off`, or `"trace": { "enabled": false }` in `profile.json` (checked every 5 s; `profile.js` ignores the key, so profiles are unchanged).
+  Reverting the commit is also safe: old code never reads `trace.jsonl`, ignores `k: 'trace'` journal events (the rollup's default branch) and the unknown `trace` key in `journal/state.json`. Delete `brain/state/runlog/trace*` to reclaim the space.
+- **Limits** (`runlog/trace.js` `DEFAULTS`): `trace.jsonl` rotates at 2 MB (`keep` 1 old file). A journal day file past 16 MB already takes salient events only.

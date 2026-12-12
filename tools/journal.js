@@ -56,6 +56,7 @@ function line(e) {
     : k === 'items' ? Object.entries(rest.items).map(([n, c]) => `${n} ${c}`).join(', ')
     : k === 'commit' ? `${rest.commit} ${rest.subject}`
     : k === 'chat' ? `${rest.from}: ${rest.text}`
+    : k === 'trace' ? `${rest.ev} ${rest.cid}${rest.action ? ' ' + rest.action : ''}${rest.status ? ' ' + rest.status + (rest.verified ? '/' + rest.verified : '') : ''}${rest.why ? ' (' + rest.why + ')' : ''}`
     : k === 'note' ? `[${rest.tag}] ${rest.text}`
     : JSON.stringify(rest)
   return `${at.slice(0, 19).replace('T', ' ')} ${sal ? '*' : ' '} ${String(k).padEnd(6)} ${day != null ? `d${day} ` : ''}${body}`
