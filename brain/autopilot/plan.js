@@ -317,7 +317,8 @@ module.exports = function plan(G, S, M, api, log) {
       // no free slot: chopTree stops before it looks at any log, so the walks to the trees below would cut nothing and ban each tree they reach (30 min)
       if (S.freeSlots() <= 1) { why.push(`no free slot for a log (${S.freeSlots()} free)`); G.stepWhy = why.join('; '); return false }
       // plain walks to trees only: an escalating walk to a trunk no plain path reaches digs and bridges for up to two minutes and sits idle (the stall of this step; the wood step did the same in #376)
-      let got = await S.chopTree(12, { ms: 150000, escalate: false })
+      const compareWood = process.env.AUTOPILOT_WOOD_CHOICE === 'on'
+      let got = await S.chopTree(12, { compareWood, ms: 150000, escalate: false })
       let tried = 0, reached = 0, candidates = 0, walkEnds = []
       if (!got) {
         // walk the grove / the trees seen before around home, staying on the surface
@@ -337,7 +338,7 @@ module.exports = function plan(G, S, M, api, log) {
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
           const before = got
-          if (r.ok) got += await S.chopTree(12, { ms: 90000, escalate: false })
+          if (r.ok) got += await S.chopTree(12, { compareWood, ms: 90000, escalate: false })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
           if (got) break
         }

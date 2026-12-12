@@ -120,7 +120,8 @@ module.exports = function makeGoals(S, M, api, log) {
     const units = S.logs() * 4 + S.planks()
     if (units >= 24) return true
     // no pickaxe yet (this step runs only without one): an escalating walk digs the stone in the way by hand, which drops nothing (cannot_harvest) and runs two minutes a log
-    let got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 150000, escalate: false, digTerrain: false })
+    const compareWood = process.env.AUTOPILOT_WOOD_CHOICE === 'on'
+    let got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { compareWood, ms: 150000, escalate: false, digTerrain: false })
     // S.chopTree cuts only the logs it can see from where the bot stands. With none in sight (underground, or the trees behind rock) this step walked nowhere
     // and failed in about 15 ms on every try (work order step-wood, after #409: "no log in sight"). So walk to the nearest loaded log, twice at most, and chop
     // there. A walk that does not reach the tree, or reaches it and cuts nothing, bans the logs within four blocks of it for 30 minutes, so no run repeats it.
@@ -129,7 +130,7 @@ module.exports = function makeGoals(S, M, api, log) {
       const cands = logsToWalkTo(), t = cands[0]
       if (!t) break
       const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
-      if (r && r.ok) got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { ms: 90000, escalate: false, digTerrain: false })
+      if (r && r.ok) got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { compareWood, ms: 90000, escalate: false, digTerrain: false })
       if (!got) {
         for (const p of cands) if (p.distanceTo(t) <= 4) S.ban(`b${p.x},${p.y},${p.z}`, 30 * 60000)
         walks.push(`walk to the log at ${t.x},${t.y},${t.z} ${r && r.ok ? 'reached it and cut none' : 'ended: ' + ((r && (r.err || r.why)) || 'no path')}`)
