@@ -24,7 +24,7 @@ test('settlement neither serves nor queries the fallback viewer, ordinary viewer
   const spawn = src.slice(src.indexOf("bot.once('spawn', () => {\n  setupMovement()"), src.indexOf('// Outgoing chat is queued'))
   const senses = fs.readFileSync(path.join(__dirname, '../brain/senses/index.js'), 'utf8')
   const due = senses.match(/const povDue = (.*)/)[1]
-  for (const [env, expected] of [[{ BOT_SETTLEMENT: fixture.world, VIEWER_PORT: '0' }, []], [{}, [3007]], [{ VIEWER_PORT: '3012' }, [3012]]]) {
+  for (const [env, expected] of [[{ BOT_SETTLEMENT: fixture.world, VIEWER_PORT: '0' }, []], [{ BOT_SETTLEMENT: fixture.world }, []], [{ VIEWER_PORT: '0' }, []], [{}, [3007]], [{ VIEWER_PORT: '3012' }, [3012]]]) {
     const ports = []
     const context = { process: { env }, bot: { once: (_, fn) => fn() }, setupMovement() {}, runs: 0,
       mineflayerViewer: (_, opts) => ports.push(opts.port) }
@@ -32,6 +32,13 @@ test('settlement neither serves nor queries the fallback viewer, ordinary viewer
     assert.deepEqual(ports, expected)
     assert.equal(query, !!expected.length)
   }
+})
+
+test('the offline preload prevents archived bots from opening a fallback viewer', () => {
+  const preload = path.resolve(__dirname, '../tools/bench/offline-preload.js')
+  const code = "if (require('prismarine-viewer').mineflayer) process.exit(1)"
+  require('node:child_process').execFileSync(process.execPath, ['--require', preload, '-e', code],
+    { env: { ...process.env, VIEWER_PORT: '0' } })
 })
 
 test('campaign only, epoch approval, isolated starts, no grant on resume', async t => {

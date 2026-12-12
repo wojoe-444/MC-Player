@@ -41,3 +41,7 @@ Both passed travel, recorded 87 samples each, ended at 20 health and 20 hunger, 
 Smeo's table turn at age 1548 observed placement but failed the final inventory delta check in brain/joint/actions.js. The next attempt verified at 1668 using the prior before-image. One server use and one saved table are consistent with delayed inventory confirmation. No duplicate placement or persistent blocker was observed.
 
 The saved site also contained an empty barrel, one of six glass blocks, water and three untouched grass blocks with air above. Neither player logged another work turn during the observed leisure interval. One outing each cannot establish multi-day behavior. No seeds were used, no wheat was harvested or exchanged, no bread was made and neither player depleted starter beef. There was no deposit to trigger Ozo's planned restart. The intervention list was empty. Restart continuity, resumed state, completed construction and food production remain untested. The result is settlement-awaiting-resume. The short retest exhausts the authorized follow-up.
+
+## Follow-up after the retest
+
+The integrated fix also honors VIEWER_PORT=0 for ordinary offline clients and skips their POV requests. The bench preload suppresses viewer startup when running archived join scripts with port zero. Older archived senses modules can still attempt a local POV query. The bed version includes the preload to distinguish prior runs. These extensions have socket-free regression coverage. The five-minute gameplay result above used b44e1c3.

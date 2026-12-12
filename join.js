@@ -156,9 +156,9 @@ setInterval(() => {
 bot.on('goal_reached', () => { if (!navDynamic) navGoal = null })
 bot.once('spawn', () => {
   setupMovement()
-  // Settlement clients must never open the viewer's wildcard listener.
+  // Zero explicitly disables the viewer for offline and bench clients.
   try {
-    if (mineflayerViewer && !process.env.BOT_SETTLEMENT) {
+    if (mineflayerViewer && !process.env.BOT_SETTLEMENT && process.env.VIEWER_PORT !== '0') {
       const port = Number(process.env.VIEWER_PORT) || 3007
       mineflayerViewer(bot, { port, firstPerson: true, viewDistance: 6 })
       console.log('VIEWER http://localhost:' + port)
