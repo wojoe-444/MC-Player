@@ -122,10 +122,10 @@ class Navigator extends EventEmitter {
 
   applyMovements() {
     const bot = this.bot
+    if (this._dig?.prev && bot.pathfinder.movements !== this._dig.mv) this.leaveDigMode(true)
     if (this.mvHandle) this.mvHandle.restore()
     this.mv = bot.pathfinder.movements
-    this.mvHandle = configure(bot, this.mv, { maxFall: this.cfg.maxFall })
-    this.mv.exclusionAreasStep.push(this.pen.weight)
+    this.mvHandle = configure(bot, this.mv, { maxFall: this.cfg.maxFall, penalty: this.pen.weight })
     this.mvHandle.index.rescan()
     if (this.doors) this.doors.index = this.mvHandle.index
   }
@@ -151,7 +151,7 @@ class Navigator extends EventEmitter {
     const { Movements } = require('mineflayer-pathfinder')
     if (!this._dig) {
       const mv = new Movements(bot)
-      const handle = configure(bot, mv, { maxFall: this.cfg.maxFall, allowParkour: true })
+      const handle = configure(bot, mv, { maxFall: this.cfg.maxFall, allowParkour: true, penalty: this.pen.weight })
       mv.canDig = true
       mv.allow1by1towers = true
       mv.allowParkour = true
@@ -159,8 +159,7 @@ class Navigator extends EventEmitter {
       mv.placeCost = 3
       mv.scafoldingBlocks = SCAFFOLD.map(n => reg.itemsByName[n] && reg.itemsByName[n].id).filter(id => id !== undefined)
       for (const b of reg.blocksArray) if (PROTECTED.test(b.name)) mv.blocksCantBreak.add(b.id)
-      mv.exclusionAreasStep.push(this.pen.weight)
-      mv.exclusionAreasBreak.push((b) => this.reach.breakWeight(b))
+      mv.exclusionAreasBreak.push((b) => this.reach.breakWeight(b, mv))
       this._dig = { mv, handle }
     }
     this._dig.handle.index.rescan()
@@ -172,13 +171,18 @@ class Navigator extends EventEmitter {
   }
   leaveDigMode(force = false) {
     if (!force && (this.digDepth === 0 || --this.digDepth > 0)) return
-    if (!this._dig || !this._dig.prev) return
+    if (!this._dig) return
+    if (force) this.digDepth = 0
     const prev = this._dig.prev
-    this._dig.prev = null
-    this.mv = prev.mv
-    this.mvHandle = prev.handle
-    if (this.doors && this.mvHandle) this.doors.index = this.mvHandle.index
-    try { this.bot.pathfinder.setMovements(this.mv) } catch { /* bot gone */ }
+    if (prev) {
+      this._dig.prev = null
+      this.mv = prev.mv
+      this.mvHandle = prev.handle
+      if (this.doors && this.mvHandle) this.doors.index = this.mvHandle.index
+      if (this.bot.pathfinder.movements === this._dig.mv) {
+        try { this.bot.pathfinder.setMovements(this.mv) } catch { /* bot gone */ }
+      }
+    }
     if (force) { try { this._dig.handle.restore() } catch { /* ignore */ } this._dig = null }
   }
 

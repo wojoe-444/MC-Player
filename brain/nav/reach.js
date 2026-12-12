@@ -172,9 +172,9 @@ class Reach {
   blk(x, y, z) { return this.bot.blockAt(new Vec3(x, y, z)) }
   inProperty(p) { const q = this.cfg.property; return !!q && p.x >= q.x0 && p.x <= q.x1 && p.z >= q.z0 && p.z <= q.z1 && p.y >= q.minY }
   // extra path cost for breaking a block: natural ground on the property (and the base) is the last thing to dig
-  breakWeight(b) {
+  breakWeight(b, movements) {
     if (!b || !b.position) return 0
-    if (this.attachedTo(b)) return 500
+    if (this.attachedTo(b, movements)) return 500
     if (this.inProperty(b.position)) return 40
     return this.inBase(b.position) && NATURAL.test(b.name) ? 10 : 0
   }
@@ -198,10 +198,12 @@ class Reach {
     for (const [dx, dy, dz] of SIX) { const b = this.blk(c.x + dx, c.y + dy, c.z + dz); if (b && b.name === 'lava') return true }
     return false
   }
-  attachedTo(b) {                       // does something hang on this block (a ladder, a torch, a sign ...)? Walter: never dig a ladder's wall.
+  attachedTo(b, movements) {            // does something hang on this block (a ladder, a torch, a sign ...)? Walter: never dig a ladder's wall.
     const p = b.position
     for (const [dx, dy, dz] of SIX) {
-      const n = this.blk(p.x + dx, p.y + dy, p.z + dz)
+      // The dig planner has usually read these neighbors already. Hand digs
+      // always consult the world directly.
+      const n = movements ? movements.getBlock(p, dx, dy, dz) : this.blk(p.x + dx, p.y + dy, p.z + dz)
       if (!n || !ATTACHED.test(n.name)) continue
       const pr = n.getProperties ? n.getProperties() : {}
       if (n.name === 'vine' || n.name === 'scaffolding') return true

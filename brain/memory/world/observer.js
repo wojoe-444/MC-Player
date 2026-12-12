@@ -27,6 +27,26 @@ function fib(n) {                                          // n roughly even dir
   return out
 }
 
+// Air never matches SEEN or intersects a collision ray. Let WorldSync do the
+// traversal, but avoid building full Blocks (biome, light, entity) for air.
+// Keep custom worlds and overrides on their own raycast and block readers.
+let stock
+try {
+  const proto = require('prismarine-world/src/worldsync').prototype
+  stock = { proto, raycast: proto.raycast, getBlock: proto.getBlock, getBlockStateId: proto.getBlockStateId }
+} catch {} // Optional optimization if Mineflayer's dependency is hoisted.
+function sampleView(bot) {
+  const world = bot.world
+  if (!stock || !world || bot.version !== '1.21.6' || Object.getPrototypeOf(world) !== stock.proto ||
+      world.raycast !== stock.raycast || world.getBlock !== stock.getBlock ||
+      !stock.getBlockStateId || world.getBlockStateId !== stock.getBlockStateId ||
+      bot.registry?.blocksByStateId?.[0]?.name !== 'air') return bot
+  return { world: {
+    raycast: stock.raycast,
+    getBlock(p) { return world.getBlockStateId(p) === 0 ? null : world.getBlock(p) }
+  } }
+}
+
 function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log = () => {}, Vec3 = null }) {
   const V = Vec3 || require('vec3').Vec3
   const C = Object.assign({}, DEFAULTS, cfgIn)
@@ -48,7 +68,7 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
   function seeBlock(pos, name, eye, dim, extra) {
     return put(mem.observeBlock({ pos, dim, name, via: 'sight', eye: { x: eye.x, y: eye.y, z: eye.z }, ...extra }))
   }
-  function follow(startPos, startName, eye, dim, seen) {
+  function follow(view, startPos, startName, eye, dim, seen) {
     const cls0 = R.classify(startName); if (!cls0 || cls0.cat === 'fluid') return
     const q = [startPos], tried = new Set([`${startPos.x},${startPos.y},${startPos.z}`]); let n = 0
     while (q.length && n < C.followMax) {
@@ -59,20 +79,20 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
         tried.add(k)
         const b = bot.blockAt(np); if (!b) continue                 // unloaded: nothing to see
         const c = R.classify(b.name); if (!c || c.r !== cls0.r) continue
-        if (!los.blockVisibleFrom(bot, eye, np)) continue           // a neighbour behind the rock stays unknown
+        if (!los.blockVisibleFrom(view, eye, np)) continue           // a neighbour behind the rock stays unknown
         if (!seeBlock(np, b.name, eye, dim)?.ok) continue
         seen.add(k); stats.followed++; n++
         q.push(np); if (n >= C.followMax) break
       }
     }
   }
-  function look(eye, dim, t0) {
+  function look(view, eye, dim, t0) {
     const rot = (spin++ * GOLDEN) % (2 * Math.PI), cr = Math.cos(rot), sr = Math.sin(rot), seen = new Set()
     for (let i = 0; i < dirs.length; i++) {
       if ((i & 15) === 15 && Date.now() - t0 > C.budgetMs) { stats.budgetCuts++; break }
       const d = dirs[i], dx = d[0] * cr - d[2] * sr, dz = d[0] * sr + d[2] * cr
       let hit = null
-      try { hit = bot.world.raycast(eye, new V(dx, d[1], dz), C.range, SEEN) } catch { hit = null }
+      try { hit = view.world.raycast(eye, new V(dx, d[1], dz), C.range, SEEN) } catch { hit = null }
       stats.rays++
       if (!hit || !hit.position) continue
       stats.hits++
@@ -82,16 +102,16 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
       const name = hit.name || (bot.blockAt(hit.position) || {}).name
       if (!R.classify(name)) continue
       if (!seeBlock(hit.position, name, eye, dim)?.ok) continue
-      follow(hit.position, name, eye, dim, seen)
+      follow(view, hit.position, name, eye, dim, seen)
     }
   }
   // known cells in view again: a confirmation, or the news that they are gone
-  function recheck(eye, dim) {
+  function recheck(view, eye, dim) {
     const known = mem.cellsNear(dim, eye, C.range, C.probeMax, (rec) => rec.st === 'p' || now() - rec.t > 60000)
     for (const c of known) {
       const p = new V(c.pos.x, c.pos.y, c.pos.z)
       const b = bot.blockAt(p); if (!b) continue                    // chunk not loaded: leave the belief as it is
-      if (!los.blockVisibleFrom(bot, eye, p)) continue
+      if (!los.blockVisibleFrom(view, eye, p)) continue
       stats.probed++
       seeBlock(p, b.name, eye, dim)
     }
@@ -131,8 +151,9 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
     try {
       mem.breadcrumb(dim, e.position, t)
       track(e.position, t, dim)
-      look(eye, dim, t0)
-      recheck(eye, dim)
+      const view = sampleView(bot)
+      look(view, eye, dim, t0)
+      recheck(view, eye, dim)
       mobs(eye, dim)
     } catch (err) { stats.errors++; stats.lastError = String(err && err.message || err).slice(0, 120); log('world memory sample failed: ' + stats.lastError) }
     return { ms: Date.now() - t0 }

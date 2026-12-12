@@ -67,7 +67,24 @@ function configure(bot, mv, opts = {}) {
 
   // ---- hazard proximity costs (cached; cleared whenever the world changes) ----
   let costCache = new Map()
-  const nameAt = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return b ? b.name : null }
+  // Adjacent hazard checks overlap. Retain only names, never mutable Blocks,
+  // entity costs, break permissions or penalties across expansions.
+  const names = new Map()
+  let expansion
+  function nameAt(x, y, z) {
+    const k = KEY(x, y, z)
+    const cached = names.get(k)
+    if (cached !== undefined) return cached
+    const name = bot.blockAt(new Vec3(x, y, z))?.name ?? null
+    if (names.size >= 60000) names.clear()
+    names.set(k, name)
+    return name
+  }
+  function clearCaches() {
+    names.clear()
+    costCache.clear()
+    expansion?.blocks.clear()
+  }
   function nearCost(x, y, z) {
     const k = KEY(x, y, z)
     let c = costCache.get(k)
@@ -91,7 +108,7 @@ function configure(bot, mv, opts = {}) {
     return c
   }
   const onBlockUpdate = (oldB, newB) => {
-    costCache.clear()
+    clearCaches()
     try {
       if (oldB && B.isHandOpenable(oldB.name)) index.remove(oldB.position)
       if (newB && B.isHandOpenable(newB.name)) index.add(newB)
@@ -99,13 +116,36 @@ function configure(bot, mv, opts = {}) {
   }
   bot.on('blockUpdate', onBlockUpdate)
   restore.push(() => bot.removeListener('blockUpdate', onBlockUpdate))
+  for (const event of ['chunkColumnLoad', 'chunkColumnUnload', 'respawn']) {
+    bot.on(event, clearCaches)
+    restore.push(() => bot.removeListener(event, clearCaches))
+  }
   const weight = (block) => (block && block.position ? nearCost(block.position.x, block.position.y, block.position.z) : 0)
-  mv.exclusionAreasStep.push(weight)
-  restore.push(() => { const i = mv.exclusionAreasStep.indexOf(weight); if (i >= 0) mv.exclusionAreasStep.splice(i, 1) })
+  for (const fn of [weight, opts.penalty].filter(Boolean)) {
+    mv.exclusionAreasStep.push(fn)
+    restore.push(() => { const i = mv.exclusionAreasStep.lastIndexOf(fn); if (i >= 0) mv.exclusionAreasStep.splice(i, 1) })
+  }
 
   // ---- block classification ----
   let hatchUp = false
   patch(mv, 'getBlock', (orig) => function (pos, dx, dy, dz) {
+    // The stock moves repeatedly classify the same blocks. Share them only
+    // within this synchronous expansion. A hatch can change meaning on ascent.
+    if (!expansion || !pos || hatchUp) return classify(orig, pos, dx, dy, dz)
+    const { node, blocks } = expansion
+    const x = pos.x + dx - node.x, y = pos.y + dy - node.y, z = pos.z + dz - node.z
+    // Only pack integer offsets in the local cube. Long drops still use
+    // the original lookup without wrapping into a different cell.
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) ||
+        Math.abs(x) > 7 || Math.abs(y) > 7 || Math.abs(z) > 7) return classify(orig, pos, dx, dy, dz)
+    const k = x * 256 + y * 16 + z
+    const cached = blocks.get(k)
+    if (cached) return cached
+    const b = classify(orig, pos, dx, dy, dz)
+    if (b?.position) blocks.set(k, b)
+    return b
+  })
+  function classify(orig, pos, dx, dy, dz) {
     const b = orig.call(mv, pos, dx, dy, dz)
     if (!b || b.type === undefined) return b
     if (hardAvoid.has(b.type)) { b.physical = false; b.safe = false; return b }
@@ -124,7 +164,7 @@ function configure(bot, mv, opts = {}) {
       return b
     }
     return b
-  })
+  }
 
   // Moves through a door/gate cell only along the door's axis (a leaf swings across the other one); never diagonally past one.
   function doorOk(node, n) {
@@ -162,7 +202,10 @@ function configure(bot, mv, opts = {}) {
     return !!f && f.type === farmlandId
   }
   patch(mv, 'getNeighbors', (orig) => function (node) {
-    const all = orig.call(mv, node)
+    const previous = expansion
+    expansion = { node, blocks: new Map() }
+    let all
+    try { all = orig.call(mv, node) } finally { expansion = previous }
     const out = all.filter(n => noAirRise(node, n) && (!doorCells.size || doorOk(node, n)))
     if (farmlandDropCost > 0) for (const n of out) if (landsHardOnFarmland(node, n)) { n.cost += farmlandDropCost; stats.farmlandDropsPriced++ }
     return out
@@ -187,7 +230,7 @@ function configure(bot, mv, opts = {}) {
 
   return {
     index, nearCost, doorCells, stats,
-    clearCaches() { costCache.clear() },
+    clearCaches,
     restore() { while (restore.length) { try { restore.pop()() } catch { /* ignore */ } } }
   }
 }
