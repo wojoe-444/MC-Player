@@ -72,7 +72,11 @@ L3 competing-projects needs missing-materials + blocked-route; impossible-no-iro
 | `partial` | it failed but reached some stages (a failure at 100% progress points at the check, not the skill; at 0% at the stage or the skill) |
 | `no-progress` | it failed and reached no stage |
 | `control-failed` | the winnable control failed: the stage or the bot's basics are broken; **the challenge result is not read** |
+| `unmatched` | challenge and control cover different worlds or repeats |
+| `unknown progress` | no challenge milestones were recorded |
 | `no-control`, `not-run` | the other half is missing |
+
+The report shows an obstacle cost only when the control passes, worlds and repeats match, and every measured run has milestone data. Missing progress is excluded from averages.
 
 Runs that measured nothing (`fixture-invalid`, `infra-error`, `aborted`) are listed apart and never read as a bot result; several runs vote by majority and a tie fails (as a suite does). In a two-bot campaign the tree, pillar and stray checks are world checks, scoped once.
 
