@@ -248,7 +248,10 @@ module.exports = function ladder(bot, S, goals, v, log) {
       }
     } finally { bot.clearControlStates() }
   }
-  L.rideTo = async (sh, y, ms = 40000) => {
+  L.rideTo = async (sh, y, ms = 40000, { existingOnly = false } = {}) => {
+    // A side trip can use only an intact column. No approach, repair or
+    // re-entry by excavation if contact is lost. Propagate interruptions.
+    if (existingOnly && !L.inColumn(sh)) return false
     // not in the column yet (or drifted out of it since the caller's check): step in first, a failed step ends the ride, logged
     if (!L.inColumn(sh) && !(await L.enterColumn(sh))) { log('LADDER', 'rideTo y' + y + ': could not get into the column from ' + bot.entity.position.floored()); return false }
     if (!L.inColumn(sh)) return false
@@ -260,12 +263,16 @@ module.exports = function ladder(bot, S, goals, v, log) {
     const w = sh.wall || [1, 0], t0 = Date.now(), at = () => bot.entity.position.y
     try {
       if (at() < y - 0.2) {
-        await L.repair(sh).catch(() => 0)
+        if (!existingOnly) await L.repair(sh).catch(() => 0)
         await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true)
         bot.setControlState('jump', true); bot.setControlState('forward', true)
         let lastLog = Date.now(), y0 = at(), idle = 0
         while (Date.now() - t0 < ms && at() < y + 0.05) {
           await sleep(50)
+          if (existingOnly) {
+            S.check()
+            if (!L.inColumn(sh) || S.block(S.flo(bot.entity.position))?.name !== 'ladder') return false
+          }
           // the keys are held again every tick: another layer clears the controls mid-climb (logged 05:23-05:24: 'keys ' empty, collided with
           // the wall, feet in the ladder, not rising for 25 s at the shaft bottom)
           const cs = bot.controlState || {}
@@ -279,6 +286,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
               if (++idle >= 2) { log('LADDER', 'climb stopped: no height gained in 10 s at y' + at().toFixed(2) + ' in ' + sh.id); break }
               const fb = S.block(bot.entity.position.floored()), cs = bot.controlState || {}
               log('LADDER', 'climb not rising at y' + at().toFixed(2) + ': feet ' + (fb && fb.name) + ', collidedH ' + !!bot.entity.isCollidedHorizontally + ', ground ' + bot.entity.onGround + ', keys ' + Object.keys(cs).filter(k => cs[k]).join('+') + ', yaw ' + bot.entity.yaw.toFixed(2))
+              if (existingOnly) break
               try {
                 if (!L.inColumn(sh) || Math.hypot(bot.entity.position.x - sh.entry[0] - 0.5, bot.entity.position.z - sh.entry[2] - 0.5) > 0.35) { bot.clearControlStates(); if (!(await L.enterColumn(sh))) break; await L.centre(sh) }
                 await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true); bot.setControlState('sneak', false); bot.setControlState('jump', true); bot.setControlState('forward', true)
@@ -292,7 +300,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
         while (Date.now() - t0 < ms && at() > y + 0.1) await sleep(50)
       }
       bot.clearControlStates(); bot.setControlState('sneak', true); await sleep(300)
-    } catch {} finally { bot.clearControlStates() }
+    } catch (e) { if (existingOnly) throw e } finally { bot.clearControlStates() }
     return Math.abs(at() - y) < 0.8
   }
 

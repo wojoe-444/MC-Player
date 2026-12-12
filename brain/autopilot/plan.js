@@ -676,7 +676,21 @@ module.exports = function plan(G, S, M, api, log) {
       const h = home(), trip = route.trip()
       let y = Math.floor(bot.entity.position.y)
       const cachedY = st.mine?.bottom?.[1]
+      const revisit = trip && process.env.AUTOPILOT_IRON_SEARCH === '1' && process.env.AUTOPILOT_IRON_REVISIT === '1'
+      const D = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+      const badHeading = (d, here = S.flo(bot.entity.position), lateral = false) => {
+        const wall = st.mine?.ladder && st.mine.wall
+        return (!lateral && wall && D[d][0] === wall[0] && D[d][1] === wall[1]) ||
+          (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
+      }
       if (trip) {
+        const pending = revisit && st.ironRevisits?.at(-1)
+        if (pending && pending.root === G.mission.status().active?.id && pending.y === y &&
+            ['climb', 'landed', 'probe', 'return'].includes(pending.stage)) {
+          const shaft = ladderShaft()
+          if (!shaft || pending.id !== shaft.id || pending.bottom !== cachedY) return route.fail('revisit shaft changed')
+          if (!LD.inColumn(shaft)) return require('./iron-revisit').run({ S, G, LD, shaft, route, trip, badHeading, pending })
+        }
         if (trip.cargo) return route.exit(trip, ladderShaft())
         if (!h) return route.fail('missing home')
         // Stone/shelter work can leave us underground without any mine. Walk
@@ -974,10 +988,7 @@ module.exports = function plan(G, S, M, api, log) {
         } catch (e) { if (trip && (S.isAbort(e) || e.name === 'StepTimeout')) throw e; log('PLAN', 'mine lighting: ' + e.message) }
       }
       st.mineDir = ((st.mineDir || 0) + 1) % 4
-      const D = [[1, 0], [0, 1], [-1, 0], [0, -1]]
       const wall = st.mine?.ladder && st.mine.wall
-      const badHeading = (d, here = S.flo(bot.entity.position)) => (wall && D[d][0] === wall[0] && D[d][1] === wall[1]) ||
-        (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
       for (let k = 0; k < 4 && badHeading(st.mineDir); k++) st.mineDir = (st.mineDir + 1) % 4
       if ((trip || wall) && badHeading(st.mineDir)) return route.fail('no safe tunnel heading')
       const before = ironUnits()
@@ -1031,6 +1042,14 @@ module.exports = function plan(G, S, M, api, log) {
         remaining: S.stepDeadline ? S.stepDeadline - Date.now() : Infinity,
         headings: [0, 1, 2, 3].map(k => (st.mineDir + k) % 4).filter(d => !badHeading(d, v(...shaft.bottom)))
       })
+      if (adaptive && revisit && verifiedFoot()) {
+        const ready = () => S.stepDeadline - Date.now() >= 180000 && !S.inProjectField?.() &&
+          tier('pickaxe') >= 2 && spareTools() && S.freeSlots() > 6 && cnt('torch') >= 12 &&
+          bot.food > 8 && bot.health >= 14 && !S.hostilesNear(8).length &&
+          (!farMine() || daylightLeft() >= 2600)
+        const result = await require('./iron-revisit').run({ S, G, LD, M, shaft, route, trip, ready, badHeading })
+        if (result !== undefined) return result
+      }
       const search = adaptive && propose()
       if (adaptive) {
         if (search.dir != null) st.mineDir = search.dir
