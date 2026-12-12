@@ -54,7 +54,7 @@ A hold lists what it depends on, from the failure's code. The first matching cha
 
 | Depends on | Reopens when | Used by |
 | --- | --- | --- |
-| `inv` | an item the failure **named** is gained (`need`, `missing`, `recover.item`, matched by family: any pickaxe for a tool, any planks, any log), a tool tier rose, `no-room` and 2+ slots opened, or (for failures that named nothing) a **new kind** of item entered the bag. Junk (cobblestone, dirt, gravel ...) and spent torches do not count. | missing-tool, -ingredient, no-fuel, no-room, bad-args, no-station |
+| `inv` | an item the failure **named** is gained (`need`, `missing`, `recover.item`, matched by family: any pickaxe for a tool, any planks, any log), a tool tier rose, `no-room` and 2+ slots opened, or (before escalation, for failures that named nothing) a **new kind** of item entered the bag. Junk (cobblestone, dirt, gravel ...) and spent torches do not count. | missing-tool, -ingredient, no-fuel, no-room, bad-args, no-station |
 | `route` | the bot is 16+ blocks away horizontally, or 8+ vertically, from where the failure ended | no-target, unreachable, no-station, no-effect, soft |
 | `terrain` | a sample of visible blocks in the 5x5x3 area around the bot differs from the one taken at the failure, when the bot is back within 3 blocks of it | no-target, unreachable, no-effect, soft |
 | dimension | always, except for a rule | all |
@@ -66,8 +66,9 @@ A `cycle` hold depends on `inv` only: the cycle includes the walking.
 
 * **Per step, not global.** A hold is on one step id. Everything else is picked exactly as before; the tests count unrelated steps with and without the policy.
 * **Time limits grow once and stop**: 1x, 2x, 3x the class limit (reopens 0, 1, 2+), never past 60 minutes.
-* **Escalation**: after 4 reopens, or 6 failing episodes (the step failed in six different places), the hold is escalated: 45 minutes, and only a **bag change** (or the clock) reopens it.
-  Wandering cannot retry a step for ever.
+* **Escalation**: after 4 reopens, or 6 failing episodes (the step failed in six different places), the hold is escalated: 45 minutes. A dimension change (except for a rule), a named gain, a tier upgrade, or two free slots for a room shortage can still reopen it. A new item of unspecified use cannot. Neither walking nor an incidental change to the terrain hash buys another attempt.
+* For a missing or unreachable target on `wood`, a gain of logs, stems, wood, hyphae or planks, or a newly visible log-family block in the existing sample, reopens even an escalated hold. The original route and nearby terrain checks continue before escalation. The picker still applies its own eligibility and cooldowns.
+* Expiry allows a probe. If the same failure persists, irrelevant inventory changes leave it in the same episode even beyond two hours. A different failure or relevant evidence can still start a fresh episode after that window. Success clears the hold.
 * **Cycles** (`A>B>C>A>B>C`, up to 6 steps): the same step sequence twice within an hour, the bag identical at each corresponding point, and a failure in each pass. The failing members are held with the
   sequence in the reason. A cycle of steps that all report `ok` is **not** declared (the plain loop detector and the mission budgets still apply; see limits).
 * **Distinct approaches** (`retryAdjust` in `goals.js`), once per hold, before it just waits, and never over a survival step or free time:
@@ -97,7 +98,7 @@ Survival and free time are decided before either rule, exactly as in #444.
 | a record with a bad id, class, numbers, or a hold over an hour out | that record is dropped, the rest stay |
 | a hold that expired while the bot was away | not revived |
 | corrupt file | renamed to `.corrupt`, start clean |
-| a restart | holds persist; they reopen on any relevant change (a death resets the bag, and whatever it gains afterwards that a hold named, or a new kind of item, reopens it) |
+| a restart | holds persist; they reopen on any relevant change (a death resets the bag, and whatever it gains afterwards that a hold named, or a new kind before escalation, reopens it) |
 
 ## The trace
 
@@ -130,7 +131,7 @@ Run: `node scripts/run-tests.js autopilot.retry` (about 3 seconds). Deterministi
 * **"Progress" is any item gained** (or a tool tier, or room), including junk the step happened to pick up. A step that fails but keeps collecting junk is `partial` for six runs, then `no-effect`. The per-item relevance of a gain is not modelled.
 * **A cycle of steps that all report success** is not detected (their bag is unchanged but each says `ok`); `G.step`'s four-in-a-row park and the mission budgets are the remaining guards. Cycle detection also needs the bag identical at the corresponding points,
   so eating or any gain in between hides it.
-* **The escalation lapses after two hours (found 2026-12-12 by #469, not repaired here).** A failure that named nothing (`no-target`) is reopened by any new kind of item; when the next failure comes more than `episodeWindowMs` (2 h) after the first, `mk` starts a fresh episode with reopens 0, so the escalation is gone and wandering reopens the hold again. In a simulated 12-hour campaign on a treeless map with an apple picked and eaten every 20 minutes, `wood` failed up to 7 times in an hour, against the documented 2; the unit test above passes because it runs inside the window. Details and the calibrated challenge: `docs/BLINDSPOTS.md`. A repair changes documented behaviour and belongs to #468.
+* **The #469 relapse and recovery tests** are in [the paired experiment](experiments/retry-445.md). The new sighting bit records presence only. A second tree while another remains visible may be missed. Unnamed resources for other escalated steps may have to wait for the next clock probe.
 * **Holds live in the step id, not its target.** `wood` held because *this* forest has no logs holds `wood` everywhere until the route/terrain/inventory/clock condition says otherwise; a step that works on several targets is held as a whole.
 * **`retry-explore` walks `G.explore(32)`**, which goes along a rotating heading inside the leash; it is not a search for the specific missing thing. Prerequisite promotion needs the failure to carry `recover.item` (the contract does; a `stepWhy` fallback does not).
 * The assistant role (`Smeo444`) shares the code; only the shared picker was exercised, and only with the stand-in step list.
@@ -142,7 +143,7 @@ Transfers (also for `docs/guides/hands-off-loop-guide.md`, which this change doe
 * **Give a failure a reason and a fingerprint, not just a cooldown.** A growing cooldown answers "how long since it failed"; the useful question is "has anything changed that could change the answer?" Record what the failure said (a structured code) and what the world looked like, and reopen on a *relevant* change.
 * **Say what each kind of failure depends on.** A missing item depends on the bag, a missing target on place and terrain, a rule on nothing but time. One generic "state changed" test either reopens everything constantly or nothing.
 * **An interruption is not a failure.** Do not count it, do not let it start or clear a hold; otherwise the arbiter that preempts an actor teaches the actor that the preempted work is hopeless.
-* **Every hold expires and escalates once, then stops growing.** Reopen by the clock, count reopens, and narrow what may reopen an escalated hold (a bag change, not another wander), so "relevant change" cannot become its own loop.
+* **Every hold expires and escalates once, then stops growing.** Reopen by the clock, count reopens, and narrow what may reopen an escalated hold (evidence relevant to the failed step), so "relevant change" cannot become its own loop.
 * **Look for cycles by outcome, not by name**: the same sequence twice with nothing gained and a failure in each pass; a pairwise detector (A,B,A,B) misses A,B,C.
 * **Hold the step, not the world.** The unit of suspension is one step, the fallback is the plain idle path, and the actor's survival and free time are exempt, so no hold can starve unrelated work.
 * **Ship it in shadow first.** A mode that records what it *would* have held lets the evidence arrive before the behaviour changes.

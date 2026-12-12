@@ -63,6 +63,7 @@ function trim(fp) {
     pos: Array.isArray(fp.pos) && fp.pos.length >= 3 && fp.pos.every(finite) ? fp.pos.slice(0, 3).map(n => Math.round(n * 10) / 10) : null,
     dim: typeof fp.dim === 'string' ? cut(fp.dim, 40) : null,
     terrain: typeof fp.terrain === 'string' ? cut(fp.terrain, 40) : null,
+    visibleLog: fp.visibleLog === true,
     free: finite(fp.free) ? fp.free : null,
     inv: fp.inv ? inv : null, tier,
   }
@@ -91,7 +92,7 @@ function classify(a) {
     const w = []
     for (const m of (r && r.missing) || []) if (m && typeof m.name === 'string') w.push(m.name)
     const need = r && r.need
-    if (Array.isArray(need)) for (const n of need) if (typeof n === 'string') w.push(n)
+    if (Array.isArray(need)) { for (const n of need) if (typeof n === 'string') w.push(n) }
     else if (need && typeof need === 'object') for (const k of Object.keys(need)) if (/^[a-z_]+$/.test(k) && k !== 'freeSlots') w.push(k)
     if (r && r.recover && typeof r.recover.item === 'string') w.push(r.recover.item)
     return [...new Set(w)].slice(0, LIMITS.watch)
@@ -145,6 +146,14 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     const a = r.fp || {}, deps = r.deps || []
     if (!cur) return null
     if (a.dim && cur.dim && a.dim !== cur.dim && r.code !== 'forbidden') return 'dimension'
+    // A positive sighting is stronger evidence than a different terrain hash.
+    // Use the step and code here so v1 checkpoints without a watch list work too.
+    if (r.step === 'wood' && (r.code === 'no-target' || r.code === 'unreachable')) {
+      if (cur.visibleLog && !a.visibleLog) return 'visible log'
+      if (a.inv && cur.inv) for (const k of Object.keys(cur.inv)) {
+        if (/_(log|stem|hyphae|wood|planks)$/.test(k) && cur.inv[k] > (a.inv[k] || 0)) return 'inventory: ' + k
+      }
+    }
     if (deps.includes('route') && a.pos && cur.pos) {
       const d = Math.hypot(a.pos[0] - cur.pos[0], a.pos[2] - cur.pos[2])
       if (d >= L.routeBlocks || Math.abs(a.pos[1] - cur.pos[1]) >= L.routeDy) return 'route'
@@ -159,7 +168,9 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     for (const w of watch) { const f = family(w); for (const k of Object.keys(cur.inv)) if (family(k) === f && (cur.inv[k] || 0) > (a.inv[k] || 0)) return k }
     if (r.code === 'no-room' && cur.free != null && a.free != null && cur.free - a.free >= 2) return 'free slots'
     for (const k of Object.keys(cur.tier || {})) if ((cur.tier[k] || 0) > ((a.tier || {})[k] || 0)) return 'tier ' + k
-    if (!watch.length && r.code !== 'no-room') for (const k of Object.keys(cur.inv)) if (!(k in a.inv) && !NOISE.test(k)) return 'new ' + k
+    // Speculative inventory changes are useful only before escalation. Otherwise
+    // a recurring unrelated pickup can buy a fresh route budget every two hours.
+    if (!r.escalated && !watch.length && r.code !== 'no-room') for (const k of Object.keys(cur.inv)) if (!(k in a.inv) && !NOISE.test(k)) return 'new ' + k
     return null
   }
 
@@ -171,7 +182,7 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     r.blocked = true; r.until = t + ttl; r.explored = false; r.skips = 0
     r.promote = prereqSteps(r.recover)
     const what = r.cls === 'unavailable' ? `cannot run (${r.code}: ${cut(r.why, 90)})` : r.cls === 'cycle' ? why : r.escalated ? `failed in ${r.episodes} attempts (${r.code}${r.why ? ': ' + cut(r.why, 60) : ''})` : `ran ${r.fails} time(s) with nothing changing (${r.code}${r.why ? ': ' + cut(r.why, 70) : ''})`
-    r.reason = cut(`${r.step} ${what}; waits for ${r.escalated ? 'a bag change' : r.deps.length ? r.deps.join(' / ') + ' to change' : 'the rule to lift'} or ${Math.round(ttl / MIN)} min`, L.reason)
+    r.reason = cut(`${r.step} ${what}; waits for ${r.escalated ? 'a relevant resource' : r.deps.length ? r.deps.join(' / ') + ' to change' : 'the rule to lift'} or ${Math.round(ttl / MIN)} min`, L.reason)
     stats.suspended++
   }
   function reopen(r, why) {

@@ -1,0 +1,277 @@
+{
+  "base": "5386a8e960c97699d1484f0df2d29b72c674a151",
+  "original": {
+    "code": "ec24d7190cabf99f",
+    "rows": [
+      {
+        "id": "dev-01",
+        "seed": 1082,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8899487,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-02",
+        "seed": 1355,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8902831,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-03",
+        "seed": 1522,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8904252,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-04",
+        "seed": 1520,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8887865,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-05",
+        "seed": 1309,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8904837,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-06",
+        "seed": 1046,
+        "restarts": 0,
+        "maxRuns": 5,
+        "onsetMs": 8895994,
+        "wood": 40,
+        "storage": 104,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-01",
+        "seed": 1082,
+        "restarts": 15,
+        "maxRuns": 7,
+        "onsetMs": 8710142,
+        "wood": 45,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-02",
+        "seed": 1355,
+        "restarts": 15,
+        "maxRuns": 7,
+        "onsetMs": 8711662,
+        "wood": 45,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-03",
+        "seed": 1522,
+        "restarts": 15,
+        "maxRuns": 6,
+        "onsetMs": 8713826,
+        "wood": 44,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-04",
+        "seed": 1520,
+        "restarts": 15,
+        "maxRuns": 6,
+        "onsetMs": 8705109,
+        "wood": 44,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-05",
+        "seed": 1309,
+        "restarts": 15,
+        "maxRuns": 7,
+        "onsetMs": 8708784,
+        "wood": 45,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-06",
+        "seed": 1046,
+        "restarts": 15,
+        "maxRuns": 7,
+        "onsetMs": 8698037,
+        "wood": 45,
+        "storage": 134,
+        "forage": 36,
+        "snack": 36
+      }
+    ]
+  },
+  "repaired": {
+    "code": "8525727492b1fdf9",
+    "rows": [
+      {
+        "id": "dev-01",
+        "seed": 1082,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-02",
+        "seed": 1355,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-03",
+        "seed": 1522,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-04",
+        "seed": 1520,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-05",
+        "seed": 1309,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-06",
+        "seed": 1046,
+        "restarts": 0,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 95,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-01",
+        "seed": 1082,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 123,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-02",
+        "seed": 1355,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 123,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-03",
+        "seed": 1522,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 123,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-04",
+        "seed": 1520,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 117,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-05",
+        "seed": 1309,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 117,
+        "forage": 36,
+        "snack": 36
+      },
+      {
+        "id": "dev-06",
+        "seed": 1046,
+        "restarts": 15,
+        "maxRuns": 2,
+        "onsetMs": null,
+        "wood": 20,
+        "storage": 123,
+        "forage": 36,
+        "snack": 36
+      }
+    ]
+  }
+}

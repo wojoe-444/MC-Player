@@ -159,7 +159,7 @@ test('bounded retries: a hold lasts at most its time, grows once per reopen, and
   p.record(attempt('wood', 'fail', { results: [reject('no-target')] })); assert.ok(ttl() <= 60 * MIN)
 })
 
-test('wandering does not retry for ever: after four reopens the hold is escalated, longer, and only a bag change reopens it', () => {
+test('wandering does not retry for ever: after four reopens the hold is escalated, longer, and waits for relevant resources', () => {
   const { p, c } = mk()
   let x = 0
   const fail = () => { x += 40; const f = fp({ pos: [x, 64, 0] }); p.record(attempt('wood', 'fail', { results: [reject('no-target')], fp0: f, fp1: f })); return f }
@@ -168,7 +168,8 @@ test('wandering does not retry for ever: after four reopens the hold is escalate
   assert.ok(p.keys.wood.escalated, 'the fifth hold is the escalated one')
   assert.equal(p.keys.wood.until - c.t, 45 * MIN)
   assert.ok(blocked(p, 'wood', fp({ pos: [x + 300, 64, 0] })), 'a new place no longer reopens it')
-  assert.equal(blocked(p, 'wood', fp({ pos: [x, 64, 0], inv: { oak_planks: 0, torch: 20, recovery_compass: 1 } })), null, 'the bag still does')
+  assert.ok(blocked(p, 'wood', fp({ inv: { recovery_compass: 1, apple: 1 } })))
+  assert.equal(blocked(p, 'wood', fp({ inv: { birch_log: 1 } })), null, 'a log still does')
 })
 
 test('failing in six different places is bounded by the episode cap, not just by the per-place retry', () => {
@@ -257,4 +258,39 @@ test('one hold never touches another step: holding A leaves B, C and their count
   p.record(attempt('iron', 'fail', { results: [reject('missing-tool', { need: ['stone_pickaxe'] })] }))
   for (const id of ['torches', 'storage', 'stash', 'light-home']) { assert.equal(blocked(p, id), null); p.record(attempt(id, 'ok')) }
   assert.equal(p.status().held.length, 1)
+})
+
+test('expiry after two hours and a checkpoint keep escalation across unrelated pickups', () => {
+  const { p, c } = mk()
+  const fail = (q, f) => q.record(attempt('wood', 'fail', { fp0: f, fp1: f, results: [reject('no-target')] }))
+  fail(p, fp())
+  for (let i = 1; i <= 4; i++) {
+    const f = fp({ pos: [20 * i, 64, 0] })
+    assert.equal(p.blocked('wood', f), null)
+    fail(p, f)
+  }
+  const churn = fp({ inv: { apple: 1, torch: 20, beetroot: 1 }, terrain: 'new', pos: [300, 64, 5] })
+  assert.ok(p.blocked('wood', churn))
+  c.t += 121 * MIN
+  assert.equal(p.blocked('wood', churn), null, 'clock probe')
+  fail(p, churn)
+  assert.equal(p.keys.wood.until, c.t + 45 * MIN)
+  const saved = JSON.parse(JSON.stringify(p.snapshot()))
+  delete saved.keys[0].fp.visibleLog // legacy v1
+  for (const change of [{ inv: { oak_planks: 1 } }, { inv: { birch_log: 1 } }, { visibleLog: true }, { dim: 'nether' }]) {
+    const q = R.createPolicy({ now: () => c.t })
+    assert.equal(q.restore(saved), 1)
+    assert.ok(q.holds('wood').escalated)
+    assert.ok(q.blocked('wood', fp({ inv: { carrot: 1 } })))
+    assert.equal(q.approach('wood'), null)
+    assert.equal(q.blocked('wood', fp(change)), null)
+  }
+})
+
+test('escalation preserves named needs, including object counts and newly gained members of a family', () => {
+  const p = R.createPolicy({ limits: { maxEpisodes: 1 } })
+  p.record(attempt('tools', 'fail', { results: [reject('missing-ingredient', { need: { oak_planks: 3 } })] }))
+  assert.ok(p.holds('tools').escalated)
+  assert.ok(p.blocked('tools', fp({ inv: { apple: 1 } })))
+  assert.equal(p.blocked('tools', fp({ inv: { birch_planks: 3 } })), null)
 })

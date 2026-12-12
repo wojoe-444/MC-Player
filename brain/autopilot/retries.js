@@ -54,7 +54,7 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
   // ---------------------------------------------------------------- reading the world
   const botName = () => bot.username || null
   const worldId = () => { try { return G.mission && G.mission.worldId ? G.mission.worldId() : null } catch { return null } }
-  function terrain(p) {
+  function terrain(p, fp) {
     if (deps.terrain) return deps.terrain()
     if (typeof bot.blockAt !== 'function' || !p) return null
     const bx = Math.floor(p.x), by = Math.floor(p.y), bz = Math.floor(p.z)
@@ -65,6 +65,7 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
       n++
       // Hidden cells must not influence the decision to retry.
       const name = b && S.canSee && S.canSee(b) ? b.name : '?'
+      if (/_(log|stem|hyphae|wood)$/.test(name)) fp.visibleLog = true
       for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) | 0
     }
     return miss * 3 > n ? null : (h >>> 0).toString(36)       // mostly unloaded: no honest sample
@@ -79,8 +80,9 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     const fp = {
       inv, free: S.freeSlots ? num(() => S.freeSlots()) : null,
       tier: { pickaxe: num(() => S.toolTier('pickaxe')), axe: num(() => S.toolTier('axe')) },
-      pos: p ? [p.x, p.y, p.z] : null, dim: (bot.game && bot.game.dimension) || null, terrain: p ? (() => { try { return terrain(p) } catch { return null } })() : null,
+      pos: p ? [p.x, p.y, p.z] : null, dim: (bot.game && bot.game.dimension) || null, terrain: null, visibleLog: false,
     }
+    if (p) { try { fp.terrain = terrain(p, fp) } catch { /* no sample */ } }
     cache = { t, fp }
     return fp
   }
