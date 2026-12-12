@@ -373,3 +373,16 @@ test('runner: two bots can only be run by a campaign, and a campaign refuses to 
   assert.strictEqual(G.classify(ours, { bedDir: bed }).up, false, 'our own two bots are not mistaken for live ones')
   assert.strictEqual(G.classify([...ours, { pid: 4, name: 'node.exe', cmd: 'node C:\\live\\join.js', conn: 1 }], { bedDir: bed }).up, true, 'a live one beside them is')
 })
+
+test('shared changes cannot award a table to the other player and a world failure counts once', () => {
+  const ctx = { samples: [], probes: {}, placed: { 'minecraft:crafting_table': 1 }, newPillars: [{}], multiplayer: true }
+  const table = c => SC.judge(c).find(x => x.id === 'crafting table').ok
+  assert.equal(table(ctx), false)
+  assert.equal(table({ ...ctx, samples: [{ inv: { crafting_table: 1 } }] }), true)
+  assert.equal(table({ ...ctx, multiplayer: false }), true)
+  const shared = SC.judge(ctx).filter(c => c.scope === 'world')
+  assert.equal(shared.length, 3)
+  const team = Ag.mergePlayers({ ozo: { pass: true }, smeo: { pass: true } }, shared)
+  assert.deepEqual(team.failed, ['world: new pillars left standing'])
+  assert.equal(team.pass, false)
+})

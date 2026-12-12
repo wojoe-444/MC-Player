@@ -243,10 +243,10 @@ async function runScenario(o) {
       const loops = readJson(path.join(st, 'runlog', 'step-loops.json'), {})
       const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
       const stall = Sc.stall(samples, steps, t0)
-      const ctx = { samples, stats, flags, steps, loops, probes, placed, newPillars, deaths, stallPct: stall.pct, world: plan }
+      const ctx = { samples, stats, flags, steps, loops, probes, multiplayer: many, placed: many ? {} : placed, newPillars, deaths, stallPct: stall.pct, world: plan }
       const checks = resumed ? [] : sc.judge(ctx)                       // the scenario's checks are about its own start: a resumed life is recorded, not judged by them
       const stg = Stg.stageTimes(sc, ctx), stepSec = Stg.stepSeconds(steps, t0, t0 + seconds * 1000)
-      const bench = BSc.analyze({ samples, seconds, stats, placedDelta: placed, deathLog: [] })
+      const bench = BSc.analyze({ samples, seconds, stats, placedDelta: ctx.placed, deathLog: [] })
       const extra = { stall, restarts: rep[a.id].restarts, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,
         stages: stg.stages, furthestStage: stg.furthest, stalledBefore: stg.stalledBefore, stepSeconds: stepSec }
       return { a, samples, flags, checks, extra, deaths }
@@ -259,14 +259,14 @@ async function runScenario(o) {
       r = Sc.scenarioResult({ scenario: sc.name, checks: j.checks, flags: j.flags, seconds, extra: { ...base, ...j.extra, newPillars, depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
     } else {
       // two bots: each one's own result is whole under players[id]; the top level is their sum (a check id carries the bot it belongs to)
-      const players = {}
+      const players = {}, sharedChecks = J[0].checks.filter(c => c.scope === 'world')
       for (const j of J) {
-        const own = Sc.scenarioResult({ scenario: sc.name, checks: j.checks, flags: j.flags, seconds, extra: {} })
+        const own = Sc.scenarioResult({ scenario: sc.name, checks: j.checks.filter(c => c.scope !== 'world'), flags: j.flags, seconds, extra: {} })
         players[j.a.id] = { username: j.a.username, player: j.a.player, pass: own.pass, failed: own.failed, checks: own.checks, flags: own.flags, weightPerHour: own.weightPerHour, deaths: j.deaths, ...j.extra,
           requestedRestarts: rep[j.a.id].requested, pid: rep[j.a.id].pid, outcome: Fx.outcome({ pass: own.pass }) }
       }
-      const m = Ag.mergePlayers(players)
-      r = Sc.scenarioResult({ scenario: sc.name, checks: m.checks, flags: J.flatMap(j => j.flags.map(f => ({ ...f, agent: j.a.id }))), seconds, extra: { ...base, players, newPillars, restarts: J.reduce((n, j) => n + j.extra.restarts, 0), depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
+      const m = Ag.mergePlayers(players, sharedChecks)
+      r = Sc.scenarioResult({ scenario: sc.name, checks: m.checks, flags: J.flatMap(j => j.flags.map(f => ({ ...f, agent: j.a.id }))), seconds, extra: { ...base, players, sharedChecks, newPillars, restarts: J.reduce((n, j) => n + j.extra.restarts, 0), depsDiffer: o.depsDiffer || undefined, fixture: fxInfo } })
     }
     r.outcome = Fx.outcome(r)
     if (camp) {

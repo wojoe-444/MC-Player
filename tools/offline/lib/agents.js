@@ -148,11 +148,16 @@ function memorySummary(stateDir, worldId, player) {
 }
 
 // two-player results: the top-level result of a run is the sum of its players (a check id carries the player it belongs to); each player's own result stays whole under players[id]
-function mergePlayers(players) {
+function mergePlayers(players, sharedChecks = []) {
   const ids = Object.keys(players), checks = [], failed = []
   for (const id of ids) for (const c of players[id].checks || []) checks.push({ ...c, id: `${id}: ${c.id}` })
   for (const id of ids) for (const f of players[id].failed || []) failed.push(`${id}: ${f}`)
-  return { checks, failed, pass: ids.every(id => players[id].pass), flagsWeight: ids.reduce((a, id) => a + (players[id].flags ? players[id].flags.weight : 0), 0) }
+  for (const c of sharedChecks) {
+    const id = 'world: ' + c.id
+    checks.push({ ...c, id })
+    if (!c.ok) failed.push(id)
+  }
+  return { checks, failed, pass: sharedChecks.every(c => c.ok) && ids.every(id => players[id].pass), flagsWeight: ids.reduce((a, id) => a + (players[id].flags ? players[id].flags.weight : 0), 0) }
 }
 
 module.exports = { playerOf, findSecrets, restartEvidence, KNOWN, OFFLINE_NAMES, SINGLE_NAME, LIVE, offlineUuid, parseBots, roster, botFolders, stateDirOf, sharedDirOf, assertIsolated, memoryFile, memorySummary, mergePlayers, PRIVATE_KEYS, CREDENTIAL_KEY }
