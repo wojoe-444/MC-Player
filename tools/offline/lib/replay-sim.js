@@ -15,39 +15,12 @@ const os = require('os')
 const path = require('path')
 
 function mulberry(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
+// Keep JSON semantics for arbitrary records, including own __proto__ keys.
+// The high-volume fixed-shape observations are copied directly below.
 function clone(o) {
-  if (o === null || typeof o !== 'object') return typeof o === 'number' && !Number.isFinite(o) ? null : o
-  if (Array.isArray(o)) {
-    const out = new Array(o.length)
-    for (let i = 0; i < o.length; i++) {
-      const v = o[i]
-      out[i] = (v === undefined || typeof v === 'function' || typeof v === 'symbol') ? null : clone(v)
-    }
-    return out
-  }
-  if (typeof o.toJSON === 'function') return clone(o.toJSON())
-  const out = {}
-  for (const k in o) {
-    if (!Object.prototype.hasOwnProperty.call(o, k)) continue
-    const v = o[k]
-    if (v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') out[k] = clone(v)
-  }
-  return out
-}
-function containsCanary(v, canary) {
-  if (v === null || v === undefined) return false
-  if (typeof v === 'string') return v.includes(canary)
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v).includes(canary)
-  if (typeof v !== 'object') return false
-  if (Array.isArray(v)) {
-    for (let i = 0; i < v.length; i++) if (containsCanary(v[i], canary)) return true
-    return false
-  }
-  for (const k in v) {
-    if (!Object.prototype.hasOwnProperty.call(v, k)) continue
-    if (k.includes(canary) || containsCanary(v[k], canary)) return true
-  }
-  return false
+  if (o == null || typeof o === 'string' || typeof o === 'boolean') return o
+  if (typeof o === 'number') return Number.isFinite(o) ? (o === 0 ? 0 : o) : null
+  return JSON.parse(JSON.stringify(o))
 }
 const FS_METHODS = ['existsSync', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync']
 const REAL_FS = Object.fromEntries(FS_METHODS.map((m) => [m, fs[m]]))
@@ -157,7 +130,9 @@ async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxStep
 
   // the membrane: the only door from truth to the player. A copy goes out; what went out is scanned for the evaluator's canary.
   const checkCanary = (copy) => {
-    if (copy !== undefined && containsCanary(copy, canary)) boundary.leaks.push(String(JSON.stringify(copy)).slice(0, 80))
+    if (copy === undefined) return
+    const json = JSON.stringify(copy)
+    if (json.includes(canary)) boundary.leaks.push(json.slice(0, 80))
   }
   const cross = (v) => {
     boundary.crossings++
@@ -207,6 +182,7 @@ async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxStep
       boundary.crossings++
       const out = []
       for (const k in truth.bag) {
+        if (!Object.hasOwn(truth.bag, k)) continue
         const c = truth.bag[k]
         if (c > 0) out.push({ name: k, count: c })
       }

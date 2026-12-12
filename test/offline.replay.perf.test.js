@@ -56,6 +56,9 @@ test('replay-sim clone matches JSON round-trip semantics and enforces membrane i
   const sample = { a: 1, b: 'x', c: [1, undefined, NaN, { d: true, f: () => {} }], u: undefined, d: new Date(0), inf: Infinity }
   assert.deepEqual(Sim.clone(sample), JSON.parse(JSON.stringify(sample)))
   assert.strictEqual(Sim.clone(undefined), undefined)
+  const unusual = JSON.parse('{"__proto__":{"ghost":4},"zero":-0}')
+  assert.deepEqual(Sim.clone(unusual), JSON.parse(JSON.stringify(unusual)))
+  assert.equal(Sim.clone(unusual).ghost, undefined)
   const src = { nested: { v: 1 }, arr: [{ k: 2 }] }
   const copy = Sim.clone(src)
   copy.nested.v = 99; copy.arr[0].k = 88
