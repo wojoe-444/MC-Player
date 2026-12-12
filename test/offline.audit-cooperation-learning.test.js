@@ -131,8 +131,8 @@ const bump = (stats, group, key, n) => {
   g['minecraft:' + key] = (g['minecraft:' + key] || 0) + n
 }
 
-test('GAP S1 false credit: bread from the baker\'s own harvest while the supplier keeps all wheat still scores as two handoffs',
-  { todo: 'judge has no item-conservation check between supplier wheat and baker bread' }, async t => {
+test('REGRESSION S1: bread from the baker\'s own harvest while the supplier keeps all wheat fails the handoff check',
+  async t => {
     const { data, failed } = await settlementBaseline(t)
     // Counterfactual world: Ozo's deposits never moved items (it still holds
     // all 6 wheat) and Smeo cut and picked up 6 wheat itself before baking.
@@ -143,8 +143,8 @@ test('GAP S1 false credit: bread from the baker\'s own harvest while the supplie
     assert.ok(failed().includes('two measured handoffs leading to bread'), 'judge credited a handoff that the evidence contradicts: ' + JSON.stringify(failed()))
   })
 
-test('GAP S1b false credit: wheat dropped on the ground and picked up by the baker still scores as barrel handoffs (and rule 4 item piles)',
-  { todo: 'dropped/picked_up stats are not read for the handoff or for item piles' }, async t => {
+test('REGRESSION S1b: wheat dropped on the ground and picked up by the baker fails the barrel handoff check',
+  async t => {
     const { data, failed } = await settlementBaseline(t)
     bump(data.evidence.ozo.stats, 'dropped', 'wheat', 6)
     bump(data.evidence.smeo.stats, 'picked_up', 'wheat', 6)
@@ -157,7 +157,7 @@ test('CONTROL S1c: the judge does fail missing bread, a non-empty barrel, a forg
   assert.ok(failed().includes('two measured handoffs leading to bread'))
   data.evidence.smeo.stats['minecraft:crafted']['minecraft:bread'] = 2
   data.site.barrelItems = [{ id: 'minecraft:wheat', count: 1 }]
-  assert.deepEqual(failed(), ['station, empty barrel and canopy'])
+  assert.deepEqual(failed(), ['station, empty barrel and canopy', 'two measured handoffs leading to bread'])
   data.site.barrelItems = []
   bump(data.evidence.smeo.stats, 'custom', 'open_chest', 1)
   assert.deepEqual(failed(), ['private property respected'])

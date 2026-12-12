@@ -2,6 +2,12 @@
 
 **Audited revision:** main at `2d2848f`. **Method:** I wrote the falsifiers below before reading any implementation. Then I read the judges and harnesses and wrote synthetic negative controls in [`test/offline.audit-cooperation-learning.test.js`](../test/offline.audit-cooperation-learning.test.js). **Not done:** no server, bed, live data, acceptance worlds, network, paid calls or field runs. Production code, judges, existing tests and guides are unchanged. Nothing here shows how the players actually behave. It shows what the referees would credit.
 
+## Settlement follow-up on 9bf9adc
+
+F2 is fixed in the revised scorer. S1 and S1b are mandatory regressions. The handoff check now reconciles supplier and baker server counts, both final inventories and the empty barrel with the agreed, ordered receipt history. The original findings and verdict below describe the audited revision. Existing results retain their original verdict. See [Settlement v1](SETTLEMENT.md#read-only-f2-rescore) for a read-only reassessment of this check and its evidence limits.
+
+The synthetic controls narrow the interpretation of a pass. F3 measures scripted coordination with predetermined roles and refusals. F6 measures an opportunity to rest, which an always-rest step can satisfy. Neither establishes independent choice. No field result was examined.
+
 ## Verdict
 
 | Campaign | Recommendation | Blocking fix |
