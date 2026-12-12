@@ -305,7 +305,7 @@ Added by #458 (same `v: 1`, additive): what was weighed before the choice and wh
 | `interruption` | `reason` (`preempt` `restart` `abort` `death` `timeout` `user` `error` `unknown`); `by`, `action`, `resumable`, `why` | a chain stopped before its outcome |
 | `episode` | `phase` (`start` `end`); `name`, `goal`, `status`, `why` | an expedition. Its cid is the episode id, which every record written meanwhile carries as `ep` |
 
-`SkillSpec` (a skill's static description: `id`, `version`, `requires`, `predicts`, `verifies`) is a JSDoc type in `schema.js` for #443; it is not a record.
+`SkillSpec` (a skill's static description: `id`, `version`, `requires`, `predicts`, `verifies`) is a JSDoc type in `schema.js`; it is not a record. Section 16 fills it in for the core skills (#443).
 
 ### Who owns what
 
@@ -348,7 +348,7 @@ a record over 2 KB loses its free-form fields; 120 records a minute and 40 per c
 `brain/runlog` turns each autopilot step change into `observation` + `decision` (`by: 'runlog'`, `action` = the step id, the recorder's `findOpen` keeps the chain open).
 `brain/journal`'s `G.onStepEnd` hook closes it through `contracts.adapters.fromStepEnd`: `ok` becomes `success` / `self`, `explore` `partial`, `fail` `error` `timeout` `failure`, `aborted` `parked` `aborted` / `none`.
 A step that never reports an end is closed as `unknown` / `none` ("superseded by <next step>"). So the autopilot gets traces with no change to `autopilot/`. `brain/journal` files each record as `k: 'trace'` and the day rollup has a `trace` section.
-Proof: `test/contracts.test.js`. What it does **not** prove: nothing here checks the world, so every outcome is `self` until #443 adds `verifies`.
+Proof: `test/contracts.test.js`. What it does **not** prove: nothing here checks the world, so every step outcome is `self`; the skills of section 16 are the ones that read the world afterwards (`checked`).
 
 ### Versioning, migration, rollback
 
@@ -364,3 +364,64 @@ Proof: `test/contracts.test.js`. What it does **not** prove: nothing here checks
 - **Replay**: `contracts.reconstruct(records, { ep })` (or `{ cid }`, which follows `resumes` back) returns the chains in order with alternatives, failures, interruptions, restarts and resumes; every hole is named in `gaps` (`no-observation`, `no-outcome`, `forecast-without-p`, `selection-not-a-candidate`, `outcome-not-checked`, `no-episode-end`, ...) and the status of an episode with no end record is derived and marked so. `node tools/journal.js --state <bot> trace <ep|cid>` prints it from the journal day files.
 - **Never recorded**: credentials, chat or private messages, raw model reasoning. Enforced three ways in `contracts/sanitize.js`: only declared fields survive; keys naming a secret, chat, message, prompt, reasoning or thinking are dropped from every free-form object; strings are pattern-redacted (keys, tokens, bearer headers, `name=secret`, e-mail addresses, `<Player> text`, whispers) and cut. A caller that puts private text in a *declared* string field under an innocent key (`why`) is only caught by the patterns: keep `why` to a code-written sentence or a model's answer.
 - **Limits** (`runlog/trace.js` `DEFAULTS`, overridable by `api.traceLimits`): `trace.jsonl` rotates at 2 MB and keeps 3 older files (at most 8 MB), rotated files older than 14 days are deleted at start and on rotation, 120 records a minute, 60 per chain (outcomes and interruptions always pass), 2 KB a record, 32 open chains, 8 candidates / exclusions / forecasts per decision. A journal day file past 16 MB takes salient events only; the journal keeps 30 days.
+
+## 16. Skill contracts: prerequisites, predictions, verified outcomes (v1; issue #443, roadmap #439)
+
+`brain/skillcontract/` is a **library** like `brain/contracts/` (no bot, no files, no clock of its own, not a module folder). `autopilot/skills.js` builds its readers from the bot and installs it, so the
+six skills an iron trip leans on keep their names, signatures and return values and gain a contract:
+
+```
+check (preconditions, read from the world, cheap)  ->  predict  ->  snapshot  ->  EXECUTE the existing skill  ->  snapshot  ->  verify  ->  diagnose  ->  recover option
+        | fails: the skill is NOT run; structured reason + legacy "no" (0 / false / { ok: false })                      | measured: bag, position, chest
+```
+
+| skill (`S.`) | preconditions that reject early (`code`) | prediction | verified from (channel) | legacy "no" |
+|---|---|---|---|---|
+| `goto(goal, o)` | `bad-args` (no coordinates), `unreachable` (cell outside the world), `forbidden` (work zone), `no-body` | stands within the goal | position before / after, `goal.isEnd` (look-at goals: within 4.6 of the block) | `{ ok: false, err: 'precondition', why: <code> }` |
+| `gather(what, n, o)` | `missing-tool` (no tool in the bag drops any matching block; `recover.item` = lowest tier that works), `no-room` (<= 1 free slot), `no-target` (nothing matching in view; the same `S.seen` rule the loop uses) | the drops of the matching blocks, up to `n` | bag gain of those drops | `0` |
+| `craft(name, n, o)` | `missing-ingredient` (an exhaustive search over the same recipes `S.craft` uses, planks variants and the table included; `missing` lists raw shortfalls), `bad-args` (no recipe) | `n` in the bag | bag gain of the item | `false` |
+| `smelt(input, n, o)` | `missing-ingredient` (input), `no-fuel`, `no-station` (no furnace known or in the bag, and none can be crafted), `bad-args` (does not smelt) | one output per input | bag gain of the output | `0` |
+| `store(where, items)` (new) | `unreachable` (not in reach / no clear view / not loaded), `bad-args` (not a container), `missing-ingredient` (nothing to put in) | the chest gains, the bag loses | the **chest's own contents** before / after, else the bag | `0` |
+| `fetch(where, items, { allowed })` (new) | `forbidden` (private chest: never; anything but common crop food unless `allowed: true`: Walter's "ask first"), `unreachable`, `no-room` | the bag gains, the chest loses | chest contents before / after, else the bag | `0` |
+
+`S.craft` calls for an ingredient of an outer craft (`o.depth > 0`) pass straight through: the outer call planned them.
+
+**The result** (`S.contract.last('craft')`, `S.contract.history()`, and as `.contract` on object return values like goto's `{ ok }`), one per call that was not trivial (a craft whose count is already in the bag is not a run):
+`{ v: 1, skill, skillV, stage: 'preflight'|'done'|'error', ran, ok, status, verified, code?, cause?, why?, need?, have?, missing?, recover?, expect, evidence, falseSuccess?, claim?, ms, caller }`.
+`status` is `success|failure|partial|aborted`; `verified` is `checked` only when the channel was read both before and after, `self` when it could not be (the actor's word), `none` for a rejection that never ran.
+`code` (why it was refused): `missing-tool missing-ingredient no-station no-fuel no-target unreachable no-room forbidden bad-args no-body`. `cause` (why a run fell short): the same codes when the precondition no longer holds afterwards
+(the bag filled mid-gather says `no-room`, not "failed"), else `false-success`, `partial`, `no-effect`, `timeout`, `cancelled`, `error`.
+`recover` is the one option to try next: `{ kind: craft|gather|acquire|make-room|approach|explore|ask|wait|retry|abandon, item?, count?, note, then?, cooldownMs? }`. The contract **never executes a recovery**: the executive picks it up (it is data).
+The single automatic step is a bag re-sync (`S.resyncInventory`) before a claimed success is doubted, so a lagging bag view is not reported as a false success.
+
+**False success, partial, cancellation** (all exercised in `test/skillcontract*.test.js`): the verdict compares the *measured* fraction of the prediction with what the code that acted *claimed*. A claim above the measurement is `falseSuccess`
+(smelt: the furnace window said 3, the bag shows 1; gather: blocks dug, drops never picked up; store: the loop counted 20, the chest kept 10). `smelt` returns the measured amount in that case (a count the bag does not hold helps nobody);
+the other skills return their legacy value unchanged and the verdict sits beside it. An abort or step timeout is written as `aborted` with the measured part, then **rethrown** (the scheduler's abort path is untouched); an abort that arrives after the goal was met is a `success`.
+
+### What the trace gets (only through `bot._runInfo.trace`, never a file)
+
+One chain per top-level call, `by: 'skills'` (it never touches the `runlog` step chain; the decision's `args.step` names the open step chain): `observation` (`source: 'skills'`), `decision` (`planner: 'deterministic'`), `skill` (`skillV`, `expect` = the prediction),
+`outcome`. `verified: 'checked'` is written only for an outcome whose channel was measured (above); an unmeasurable one says `self`; a rejection says `status: 'failure'`, `verified: 'none'`, `evidence: { stage: 'preflight', ran: false, code, need, have }`.
+**A learner (#451) must not count `ran: false` rejections against the skill's reliability**: nothing was attempted. `goto` is traced after the fact and only when it mattered (a failure, a rejection, 16+ blocks, 8+ s), because it is called hundreds of times a night
+and the recorder's 120 records a minute is shared; at most 12 skill chains a minute are written (`maxTracedPerMin`, counted in `S.contract.status().traceSkipped`). Skills called inside a skill are verified and remembered but not traced a second time.
+
+### Coordination for the other R1 work (documented, not wired)
+
+- **Executive / missions (#444, `goals.js`, `commit.js`)**: read `S.contract.last(id)` right after a skill call. `ran === false` means refused: act on `recover` (`kind: 'craft', item: 'stone_pickaxe'` is a subgoal), not on the legacy `0`.
+  `status === 'partial'` with `cause: 'no-room'` is "make room, then continue". Nothing in `skills.js` calls back into the planner.
+- **Failure memory (#445)**: `recover.cooldownMs` is the suggested pause before the same call is repeated unchanged (`no-effect` 60 s, `partial` 15 s); the key to remember is `skill` + `code|cause` + the args in the result's `need`/`expect`.
+- **Learning (#451)**: filter `outcome` records on `verified: 'checked'` and `evidence.ran !== false`; `skillV` is bumped whenever a spec's behaviour changes.
+- **The planner's menu**: `S.contract.describe()` returns each spec as the contract's `SkillSpec` (`{ v, id, version, requires, predicts: { text }, verifies, owner }`). The shared schema (`contracts/schema.js`) is **not** changed by this work; `predicts` is free text there,
+  the machine-readable prediction travels in each run's `expect`.
+- **Permissions** are preconditions here, not scores: the work zone (`forbidden`), "ask first" for a shared chest (`fetch` requires `shared: true` for common crop food or explicit permission via `allowed: true`), and never a private chest
+  (optional `brain/state/private-chests.json`, `[[x, y, z], ...]`; absent = none known). Both new storage operations refuse to run when contracts are off or their checks throw. Profiles are not read or changed.
+
+### Rollback, reload, limits
+
+- **Off with no restart**: `BRAIN_SKILLCONTRACT=off`, or an empty `brain/state/skillcontract-off` (checked every 5 s), or `S.contract.off = true` in the eval channel: every wrapper then calls the original and records nothing.
+  Reverting the commit is also safe: the wrappers are the only change to existing behaviour; `store` and `fetch` had no callers. Nothing is persisted by the contract itself.
+- **Fails open**: a spec or reader that throws means the skill runs as before (`S.contract.status().failOpen` counts it). The craft plan answers "unknown" (not "impossible") past 4000 search nodes.
+- **Hot reload**: `skills.js` drops `brain/skillcontract/` from `require.cache` at every build, so `ap.reload()` picks up edits to the library too.
+- **Not proven yet**: everything above is exercised on deterministic fixtures over the real recipes and the real `makeSkills`, not on a live or isolated Minecraft world, so how often a rejection fires in real play, whether any is wrong there
+  (a tool the registry says cannot harvest, a block the bot sees differently), and the cost of the `S.seen` look in `gather`'s check are unmeasured. `chopTree`, `mine`, `hunt` and the mining module's own digging are not wrapped.
+  `goto` is verified from the position, but the existing wrappers around it (`plan.js` shelter and shaft legs) call it several times per walk; each leg is its own run. Tool durability, and the true-but-unreachable target (seen, but walled in), are not preconditions.

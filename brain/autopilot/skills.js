@@ -23,6 +23,8 @@ const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|creeper|sp
 const PASSIVE_FOOD = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit' }
 
 module.exports = function makeSkills({ bot, api, log }) {
+  // brain/skillcontract is a plain library, not a module folder: drop it from the require cache with each rebuild so `ap.reload()` also picks up edits there
+  { const sep = require('path').sep, tag = `${sep}brain${sep}skillcontract${sep}`; for (const k of Object.keys(require.cache)) if (k.includes(tag)) delete require.cache[k] }
   const mcData = require('minecraft-data')(bot.version)
   const { Recipe } = require('prismarine-recipe')(bot.version)
   const { withPlankVariants } = require('./plankvariants')
@@ -933,6 +935,135 @@ module.exports = function makeSkills({ bot, api, log }) {
   if (bot._hotbarTimer) clearInterval(bot._hotbarTimer)
   bot._hotbarTimer = setInterval(() => { if (Date.now() - (bot._lastClickAt || 0) < 5000) return; S.sortHotbar().catch(() => {}) }, 30000)
   if (!S.resyncLight) S.resyncLight = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
+  // ---------- skill contract (issue #443, roadmap #439): prerequisites, predictions and verified outcomes for the iron-trip skills ----------
+  // goto, gather, craft and smelt keep their signatures and return values; each call is now checked BEFORE the expensive work (a missing tool, ingredient, fuel, station, target or
+  // permission is a structured rejection with a recovery option and the legacy "no": 0 / false / { ok: false }) and read from the world AFTER (bag, position, chest), so a false
+  // success, a partial result or a cancellation is told apart and recorded (bot._runInfo.trace, `verified: 'checked'` only when measured). S.store and S.fetch are the storage skills.
+  // Library: brain/skillcontract (pure, tested with fixtures). Interface, rollback and limits: brain/INTERFACE.md section 16.
+  // Rollback with no restart: BRAIN_SKILLCONTRACT=off, an empty brain/state/skillcontract-off, or S.contract.off = true: every wrapper then just calls the original.
+  {
+    const SC = require('../skillcontract')
+    const fs = require('fs')
+    const invCounts = () => { const o = {}; for (const it of bot.inventory.items()) o[it.name] = (o[it.name] || 0) + it.count; return o }
+    const recipeMemo = new Map()
+    // every recipe for an item, in the shape the plan wants: the SAME list S.craft searches (bot.recipesAll with a table, plus the stripped-log planks variants); null = cannot read recipes
+    const recipesOf = (name) => {
+      if (recipeMemo.has(name)) return recipeMemo.get(name)
+      let out = null
+      try {
+        const item = mcData.itemsByName[name]
+        if (!item) out = []
+        else if (typeof bot.recipesAll === 'function') out = withPlankVariants(bot.recipesAll(item.id, null, true), item, mcData, Recipe).map(r => ({ result: { count: r.result.count }, requiresTable: !!r.requiresTable, ingredients: r.delta.filter(d => d.count < 0).map(d => ({ name: mcData.items[d.id].name, count: -d.count })) }))
+      } catch { out = null }
+      recipeMemo.set(name, out); return out
+    }
+    const blockMemo = new Map()
+    const blocksMatching = (what) => { const k = String(what); if (!blockMemo.has(k)) blockMemo.set(k, mcData.blocksArray.filter(b => (what instanceof RegExp ? what.test(b.name) : Array.isArray(what) ? what.includes(b.name) : false))); return blockMemo.get(k) }
+    const asVec = (p) => !p ? null : Array.isArray(p) ? v(p[0], p[1], p[2]) : (p.position ? p.position : p.x != null ? v(p.x, p.y, p.z) : null)
+    const registryFile = process.env.BOT_REGISTRY || require('path').join(__dirname, '..', '..', '..', 'bot-shared', 'registry.json')
+    S.privateChests = () => {
+      const file = api.statePath('private-chests.json')
+      if (!fs.existsSync(file)) return []
+      const list = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!Array.isArray(list) || !list.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger))) throw new Error('invalid private chest list')
+      return list
+    }
+    const env = {
+      mc: mcData, inv: invCounts, freeSlots: () => bot.inventory.emptySlotCount(),
+      pos: () => { const p = bot.entity && bot.entity.position; return p ? [p.x, p.y, p.z] : null },
+      recipesOf,
+      tableOk: () => !!(S.has('crafting_table') || S.tableNear(4.5) || S.knownTable(40)),
+      furnaceOk: () => !!(S.has('furnace') || S.furnaceNear(4.5) || bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })),
+      fuelPlan: (n, o) => S.fuelPlan(n, { keepLogs: (o && o.keepFuelLogs) || 0 }), smeltOf: SMELT_OF,
+      blocksMatching,
+      // the first thing the gather loop would do: the matching blocks in view (same radius, same line-of-sight rule, established blocks and the caller's filter left out)
+      visibleTargets: (what, o = {}) => { let c = S.seen(what, { radius: o.radius || 40, needSight: o.needSight !== false }).filter(b => !(S.isEstablished && S.isEstablished(b))); if (typeof o.filter === 'function') c = c.filter(o.filter); return c },
+      goalTarget: (g) => { if (!g) return null; if (g.pos && g.pos.x != null) return { x: g.pos.x, y: g.pos.y, z: g.pos.z }; if (g.x != null && g.z != null) return { x: g.x, y: g.y != null ? g.y : undefined, z: g.z }; return null },
+      canMine: (b) => !(b.harvestTools && !S.toolFor(b).best),          // S.mine's own rule: a block with a harvest list and no tool in the bag for it is not walked to
+      zoneRefuses: (tg) => S.zoneRefuses(tg),
+      arrived: (g) => { try { if (g && g.constructor && g.constructor.name === 'GoalLookAtBlock' && g.pos) return bot.entity.position.distanceTo(v(g.pos.x + 0.5, g.pos.y + 0.5, g.pos.z + 0.5)) <= 4.6; if (g && typeof g.isEnd === 'function') return !!g.isEnd(S.flo(bot.entity.position)) } catch {} return null },
+      container: (p) => { const pv = asVec(p); if (!pv) return null; const b = S.block(pv); if (!b) return null; return { name: b.name, inReach: reachOk(b), canSee: S.canSee(b), dist: S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) } },
+      isPrivate: (p) => {
+        const pv = asVec(p)
+        if (!pv) return true
+        const reserved = require('../storage-model').reservedFromFile(registryFile, { strict: true })
+        const privateKeys = new Set(S.privateChests().map(q => q.join(',')))
+        const blocked = q => reserved.has([q.x, q.y, q.z].join(',')) || privateKeys.has([q.x, q.y, q.z].join(','))
+        if (blocked(pv)) return true
+        const b = S.block(pv)
+        // A double chest exposes both halves in one window.
+        if (b && /^(trapped_)?chest$/.test(b.name) && b.getProperties?.().type !== 'single') {
+          return [[1,0],[-1,0],[0,1],[0,-1]].some(([x,z]) => blocked(v(pv.x+x,pv.y,pv.z+z)))
+        }
+        return false
+      }
+    }
+    const specs = SC.makeSpecs(env)
+    specs.smelt.fuelNames = () => FUEL
+    let offAt = 0, offVal = false
+    const enabled = () => {
+      if (S.contract && S.contract.off) return false
+      if (Date.now() - offAt > 5000) { offAt = Date.now(); offVal = SC.switchedOff({ env: process.env, exists: () => fs.existsSync(api.statePath('skillcontract-off')) }) }
+      return !offVal
+    }
+    const traceOf = () => (bot._runInfo && bot._runInfo.trace) || null
+    const contract = SC.createContract({
+      specs, enabled, scope: () => S.ctx, log: (t, m) => log(t, m), isCancel: (e) => !!e && (S.isAbort(e) || e.name === 'StepTimeout'),
+      view: { inv: invCounts, pos: env.pos, free: env.freeSlots },
+      trace: traceOf, parent: () => { const tr = traceOf(); return tr && tr.findOpen ? tr.findOpen({ by: 'runlog' }) : null },
+      settle: () => S.resyncInventory()
+    })
+    S.contract = Object.assign(contract, { env, off: false, VERSION: SC.VERSION, describe: () => Object.values(specs).map(s => SC.toSkillSpec(s)) })
+    const caller = () => { try { return (bot._ap && bot._ap.G && bot._ap.G.lastStep) || undefined } catch { return undefined } }
+    const via = async (id, args, exec) => (await contract.run(id, args, exec, { caller: caller() })).value
+
+    const orig = { goto: S.goto, gather: S.gather, craft: S.craft, smelt: S.smelt }
+    S.goto = (goal, o = {}) => via('goto', { goal, opts: o }, () => orig.goto(goal, o))
+    S.gather = (what, count, o = {}) => via('gather', { what, count, opts: o }, () => orig.gather(what, count, o))
+    S.craft = (name, count = 1, o = {}) => (o.depth > 0 ? orig.craft(name, count, o) : via('craft', { name, count, opts: o }, () => orig.craft(name, count, o)))     // depth > 0: an ingredient of an outer craft, already planned
+    S.smelt = (input, n, o = {}) => via('smelt', { input, n, opts: o }, () => orig.smelt(input, n, o))
+
+    // ---- storage: new skills (nothing called them before). where = the chest's position (Vec3, {x,y,z} or [x,y,z]); items = [{ name, count? }] (no count = all of it) ----
+    const openBox = async (b) => { let t; try { return await Promise.race([bot.openContainer(b), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+    const boxCounts = (box) => { const o = {}; for (const it of box.containerItems()) o[it.name] = (o[it.name] || 0) + it.count; return o }
+    // put the listed items into a chest in reach and in view. -> how many items the chest took. Verified against the chest's own contents before and after.
+    S.store = (where, items) => via('store', { pos: where, items }, async (ctl) => {
+      const b = S.block(asVec(where)); if (!b) return 0
+      S.closeWindows()
+      let box; try { box = await openBox(b) } catch (e) { log('STORE_OPEN_FAIL', e.message); return 0 }
+      let moved = 0
+      try {
+        const before = boxCounts(box)
+        for (const want of items || []) {
+          const have = bot.inventory.items().filter(i => i.name === want.name)
+          let left = want.count > 0 ? want.count : Infinity
+          for (const it of have) { if (left <= 0) break; const n = Math.min(it.count, left); try { await box.deposit(it.type, null, n); moved += n; left -= n } catch { break } S.check() }
+        }
+        await S.wait(250)
+        ctl.note('box', { before, after: boxCounts(box) })
+      } finally { try { box.close() } catch {} }
+      return moved
+    })
+    // take the listed items out of a chest in reach and in view. Refused before the walk unless it is common crop food from a shared chest, or the caller holds a permission
+    // ({ allowed: true }); never from a private chest (brain/state/private-chests.json). -> how many items came out.
+    S.fetch = (where, items, { allowed = false, shared = false } = {}) => via('fetch', { pos: where, items, allowed, shared }, async (ctl) => {
+      const b = S.block(asVec(where)); if (!b) return 0
+      S.closeWindows()
+      let box; try { box = await openBox(b) } catch (e) { log('FETCH_OPEN_FAIL', e.message); return 0 }
+      let moved = 0
+      try {
+        const before = boxCounts(box)
+        for (const want of items || []) {
+          let left = want.count > 0 ? want.count : 1
+          for (const it of box.containerItems().filter(i => i.name === want.name)) { if (left <= 0) break; const n = Math.min(it.count, left); try { await box.withdraw(it.type, null, n); moved += n; left -= n } catch { break } S.check() }
+        }
+        await S.wait(250)
+        ctl.note('box', { before, after: boxCounts(box) })
+      } finally { try { box.close() } catch {} }
+      return moved
+    })
+  }
+
   return S
 }
 
