@@ -11,21 +11,21 @@ const { Recipe } = require('prismarine-recipe')('1.21.6')
 const v = (...a) => new Vec3(...a)
 const shape = [[0, 0, 0, 1, 1, 1]]
 
-function rig(t, root = 'observatory', trial = null) {
+function rig(t, root = 'observatory', trial = null, arm, projectTestProvider) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'project-solo-'))
   const dir = trial ? path.join(tmp,'bot','brain','state') : tmp
   fs.mkdirSync(dir, { recursive: true })
   const saved = { ...process.env }
   process.env.AUTOPILOT_PROJECTS = process.env.AUTOPILOT_PROJECT_EXECUTE = 'on'
   t.after(() => {
-    for (const k of ['AUTOPILOT_PROJECTS','AUTOPILOT_PROJECT_EXECUTE','BOT_WORLD_ID','BENCH_NAME','OFFLINE_PROJECT_TRIAL']) {
+    for (const k of ['OFFLINE_PROJECT_ARM','AUTOPILOT_PROJECTS','AUTOPILOT_PROJECT_EXECUTE','BOT_WORLD_ID','BENCH_NAME','OFFLINE_PROJECT_TRIAL']) {
       if (saved[k] == null) delete process.env[k]
       else process.env[k] = saved[k]
     }
     fs.rmSync(tmp, { recursive: true })
   })
   let now = 50000
-  const api = { statePath: f => path.join(dir, f), worldId: 'trial456', now: () => now }
+  const api = { projectTestProvider, statePath: f => path.join(dir, f), worldId: 'trial456', now: () => now }
   const mine = root === 'mining-base'
   const permit = { world: api.worldId, player: 'solo', project: root, status: 'granted', site: [0,64,0],
     dimension: 'overworld', storage: [1,64,2], furnace: [-2,64,1], table: [-2,64,2], sources: {}, survey: {} }
@@ -132,7 +132,8 @@ function rig(t, root = 'observatory', trial = null) {
     const skills = require('../brain/autopilot/skills')({ bot, api, log: () => {} })
     Object.assign(S, skills, { ...S }, { count: skills.count, skyVisible: () => true })
   }
-  const r = { bag, bot, S, placed, permit, write, put, opens: () => opens, input: () => input,
+  if (arm) process.env.OFFLINE_PROJECT_ARM = arm
+  const r = { dir, bag, bot, S, placed, permit, write, put, opens: () => opens, input: () => input,
     restart() {
       const M = {}, log = (tag, message) => { if (trial && tag === 'GOAL_NEED_ERR') assert.fail(message) }
       const G = r.G = require('../brain/autopilot/goals')(S, M, api, log)
@@ -334,3 +335,45 @@ test('lost deposit acknowledgement survives restart without spending a second or
   assert.equal(r.X.status().projects[0].status, 'done')
   assert.equal(r.bag.raw_iron, 1)
 })
+
+for (const root of ['observatory','mining-base']) for (const mode of ['shortage','restart','detour']) for (const arm of ['deterministic','prediction','model']) {
+  test(root + ' ' + arm + ' chooses real ' + mode + ' targets in the picker', async t => {
+    const total = root === 'observatory' ? 60 : 29
+    // Oppose the prediction on one template. On the other use the runner's fake-last provider.
+    const first = arm === 'model' && root === 'mining-base'
+    const provider = first && { propose({ id, user }) {
+      const place = JSON.parse(user).options[0].place
+      return { ok: true, costUsd: 0, content: { id, actions: [{ action: 'goto', args: { place } }] } }
+    } }
+    const r = rig(t,root,require('../tools/offline/lib/project-trial').scenario(root,mode),arm,provider)
+    const moves = [], go = r.S.goto
+    r.S.goto = (g,o) => {
+      moves.push([g.x,g.y,g.z])
+      if (mode === 'detour' && g.x === -11) for (let z = -6; z <= 6; z++)
+        for (let y = 64; y <= 66; y++) r.put([-8,y,z],'bricks')
+      return go(g,o)
+    }
+    const digs = [], dig = r.bot.dig
+    r.bot.dig = b => { digs.push(b.position.toString()); return dig(b) }
+    let restarted = false
+    for (let i = 0; i < 140 && r.placed.size < total; i++) {
+      await r.next()
+      if (mode === 'restart' && !restarted && r.placed.size === 1) { r.restart(); restarted = true }
+    }
+    assert.equal(r.placed.size,total)
+    await r.next()
+    assert.equal(r.X.status().projects[0].state,'done')
+    const rows = fs.readFileSync(path.join(r.dir,'project-decisions.jsonl'),'utf8').trim().split('\n').map(x => JSON.parse(x))
+    const kind = { shortage:'source', restart:'roof', detour:'route' }[mode]
+    const c = rows.find(x => x.event === 'choice' && x.kind === kind)
+    assert.ok(c,'missing ' + kind + ' choice')
+    assert.equal(c.fallback,undefined)
+    assert.equal(c.index, arm === 'deterministic' || first ? 0 : arm === 'prediction' ? c.predicted : c.options.length-1)
+    if (first) assert.notEqual(c.index,c.predicted)
+    else if (arm !== 'deterministic') assert.notEqual(c.index,0,JSON.stringify(c))
+    const [x,y,z] = c.options[c.index].pos
+    if (mode === 'shortage') assert.equal(digs[0],v(x,y,z).toString())
+    if (mode === 'detour') assert.ok(moves.some(a => a.join() === [x,y,z].join()))
+    if (mode === 'restart') assert.equal([...r.placed][1],v(x,y+2,z).toString())
+  })
+}
