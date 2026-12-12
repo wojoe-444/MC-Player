@@ -35,7 +35,7 @@ and of each agent, the config and its fingerprint, the provenance, and a digest 
 
 | call | what it does |
 | --- | --- |
-| `create(name, { world: { seed, gameVersion, levelName? }, agents: [{ id, username }], config?, agentStateVersion?, limits? })` | records the identity once; refuses live account names (default `OzoGo444`) |
+| `create(name, { world: { seed, gameVersion, levelName? }, agents: [{ id, username }], config?, agentStateVersion?, limits? })` | records the identity once; refuses live account names (OzoGo444, Smeo444 and any entries in liveAccounts) |
 | `save(name, { worldDir, agents: { <id>: dir }, identity: { agents: { <id>: { username } } }, clock?, config?, provenance?, label?, pin? })` | verifies, copies to `.tmp-*`, hashes, snapshot-checks, renames into place, applies retention |
 | `restore(name, { worldDir?, agents?: { <id>: dir }, seq?, identity?, config?, allowConfigChange? })` | newest checkpoint that verifies (older when one is corrupt); stages beside each target, swaps all together; returns `{ seq, clock, config, provenance, skipped }` |
 | `latest`, `info`, `list`, `usage`, `verify(name, { seq?, deep? })` | read only, no lock, no world check |
@@ -66,8 +66,7 @@ Codes: `invalid-name`, `invalid`, `no-campaign`, `exists`, `locked`, `suspended`
 * **Retention and disk.** Keep the newest `keep` (default 5) plus at most `maxPins` (3) pinned; the newest good checkpoint is never dropped. Limits per checkpoint, per campaign, in
   total, and a free-disk floor (default 5000 MB, the bed's own). When the campaign budget needs room, the oldest unpinned checkpoints go *before* the copy; if even that is not enough,
   the save is refused and nothing is deleted. A statfs failure refuses the save.
-* **Locking.** `wx` create, stale when the pid is dead or the lock is 4 hours old, taken over by renaming it away; release only by the token that took it; the owner re-checks the
-  lock just before the commit rename.
+* **Locking.** Exclusive creation admits one writer. A separate exclusive recovery guard serializes stale cleanup. Under that guard, verify the token and dead local PID again before unlinking. Recheck ownership before commit.
 * **Suspension.** Every writing operation asks `guard.worldUp` first (Walter's game or a playing live bot) and again between files and before the commit. It stops, removes its
   half-written folder, records `status.json: suspended` and returns `suspended`; the next successful operation clears it. Read-only calls keep working.
 * **Safe cleanup.** Deletion is only ever of a path strictly inside a known root and of a name the module gives its own leftovers; links and junctions are dropped, never followed;
@@ -91,13 +90,10 @@ None of this is wired. Suggested wiring, all behind `--campaign <name>` so the d
 
 ## Gaps (honest list)
 
-* **Not wired and not tried on a real world.** All tests use a hand-built `level.dat` (gzipped NBT with `Data.LevelName`, `Data.WorldGenSettings.seed`, `Data.Version.Name`,
-  `Time`, `DayTime`) and a few small files. The reader's layout assumptions for 1.21.6 (seed under `WorldGenSettings`, version under `Version.Name`) are unverified against a real
-  save; a real server run is the first thing to do once the runner is wired. The synthetic fixture passes `identityCheck` by construction.
+* **Runner integration pending.** The reader successfully extracted the seed, version, level name and clock from a real 1.21.6 offline-bed level.dat. Automated tests use synthetic worlds. Full stop, checkpoint and resume still need an end-to-end server trial.
 * **Quiescence is detected, not enforced.** `changed-during-save` compares file sizes and mtimes before and after the copy; a same-size write within the filesystem's mtime
   resolution would be missed. The caller must stop the server (or `save-off` + `save-all flush`).
-* **Lock takeover race.** Two processes finding the same stale lock in the same instant can both believe they own it; the pre-commit `held()` check narrows but does not close it.
-  Pid reuse by an unrelated live process holds a dead writer's lock until it is 4 hours old.
+* **Lock recovery limits.** A reused PID, unreadable owner, or crash while holding campaign.lock.recovery can delay recovery. Verify no writer or recovery process is active before manually clearing an abandoned lock. A live writer never loses ownership based on elapsed time.
 * **Budgets are not transactional across campaigns.** The total-bytes and free-disk checks run once at the start of a save; peak use during a save is existing + new; a second
   campaign saving at the same moment is not counted. Quarantined `.corrupt-*` folders count against the budget until `cleanup`.
 * **Eviction before commit.** To make room the oldest unpinned checkpoints are removed before the new one is copied; if that save then fails, they stay gone (the newest good one never is).
@@ -107,7 +103,7 @@ None of this is wired. Suggested wiring, all behind `--campaign <name>` so the d
 * **A restore crash is simulated in-process** (throws at three points); only the save has a killed-process test.
 * **`guard.worldUp` itself is not exercised here** (it runs PowerShell); tests inject it. The default is the bed's own guard with the bed dir, as used by `runner.js`.
 * **Not covered:** concurrent saves from two OS processes on one campaign beyond the lock race test; case-insensitive filename collisions across platforms; very long Windows paths;
-  Walter's real accounts (the store only refuses a configured list of names, default `OzoGo444`; add Smeo's live name via `liveAccounts` when known).
+  live-account aliases beyond OzoGo444 and Smeo444 unless provided through liveAccounts.
 
 ## Transferable lessons (for `docs/guides/hands-off-loop-guide.md`, not yet added there so as not to touch shared docs from this branch)
 

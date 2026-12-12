@@ -59,7 +59,7 @@ function createStore(opts = {}) {
   const limits = { ...DEFAULT_LIMITS, ...(opts.limits || {}) }
   const now = opts.now || Date.now
   const pollMs = opts.pollMs != null ? opts.pollMs : 1500
-  const liveAccounts = (opts.liveAccounts || ['OzoGo444']).map(s => s.toLowerCase())
+  const liveAccounts = ['OzoGo444', 'Smeo444', ...(opts.liveAccounts || [])].map(s => s.toLowerCase())
   const worldUp = opts.worldUp || (() => require('./guard').worldUp({ bedDir }))
   const freeBytes = opts.freeBytes || ((dir) => { try { const s = fs.statfsSync(dir); return s.bavail * s.bsize } catch { return null } })
   const stage = (name, ctx) => { if (opts.onStage) opts.onStage(name, ctx) }           // test hook: throw (or exit) at a named point of a save
@@ -100,7 +100,7 @@ function createStore(opts = {}) {
     if (!o.create && !fs.existsSync(p.dir)) return fail('no-campaign', `no campaign named ${name}`)
     if (o.create) { const r = ensureRoot(); if (r) return r }
     fs.mkdirSync(p.dir, { recursive: true })
-    const lk = L.acquire(p.lock, { purpose: op, now, waitMs: opts.lockWaitMs || 0, maxAgeMs: opts.lockMaxAgeMs })
+    const lk = L.acquire(p.lock, { purpose: op, now, waitMs: opts.lockWaitMs || 0 })
     if (!lk.ok) { if (o.create && !fs.readdirSync(p.dir).length) fs.rmdirSync(p.dir); return fail('locked', `campaign ${name} is in use${lk.holder ? ` (pid ${lk.holder.pid}, ${lk.holder.purpose})` : ''}`, { holder: lk.holder }) }
     try {
       let camp = null

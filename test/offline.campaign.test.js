@@ -69,6 +69,7 @@ test('create: names, accounts and roots are validated; a live account or a live 
   const s = setup({ create: false })
   for (const bad of ['', 'Upper', '../x', 'a/b', 'con', 'x'.repeat(60)]) assert.strictEqual(s.store.create(bad, SPEC).code, 'invalid-name', bad)
   assert.strictEqual(s.store.create('c1', { ...SPEC, agents: [{ id: 'x', username: 'OzoGo444' }] }).code, 'live-account')
+  assert.strictEqual(s.store.create('c1', { ...SPEC, agents: [{ id: 'x', username: 'sMeO444' }] }).code, 'live-account')
   assert.strictEqual(s.store.create('c1', { ...SPEC, agents: [{ id: 'x', username: 'ab' }] }).code, 'invalid')
   assert.strictEqual(s.store.create('c1', { ...SPEC, agents: [{ id: 'x', username: 'Same' }, { id: 'y', username: 'same' }] }).code, 'invalid')
   assert.strictEqual(s.store.create('c1', { ...SPEC, world: { seed: 1 } }).code, 'invalid')
@@ -351,7 +352,7 @@ test('disk limits: too large, over the campaign budget, over the total, too litt
 })
 
 // ======== locking
-test('locking: a live holder blocks a second writer, a dead or expired one does not, only the owner releases', () => {
+test('locking: a live holder blocks a second writer, only a dead one can be reclaimed, only the owner releases', () => {
   const s = setup()
   const f = path.join(s.store.root, 'camp', 'campaign.lock')
   const a = L.acquire(f, { purpose: 'someone' }); assert.ok(a.ok)
@@ -363,19 +364,23 @@ test('locking: a live holder blocks a second writer, a dead or expired one does 
   a.release(); assert.ok(s.save().ok); assert.ok(!fs.existsSync(f), 'released')
   // expired
   fs.writeFileSync(f, JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'old', purpose: 'x', at: Date.now() - 10 * 3600000 }))
-  assert.ok(s.save().ok)
+  assert.strictEqual(s.save().code, 'locked')
   // dead pid (a process that has exited)
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout
   fs.writeFileSync(f, JSON.stringify({ pid: +dead, host: os.hostname(), token: 'ghost', purpose: 'x', at: Date.now() }))
+  fs.writeFileSync(f + '.recovery', 'another recovery in progress')
+  assert.strictEqual(s.save().code, 'locked')
+  fs.unlinkSync(f + '.recovery')
   assert.ok(s.save().ok)
   // somebody else's release cannot free ours
   const b = L.acquire(f, {}); fs.writeFileSync(f, JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'other', purpose: 'y', at: Date.now() })); b.release()
   assert.ok(fs.existsSync(f)); assert.strictEqual(b.held(), false); fs.unlinkSync(f)
   // two real processes race for one lock: exactly one wins
   const code = `const L=require(${JSON.stringify(path.join(__dirname, '..', 'tools', 'offline', 'lib', 'campaign-lock.js'))});const r=L.acquire(process.env.LF,{});process.stdout.write(r.ok?'won':'lost');if(r.ok){const t=Date.now();while(Date.now()-t<700);}`
-  const run = () => new Promise(res => { const c = require('child_process').spawn(process.execPath, ['-e', code], { env: { ...process.env, LF: path.join(fresh('race'), 'x.lock') } }); let o = ''; c.stdout.on('data', d => { o += d }); c.on('close', () => res(o)) })
-  const lf = path.join(fresh('race2'), 'x.lock'), spawnOne = () => new Promise(res => { const c = require('child_process').spawn(process.execPath, ['-e', code], { env: { ...process.env, LF: lf } }); let o = ''; c.stdout.on('data', d => { o += d }); c.on('close', () => res(o)) })
-  return Promise.all([spawnOne(), spawnOne(), spawnOne()]).then(res => { assert.strictEqual(res.filter(x => x === 'won').length, 1, res.join(',')); void run })
+  const lf = path.join(fresh('race2'), 'x.lock')
+  fs.writeFileSync(lf, JSON.stringify({ pid: +dead, host: os.hostname(), token: 'ghost', at: Date.now() }))
+  const spawnOne = () => new Promise(res => { const c = require('child_process').spawn(process.execPath, ['-e', code], { env: { ...process.env, LF: lf } }); let o = ''; c.stdout.on('data', d => { o += d }); c.on('close', () => res(o)) })
+  return Promise.all([spawnOne(), spawnOne(), spawnOne()]).then(res => { assert.strictEqual(res.filter(x => x === 'won').length, 1, res.join(',')) })
 })
 
 // ======== suspension when Minecraft opens
