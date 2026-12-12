@@ -161,11 +161,12 @@ module.exports = function makeSkills({ bot, api, log }) {
   // With the nav module loaded this is nav's escalating go-to (brain/nav/reach.js): when the plain path fails it digs, bridges, pillars and
   // tears walls down (and rebuilds base walls behind it) until it arrives. `ms` is the plain attempt; `maxMs` caps the whole thing;
   // `escalate: false` keeps it to one plain attempt (item pickup, chasing); `dig: true` skips the plain attempt.
-  S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null } = {}) => {
+  S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null, _pickup } = {}) => {
     S.check()
     // always give timers a turn: a caller looping on goals that are already satisfied (nav returns without awaiting a tick) starved the
     // event loop for two minutes at 14:23 and again at 14:51 (no evals, no reflex timers)
     await new Promise(r => setImmediate(r))
+    if (_pickup) return pickupWalk(goal, _pickup)
     // the breath reflex owns the movement keys while the bot is out of air (a dig under water drowned it at 14:50): wait for it
     for (let i = 0; i < 40 && (bot._reflexes ? holderOf(bot, 'body') === 'breath' : (bot._breathBusyUntil || 0) > Date.now()); i++) await new Promise(r => setTimeout(r, 500))
     try { await api.safehand.ensureSafeForMove() } catch {}
@@ -229,13 +230,20 @@ module.exports = function makeSkills({ bot, api, log }) {
     // out of the hillclimber's shelter through a doorway first, and never an escalating go-to from inside it: at 00:45 a no-path to the mine
     // escalated and dug through the north wall (plan.js defines S.inShelter / S.shelterOut)
     if (S.inShelter && !o._leaving && S.inShelter(bot.entity.position)) {
-      if (tg && !S.inShelter({ x: tg.x, y: bot.entity.position.y, z: tg.z })) { const out = S.shelterOut && S.shelterOut(); if (out) await S.goto(new goals.GoalNear(out.x, out.y, out.z, 1), { dig: false, ms: 30000, escalate: false, _leaving: true }) }
+      if (tg && !S.inShelter({ x: tg.x, y: bot.entity.position.y, z: tg.z })) {
+        const out = S.shelterOut && S.shelterOut()
+        if (out) {
+          const exit = await S.goto(new goals.GoalNear(out.x, out.y, out.z, 1), { dig: false, ms: o._pickup ? o.ms : 30000, escalate: false, _leaving: true, _pickup: o._pickup })
+          if (o._pickup && (!exit.ok || o._pickup.isAborted())) return { ok: false, err: 'exit interrupted' }
+        }
+      }
       if (S.inShelter(bot.entity.position)) o = { ...o, escalate: false, dig: false }
     }
     if (o.dig && S.noDigAt(bot.entity.position)) o = { ...o, dig: false }
     // the navigator's escalation digs, pillars and towers whatever dig says: never inside a no-dig area (Walter's bases)
     if (S.noDigAt(bot.entity.position) || (tg && S.noDigAt({ x: tg.x, y: 64, z: tg.z }))) o = { ...o, escalate: false }
     let r = await gotoBase(goal, o)
+    if (o._pickup) return r // rescan entities instead of retrying a snapshot after a hop or fight
     // like a player: when the exact path fails, get roughly close first (the new view often shows the way: a door, a gap), then try the exact goal once more
     // the hop keeps the bot's own height: GoalNearXZ is met at any height, so it rode a shaft down to a tunnel under the goal, and the retry climbed back (finding-smeo-light-walk-nopath)
     // not after a walk the stuck monitor gave up on ('stuck'): that is a stall at this very spot, and a hop along the same line pushes at the same wall again.
@@ -359,22 +367,141 @@ module.exports = function makeSkills({ bot, api, log }) {
     }
     return out.sort((a, b) => a.d - b.d).map(o => o.e)
   }
-  S.pickup = async (radius = 10, ms = 9000) => {
-    const t0 = now()
-    let n = 0
-    while (now() - t0 < ms) {
-      S.check()
-      // drops lying inside a berry bush stay there (Walter: losing some berries beats walking into the thorns)
-      const its = S.itemEntities(radius).filter(e => !S.banned('i' + e.id) && !/sweet_berry_bush|cactus/.test((S.block(e.position.floored()) || {}).name || ''))
-      if (!its.length) break
-      if (S.freeSlots() === 0) break
-      const e = its[0]
-      const r = await S.goto(new goals.GoalNear(e.position.x, e.position.y, e.position.z, 0.6), { dig: false, ms: 6000, escalate: false })
-      n++
-      if (!r.ok) S.ban('i' + e.id, 60000)
-      await S.wait(120)
+  // A pickup owns one plain goal at a time. Always join the walk, including on
+  // cancellation. Neither the generic stopMoving nor nav.stop is owner-scoped.
+  async function pickupWalk(goal, pickup) {
+    const { isAborted, deadline } = pickup
+    if (isAborted()) return { ok: false, err: 'aborted' }
+    try { await api.safehand?.ensureSafeForMove() } catch { return { ok: false, err: 'unsafe hand' } }
+    const ms = deadline - now()
+    if (ms <= 0 || isAborted()) return { ok: false, err: 'aborted' }
+    pickup.goal = goal
+    S.stats.goto++
+    const nav = api.nav?.reach && api.nav.goto ? api.nav : null
+    let r
+    if (nav) {
+      // Physics may pause. Signal the exact attempt, then wait for nav to
+      // release it before returning control to the caller.
+      const controller = new AbortController()
+      const cancel = () => controller.abort()
+      const timer = setTimeout(cancel, ms)
+      const off = pickup.onAbort?.(cancel)
+      try {
+        r = await nav.goto(goal, { label: 'autopilot', ms, maxMs: ms, escalate: false, noLadders: true, isAborted, pickupSignal: controller.signal })
+      } finally {
+        clearTimeout(timer)
+        off?.()
+      }
+    } else {
+      const pf = bot.pathfinder
+      const walk = makeMoves(false)
+      walk.scafoldingBlocks = []
+      pf.setMovements(walk)
+      const stop = () => { if (pf.goal === goal) pf.setGoal(null) }
+      const tick = () => { if (isAborted()) stop() }
+      const timer = setTimeout(stop, ms)
+      const off = pickup.onAbort?.(stop)
+      bot.on('physicsTick', tick)
+      try {
+        await pf.goto(goal)
+        r = goal.isEnd(flo(bot.entity.position)) ? { ok: true } : { ok: false, err: 'nopath' }
+      } catch (e) { r = { ok: false, err: e.name } } finally {
+        clearTimeout(timer)
+        off?.()
+        bot.off('physicsTick', tick)
+        stop()
+      }
     }
-    return n
+    if (!r.ok) S.stats.gotoFail++
+    return r
+  }
+
+  const pickupHazard = /^(sweet_berry_bush|cactus|lava|fire|soul_fire|campfire|soul_campfire|magma_block|powder_snow|wither_rose|pointed_dripstone)$/
+  const fullCube = b => b?.shapes?.some(s => s[0] === 0 && s[1] === 0 && s[2] === 0 && s[3] === 1 && s[4] === 1 && s[5] === 1)
+  function pickupCell(p) {
+    const feet = S.block(p), head = S.block(p.offset(0, 1, 0)), below = S.block(p.offset(0, -1, 0))
+    // GoalNear(0.6) needs the exact feet cell. A solid ceiling makes that
+    // impossible. Partial shapes and unknown terrain are not proof of a seal.
+    if ([feet, head, below].some(b => pickupHazard.test(b?.name))) return null
+    return { blocked: !!fullCube(head), airborne: AIR.test(below?.name) && AIR.test(feet?.name), known: !!(feet && head && below) }
+  }
+  // A drop can rest just over an edge, or in a one-high recess. Only
+  // substitute a known clear, supported stand within horizontal pickup reach.
+  function pickupStand(p, pos, cell) {
+    if (!cell.blocked && !cell.airborne) return p
+    const sides = HORIZ.map(([x, z]) => p.offset(x, 0, z)).filter(q =>
+      Math.hypot(q.x + 0.5 - pos.x, q.z + 0.5 - pos.z) <= 1.25 &&
+      AIR.test(S.block(q)?.name) && AIR.test(S.block(q.offset(0, 1, 0))?.name) &&
+      fullCube(S.block(q.offset(0, -1, 0))) && pickupCell(q) && !S.zoneRefuses(q))
+    const dist = q => bot.entity.position.distanceTo(q.offset(0.5, 0, 0.5))
+    return sides.sort((a, b) => dist(a) - dist(b))[0] || (cell.blocked ? null : p)
+  }
+
+  S.pickup = async (radius = 10, ms = 9000) => {
+    const end = Math.min(now() + ms, S.stepDeadline || Infinity), ctx = S.ctx
+    const gone = new Set(), tried = new Map(), falling = new Map()
+    let n = 0, interrupted = false, active
+    const collect = (_, e) => gone.add(e)
+    const changed = g => { if (g && g !== active?.goal) interrupted = true }
+    const busy = () => interrupted || ctx !== S.ctx || bot._combat?.engaged?.() ||
+      (bot._reflexes ? holderOf(bot, 'body') === 'breath' : bot._breathBusyUntil > now())
+    const live = e => !gone.has(e) && e.isValid !== false && bot.entities[e.id] === e && e.position
+    if (bot.pathfinder?.goal || api.nav?.nav?.current || api.nav?.nav?.digDepth) return 0
+    if (ms > 0 && end <= now()) S.check()
+    bot.on('playerCollect', collect)
+    bot.on('goal_updated', changed)
+    try {
+      while (now() < end && !busy()) {
+        S.check()
+        if (!S.freeSlots()) break
+        let pending = false, target
+        for (const e of S.itemEntities(radius)) {
+          if (!live(e) || S.banned('i' + e.id)) continue
+          const p = flo(e.position), cell = pickupCell(p)
+          if (!cell || tried.get(e) === key(p)) continue
+          // Re-sample unsupported drops while their cell changes. A stationary
+          // item on the lip of a block can also have air directly underneath.
+          if (cell.airborne) {
+            if (falling.get(e)?.cell !== key(p)) falling.set(e, { cell: key(p), since: now() })
+            if (now() - falling.get(e).since < 250) { pending = true; continue }
+          }
+          const stand = pickupStand(p, e.position, cell)
+          if (!stand || (!stand.equals(p) && S.zoneRefuses(p))) continue
+          target = { e, p, stand, cell }
+          break
+        }
+        if (!target && !pending) break
+        if (target) {
+          const { e, p, stand, cell } = target
+          const deadline = Math.min(end, now() + 6000)
+          const stale = () => {
+            if (!live(e) || !flo(e.position).equals(p)) return true
+            const current = pickupCell(p)
+            if (!current || current.airborne !== cell.airborne) return true
+            const destination = stand.equals(p) ? current : pickupCell(stand)
+            return !destination || destination.blocked
+          }
+          const isAborted = () => busy() || S.aborted() || now() >= deadline || stale()
+          if (deadline <= now()) break
+          active = { deadline, isAborted, onAbort: ctx?.onAbort?.bind(ctx) }
+          const r = await S.goto(new goals.GoalNear(stand.x, stand.y, stand.z, 0.6), { dig: false, ms: deadline - now(), escalate: false, _pickup: active })
+          n++
+          ctx?.checkpoint()
+          if (busy() || /^(replaced|goal changed|stopped|PathStopped|GoalChanged|exit interrupted)$/.test(r.err)) break
+          S.check()
+          if (!stale()) {
+            tried.set(e, key(p))
+            if (now() < deadline && cell.known && !cell.airborne && stand.equals(p) && /^(no path|nopath|NoPath)$/.test(r.err)) S.ban('i' + e.id, 60000)
+          }
+        }
+        const remaining = end - now()
+        if (remaining > 0) await S.wait(Math.min(target ? 120 : 50, remaining))
+      }
+      return n
+    } finally {
+      bot.off('playerCollect', collect)
+      bot.off('goal_updated', changed)
+    }
   }
 
   // Dig a block as a player would: get a view, dig, collect the drop.
