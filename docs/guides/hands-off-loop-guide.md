@@ -2,7 +2,11 @@
 
 2026-11-11. Written for Walter, from what MC-Player actually built, broke and fixed, not from theory. Sources: `docs/MEMORY-LOOP.md`, `docs/DEPLOYER.md`, `docs/HILLCLIMB-INSIGHTS.md`, the merged PRs #281 to #332, and the project memory.
 
-**How to read this.** Part 1 is the build guide: what the loop is, why the blog post alone does not get you there, the pieces, the rules, what went wrong, and a recipe you can hand to Claude in any project. Part 2 answers "what do I study?" and gives you the vocabulary. If you only have ten minutes, read "The idea in one page", "What went wrong", and "The short answer" in Part 2.
+**Ten-minute path** · [The idea](#the-idea-in-one-page) → [What went wrong](#what-went-wrong) → [What to study](#the-short-answer)
+
+**Evaluate a change (#471)** · [Memory in real play](#one-real-route-decision) · [Player, software or evaluator?](#what-changed-and-how-do-we-know) · [Retry relapse](#a-failure-just-beyond-the-test-horizon) · [Independent objections](#what-independent-validation-caught) · [Rollback](#when-to-stop-or-roll-back) · [Reproduction](#check-the-evidence-offline)
+
+**Build your own** · [Primitives](#the-primitives) · [Rules](#the-rules-that-held-it-together) · [Caps and costs](#operating-caps-and-costs) · [Worked example](#a-document-importer) · [Build order](#build-order)
 
 ---
 
@@ -148,6 +152,7 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 23. **Charge an attempt before starting it.** Commit the observations and the new checkpoint together. After a crash, retry from the last committed input and keep the interrupted attempt in the denominator for costs.
 24. **Test the boundary between steps.** Replay the last verified action and the first failed one together. Check the physical result before advancing, bound corrective actions, and preserve receipts for work already completed.
+25. **Try to fool the test before trusting a win.** Give it a policy that suppresses one symptom and one that stops working altogether. Require both to fail. Vary restart timing around expiry and measure successful recovery as well as wasted work.
 
 ## What went wrong
 
@@ -160,8 +165,9 @@ This is the section to take seriously. The design in the doc was approved on 202
 | In the [#468 sandbox](../REPAIR-GATE.md), six winning seeds survived a missing trial. A different six-win change would take stock without permission. | A score counts the observations it receives. It cannot prove coverage or permission. | Compare against a fixed manifest, check rules independently and restore the parent on either failure. | Require complete evidence and authority before acting on an improvement. |
 | In the #467 simulations, waiting stopped every missing-tool failure without producing iron. Fetching iron passed the milestone every time and the original failure still returned. | A wait can silence a symptom. A one-time workaround can leave its cause intact. | Keep the unchanged policy as a paired control. Score verified inventory at the deadline and check recurrence separately over the whole window. | Require both progress and persistence before claiming a repair. |
 | A crop or mushroom could reopen a wood retry and become a chopping target (#445). | The same suffix identified useful timber and unrelated plants in the block registry. Only one of those plants also existed as an inventory item. | Share the timber matcher between observation, inventory and action. Check both registries and simulate a real trunk beside the misleading plants. | Test the meaning of a recovery signal against lookalikes in every input source (transferable). |
-| The retry policy's promise "wandering cannot retry a step for ever" passed its unit test and a two-hour replay, then lapsed in a twelve-hour simulated campaign of the same code: `wood` with no tree in reach was retried about five times an hour on all six development seeds, instead of at most two (#469, `docs/BLINDSPOTS.md`). | A 2-hour episode window resets the escalation when a failure that named nothing sees a new kind of item (an apple) in the bag. Every check ran for less than two hours. Restarts looked suspicious; ablation showed they were not needed. | The repair ignores unrequested pickups after escalation and responds to real wood gains or sightings. All 12 paired development cases stayed within the bound (docs/experiments/retry-445.md). `tools/offline/blindspots.js` compares short tests with longer runs by commit, ablates each difference, and keeps the generated challenge in quarantine until known-bad and known-good controls agree on every seed. | A short test speaks only for its own horizon. List the time constants of what you test; the longest one is the shortest test that can vouch for it (transferable). |
-| An independent check of the #469 retry repair passed its own judge, varied churn, non-wood failures and recovery. It then exceeded the bound (5 or 6 failed runs an hour on 4 of 6 seeds) with restarts every 46 minutes, and (6 or 7 an hour) when uncuttable logs came into view now and then. The unchanged #469 challenge also passed an "apple is junk" blacklist on 12 of 12 runs (docs/experiments/retry-445-validation.md). | A restart dropped a hold that had expired while the program was down, and its escalation went with it. A sighting cannot tell a harvestable log from a house wall. A challenge built from one failure can be passed by suppressing that one symptom. | Not repaired here; the findings are reported. One-line counterfactuals attribute each: keeping the expired escalated record restores the bound in every restart cell. Mutants (blacklist, wider window, wood-only fix, clock-only, never reopen, no restore) are each caught by at least one new case. | Write the cases and metrics down before reading the fix. Vary the irrelevant event, the failing step and the restart phase. Run deliberately broken versions to show the checks can fail. When a counter must survive restarts, persist it apart from the timer that expires (transferable). |
+| [#469](#a-failure-just-beyond-the-test-horizon) passed for two hours, then wood retries surged on 6/6 seeds. | An apple could restart a forgotten episode. | #511 narrowed wake signals and passed the original 12 paired cases. | Run beyond the longest timer and remove one trigger at a time. |
+| [E1](#what-independent-validation-caught) broke the limit on 4/6 seeds at 46-minute restarts. | Restore discarded escalation between expiry and probe. | A diagnostic variant kept that history. | Persist counters separately from timers. |
+| [E2](#what-independent-validation-caught) made retries worse near a simulated log house. | The player could see logs it could never cut. | Keep this adverse case alongside genuine recovery. | Test whether a signal predicts usable supply. |
 | In the #460 simulation all three strategies recovered the shortage, yet none chose a source on one project. | The first log hid the second at the survey point. A completion check could not tell whether the strategy had run. | Give every arm the same wider view, verify the alternatives and assert which block actually disappeared. For interrupted work require a decision by the replacement process. | Test whether the intervention can change an action in each condition. Keep failures before that action in the assigned group and flag missing exposure separately. |
 | A joint build passed when tests called its routine directly. With the normal trading tick running, both players cancelled before placing a block (#465). | Stock reconciliation saw the site reservation as an offer and withdrew it because neither bag contained a site. The continuous solo task also left no idle turn for the build. | Reconcile only trade offers. For this campaign, schedule bounded personal turns and exercise the real scheduler and trading tick together. | Test the surrounding maintenance loops alongside the feature. Give each loop explicit ownership of the records it may change. |
 | The bakery's offline roof build passed with an always-visible block double, then failed on the first support with Prismarine voxel traversal. | The visibility helper aimed at the centre but limited range using the nearer corner. | Cast to the actual support face and inspect placed glass from below. The fixture now runs the installed raycaster against synthetic terrain. Real clients are still untested. | Keep the real calculation inside a simulation when the geometry or protocol is what can fail. Make the fake supply terrain or packets instead of the verdict. |
@@ -309,7 +315,15 @@ Showing that a loop "learns" means showing that the *same code* does better *bec
 6. **Measure from raw events, censor at the limit, price the noise (transferable).** The harness computes every measure from the arm's event log, never from the arm's summary; a goal not reached costs the whole time limit instead of vanishing from the average. A placebo pair (two reset arms) shows how far identical arms drift by chance, so an effect can be read against it.
 7. **Read sources read only and prove it (transferable).** The campaigns being studied are opened without a lock, a repair or a quarantine (the campaign code writes on open); every file's size and mtime is recorded in the plan and compared before and after; all writes are confined to the experiment folder; the plan is hashed so an edit after the data exists is detected, and the frozen build's digest is re-checked after every arm.
 
-**Proven vs unproven.** Proven, on synthetic fixtures with a seeded model as the player (37 tests): the harness reports a built-in positive effect as `helped`, a null as `null`, a negative as `hurt`, and never promotes a lean or a small sample; every injected defect (learned state in the reset arm, a memory from nowhere, a different bag, a different world, a different block count, a build changed mid-arm, an aborted arm, a corrupt log, a modified source or plan) is caught and ends as an excluded pair or an invalid probe with its reason; no write reaches a source campaign; the bed's guard and lock suspend a run instead of competing. **Unproven, and the main thing: no real arm has been played.** There is no executor that installs a fork into the bed's bot folder and logs events; the probe stages and the training trips do not exist in the bed; whether the bot's memory modules can emit the event kinds truthfully is unchecked; exposure keys are chosen by hand. The synthetic effects say nothing about OzoGo444, and the first real result will probably be `inconclusive` (few independent campaigns), which is the honest outcome.
+The [matched harness](../EXPERIENCE-EXPERIMENT.md) first tested the scorer on synthetic positive, null and negative effects, leaks and incomplete runs. The [first real route pair](../experiments/2026-12-12-experience-route-pair-0f50bf4.md) asked the walker to follow a route directly. The next experiment tested whether the production navigator would select it.
+
+### One real route decision
+
+In the [#516 detour](../DETOUR.md), two fresh reset pilots found no path. After 12 guided training legs, one matched pair started from the same world checkpoint on build `37f76e9`. Retained remembered both the obstacle and the route. On the second encounter, production `prefer` chose six legs and the server confirmed arrival after 83.26 seconds. The [archive verifier](../experiments/2026-12-12-detour-37f76e9/verify.js) reconstructs 46 waypoint dispatches **within that one decision**. Reset recorded its first encounter and stopped before digging after 2.73 seconds. The 480-second failure charge explains the 396.74-second score difference. No such time saving was observed.
+
+All five runs used 253.63 seconds of guarded Minecraft gameplay. This shows route use on one development history. Guided discovery, the joint change in obstacle and route memory, and the stop rule limit attribution. General benefit remains inconclusive.
+
+The [#470 protocol](../LEARNING-TRIAL.md) asks a different question. Freeze code and profiles for 100 days per arm. Keep each world’s physical progress, reset one player’s private state every five days and compare four probes from matched states. Count a missing arm as missing, a measured tie as zero. Cap the study at 54 attempts and 120 reserved server hours. Charge interrupted attempts and resume only from verified inputs. **Zero field days and zero pairs reported** in that study. Its separate engineering repeat switches code after day 50. Neither has a learning curve yet.
 
 ## Separate slow strategy from fast control (2026-12-11, issue #454)
 
@@ -340,19 +354,68 @@ A phone page over the loop's own records (`dashboard/missioncast.js`, `docs/MISS
 
 **Proven vs unproven.** Proven (15 tests on synthetic fixtures, plus screenshots of both layouts in light and dark): the honest-state rules, the evidence chain, the privacy and no-controls checks above. **Unproven, and the main thing: no real bot's files were read**, the belief links are heuristics, and nothing says whether a person using this page decides better.
 
-## Find what the short tests cannot see (2026-12-12, issue #469)
+## What changed and how do we know?
 
-The offline bed, the curriculum and the replays are all short: minutes to two hours. A campaign runs for hours or days, in segments. `tools/offline/blindspots.js` takes the short tests' results and a longer run of the same commit, names every failure the short tests covered and passed, and turns it into a regression challenge (`docs/BLINDSPOTS.md`). What it taught, each marked as before:
+Before calling a result an improvement, name what changed. Hold the other two fixed.
 
-1. **A short test speaks only for its own horizon (transferable).** The first blind spot came from a time constant: the retry policy forgets a failing episode after two hours, and with it the escalation that bounded the retries. Every check (a unit test, a two-hour replay) ended before the constant did. Before trusting a short suite, list the windows, TTLs, decays and retention periods of the code it tests.
-2. **Every difference between test and campaign is a hypothesis; ablate it (transferable).** The scan lists what differs (horizon, restarts, world features, seed count). Calibration replays the campaign with one difference removed at a time. The restarts every 45 minutes looked like a cause and were not; cutting the horizon alone removed the failure on every seed.
-3. **Calibrate a generated test with controls before it counts (transferable).** Positive controls (known bad: the picker before the fix, the policy in shadow mode) must fail it on every seed, and negative controls (known good: the same world without the trigger, a world where the step works) must pass. A threshold of 24 runs an hour sat on the noise of a control (23 to 24) and was quarantined as unstable. A generated test that has not been through this is a guess.
-4. **Version and quarantine by folder, not by flag (transferable).** A challenge's id is a hash of its content, its calibrations carry a fingerprint of the code they ran, and the store keeps quarantined, calibrated and reviewed challenges in separate folders. A consumer that reads only the reviewed folder cannot pick up an unstable one by mistake.
-5. **Keep the writer of tests away from the scorer (transferable).** The tool never imports the scoring code (a test checks), review must come from someone other than the generator and calibrator, and even a reviewed challenge changes no verdict until a separate reviewed change adopts it. Held-out acceptance worlds are refused as seeds and never mined.
+| Change | Comparison | What can advance |
+| --- | --- | --- |
+| Player beliefs or experience | Same code, profile, starting world and judge. Retain or reset specified memory. | A claim about what this player learned under those conditions. No source promotion. |
+| Software | Same starting state, inputs and judge. Pair the exact parent and candidate revisions. | A reviewed patch if it passes independent checks, permissions and acceptance. |
+| Evaluator | Same recorded behaviour or frozen policies. Vary the challenge and test its controls. | A versioned test. Changing the score needs its own review. |
 
-6. **Keep a failing control and measure recovery (transferable).** Freeze the failing policy, then run both versions through the same evaluator. Add irrelevant events during a hold and supply the missing resource later. A policy that never tries again can look perfect on failure counts alone. Also count unrelated work. Here a storage step still ran every hour but ran fewer times overall.
+**Decision for #471 — hold the retry change at the evidence gate.** The original relapse was reproduced and suppressed in its fixture. Independent checks broke the broader claim. No real held-out world was run for this repair. The [roadmap in #439](https://github.com/wojoe-444/MC-Player/issues/439) still lacks that R5 proof.
 
-**Proven vs unproven.** The original demonstration had 13 tests and ran on six development seeds with the production picker and retry layer (short passes 6/6, campaign fails 6/6 from 145 minutes, controls as required). **Unproven:** the "campaign" is a decision-level simulation with a fixture world, not a Minecraft campaign; no real bed or campaign record has been scanned; the retry layer is off on the live bots; whether five failed runs an hour matters in play is a judgement for review.
+### A failure just beyond the test horizon
+
+**Discovery (#469).** A player looking for wood found no tree. Wandering should eventually stop provoking futile attempts. The unit test and a two-hour replay passed. In a [longer simulation of the same picker](../BLINDSPOTS.md), the first violation appeared around minute 145. After two hours the policy could forget how often it had failed. A newly acquired item could then reopen an unnamed need. An apple qualified even though it supplied no timber.
+
+List every expiry, decay and retention window before choosing a test horizon. Vary one factor at a time, including restart phase. [The scanner](../../tools/offline/blindspots.js) versions challenges by content and fingerprints the code under calibration. Keep generated challenges quarantined until known-bad policies fail and known-good controls pass on every seed. A [threshold near the control noise](../experiments/blindspot-469/bc-bcf6b3f55588.quarantined.json) stayed quarantined. Store quarantined, calibrated and reviewed challenges separately. Require review by someone other than the generator and calibrator before adoption. Calibration alone gives no scoring authority.
+
+The judge counted the **most failed wood attempts in any rolling hour after hour one**, with a limit of two. Shortening the run while keeping restarts removed the failure. Removing restarts alone left it intact. Removing apple churn or making wood available cleared it. This isolated a previously unseen way to defeat the limit.
+
+**Repair (#511).** After escalation, ignore speculative pickups, preserve named needs and allow a wood gain or new log sighting to wake the step. Keep a timed probe after 45 minutes for changes the actor cannot see. The [paired replay](../experiments/retry-445.md) froze the old policy from `5386a8e` and kept [challenge v1](../experiments/blindspot-469/bc-e582f99e146e.calibrated.json) unchanged. Retry on, missions off, jitter 0.1, six development seeds per row.
+
+| Twelve simulated hours | Old worst hour | Patched worst hour | Storage runs, old → patched |
+| --- | ---: | ---: | ---: |
+| Uninterrupted | 5 | 2 | 104 → 95 |
+| Restart every 45 minutes | 6–7 | 2 | 134 → 117–123 |
+
+All [24 runs](../experiments/retry-445-paired.json) finished. Total failed wood attempts per run fell from 40–45 to 20. Storage still ran every hour, but the fixture assigns it no useful output. The change in cadence is a cost to investigate. It cannot tell us how many items a real player put away.
+
+### What independent validation caught
+
+The independent Opus validator knew the symptom and author’s claims, then committed the plan (`551713f`, rebased as `df91123`) before reading the implementation or repair tests. The [validation report](../experiments/retry-445-validation.md) compares `6d7c351` with parent `2603010`. The validator reserved new simulated cases for an independent check, a **synthetic holdback**. The checks reused the simulator and dev-01 through dev-06. All [168 groups × 6 seeds](../experiments/retry-445-validation.json) reached their horizons with no reported boundary leaks. Those 1,008 runs share assumptions and seeds. They supply no estimate of success on unseen Minecraft worlds.
+
+The original check passed 12/12. Visible recovery took 0–0.2 simulated minutes against a 10-minute limit, invisible recovery 6–25 against 65. With an added productive farm chore, storage and farm gaps stayed below 30 minutes and counts within 2% of the parent. That different workload leaves the original storage question open.
+
+* **E1 blocks the restart claim.** In a prespecified test with two sources of inventory churn and 46-minute restarts, the six worst hours were **2, 2, 5, 6, 5, 6**. Seven-minute restarts also exposed failures after recovery. A restart between expiry and the next probe discarded escalation with the expired timer. A follow-up with a longer chore and 50-minute restarts reproduced it on all six seeds. Keeping the escalated record in a diagnostic variant restored the bound in those tests.
+* **E2 is a regression.** A follow-up model exposed uncuttable house logs for ten minutes in every thirty, with no inventory churn. The parent stayed at two. The patch reached **4–6** without restarts and **7** with 45-minute restarts. Preventing fresh episodes alone still allowed three. Seeing timber supplies weaker evidence than being able and allowed to cut it. The house and long-chore probes were added during inspection, outside the original plan.
+
+All seven deliberately broken policies failed at least one expanded check. An apple blacklist passed the original judge 12/12. A policy that never reopened could score zero failures while missing every recovery. Keep these controls when judging the next revision. Diagnostic variants explain causes only. Once exposed, these cases belong in regression testing.
+
+### When to stop or roll back
+
+The [#468 sandbox](../REPAIR-GATE.md) tested the decision procedure on a separate synthetic iron job. Six winning seeds with only 11/12 matched trials still meant incomplete evidence. Three wins and three ties meant review. Six losses or taking someone else’s stock blocked advancement. Each staged hold restored and verified the clean parent. Even the complete winning checkout was disposable. The retry patch has no such acceptance verdict.
+
+For a new candidate, freeze the revisions, judge, profile, budgets and unseen pairs before testing. Require independent reproduction, recovery, useful throughput and a complete paired verdict. Stop on missing observations, uncertain benefit, a regression or a rule breach. Preserve fair observation, property, approved work and free time regardless of score. Keep acceptance worlds out of fixture design. **Retry defaults off.** Use `AUTOPILOT_RETRY=off` to disable holds. For source rollback revert the reviewed repair (#511 merged as `ec4e2fc`), verify the parent policy and rerun controls. [Checkpoint v1](../experiments/retry-445.md) is compatible in both directions. A failed restore stops the loop.
+
+### Check the evidence offline
+
+From the repo root at `3d5ff90` with Node 22.23.5 and installed dependencies, use PowerShell. The copied harness needs an absolute dependency path. If dependencies live in a different checkout, use its node_modules directory here.
+
+```powershell
+$env:NODE_PATH = (Resolve-Path -LiteralPath './node_modules').Path
+node --test test/offline.blindspots.test.js
+node test/retry-comparison.js
+node --test test/autopilot.retry.validation.test.js
+node docs/experiments/2026-12-12-detour-37f76e9/verify.js
+node tools/offline/learning.js design
+```
+
+At `3d5ff90` all 14 blind-spot tests passed. The old policy (`ec24d7190cabf99f`) breached all 12 comparisons. The checkout (`fab9877588c80f43`) passed those same 12. Its fingerprint differs from the archived repair (`8525727492b1fdf9`), so compare behaviour separately from code identity. Read the validation output even on exit zero. Seven tests pass and three **TODO** assertions expose E1 twice and E2 once. The focused suite took 162 seconds here. For the full matrix, `node test/retry-validation.run.js` prints individual rows (about 20 minutes). Compare by case, policy, cadence and seed against the grouped archive. The validation ran before later timber changes, so record the checkout for every rerun. These commands need no server, live state, acceptance seeds or paid calls. The detour verifier reads saved traces and the learning command prints a plan.
+
+## Operating caps and costs
 
 Caps are what make "hands-off" safe. Every number here is one line in a config file or a constant in code, never a sentence in a prompt.
 
@@ -373,6 +436,17 @@ Caps are what make "hands-off" safe. Every number here is one line in a config f
 | Cost reference | Dream about 4 cents; fixer 50 cents to a dollar; brief about 1 cent; review about 4.8 minutes and a few cents per run | Know your unit costs before you pick cadences |
 
 ## How to recreate it in any project
+
+### A document importer
+
+Suppose a worker retries a missing PDF whenever any file arrives. In a disposable queue, use a fake clock and charge one second per fetch. These are illustrative numbers.
+
+1. Freeze the worker and judge. Schedule an unrelated thumbnail every ten minutes for six hours. With one fetch per arrival, that costs 36 seconds. Restart just after a retry timer expires. Require at most two failed fetches per rolling hour and no duplicate imports.
+2. Compare a patch that wakes on a matching readable PDF or a 30-minute probe. With only timed probes and no initial fetch, twelve failures cost 12 seconds. Check the ledger for the predicted 24-second saving. Repeat with a matching filename that stays unreadable.
+3. In a separate run deliver the readable PDF at minute 245. Require one verified import by minute 250 and an unrelated invoice processed within five minutes. A worker that slept forever would save all 36 seconds and fail this check.
+4. Give an independent reviewer fresh queues with unseen arrival schedules. Freeze the judge before revealing them. On a missing receipt, duplicate or late import, restore the previous worker and queue snapshot in isolation. Test retained file history separately with identical code. Never replay writes into a customer queue.
+
+Here the worker can check readability directly. Minecraft has different evidence and permissions. A visible log may be unreachable or belong to another player. Carry over the recovery test and the permission check, then choose observations your actor can legitimately make.
 
 ### Translate the vocabulary first
 
@@ -541,7 +615,7 @@ If you can, you have the structure. Everything else is practice with the individ
 
 *Sources: `docs/MEMORY-LOOP.md`, `docs/DEPLOYER.md`, `docs/HILLCLIMB-INSIGHTS.md`, PRs #281, #283, #286, #287, #299, #302, #318, #322, #324, #325, #326, #327, #330, #332, and the project memory notes on the loop, the schematic agent and the leftovers detector. The "what went wrong" items on offline restarts and the 15 asks come from the PR descriptions and the loop audit's own hard rules. The incident notes in this guide were read from those sources, not re-run.*
 
-## Testing an agent?s memory across environments (#448)
+## Testing an agent’s memory across environments (#448)
 
 - Keep unseen, unloaded, stale, depleted and forbidden distinct. Test the response to each state separately.
 - Save the observation source and time. Expire quantities sooner than locations.
@@ -606,7 +680,7 @@ The loop's memory of what worked, kept as a graph: places, camps and directed se
 - **Keep memory per world and per player; keep the header in the file.** A copied file must not be trusted. **Transferable.**
 - Camps, boats, stairs, food and dusk are Minecraft-specific; the status and cool-down machinery is not.
 
-**Proven vs unproven.** Proven (fixtures only: fake clock, polylines, and the repo's real pathfinder and physics over voxel worlds; about 70 tests): directed segments with time, reliability and supplies; invalidation without loops; a verified route over a wall with zero digs, and a stairs ridge; camp return before night; a boat route (planned and followed through an injected driver); resume of a multi-day plan from the file after a restart. Unproven: any effect on real play (the plain planner's failure was simulated, not measured), how often a verified route exists when the plain planner fails, whether autopilot trips are dense enough to form routes, a real boat driver, camp building and repair, and whether the reliability, expiry and food numbers are right (first guesses). `BOT_ROUTES` and `BOT_TRAVELNET` are not yet recorded in the offline run manifest.
+**Proven vs unproven.** Fixture evidence (fake clock, polylines, and the repo's real pathfinder and physics over voxel worlds; about 70 tests): directed segments with time, reliability and supplies; invalidation without loops; a verified route over a wall with zero digs, and a stairs ridge; camp return before night; a boat route (planned and followed through an injected driver); resume of a multi-day plan from the file after a restart. The [real detour](#one-real-route-decision) later exercised production selection. Still open are how often a verified route exists when the plain planner fails, whether autopilot trips are dense enough to form routes, a real boat driver, camp building and repair, and whether the reliability, expiry and food numbers are right (first guesses). `BOT_ROUTES` and `BOT_TRAVELNET` are not yet recorded in the offline run manifest.
 
 ## Negotiating through a shared board, with promises as the licence (2026-12-11, issue #463)
 
