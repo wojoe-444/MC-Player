@@ -7,6 +7,7 @@ const { Vec3 } = require('vec3')
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-'))
 process.env.BOT_LEDGER_DIR = path.join(DIR, 'ledger')
 process.env.BOT_REGISTRY = path.join(DIR, 'registry.json')
+process.env.BOT_PLACED = path.join(DIR, 'placed-blocks.json')
 const lib = require('../brain/ledger/lib')
 const scope = require('../brain/ledger/scope')
 const register = require('../brain/ledger')
@@ -137,6 +138,30 @@ test('module: diggingCompleted and blockUpdate for one dig make one record; plac
   update(bot, 2, 50, 2, 'air', 'torch')
   const r = L.at(new Vec3(2, 50, 2)); assert.deepStrictEqual([r.op, r.block, r.by], ['p', 'torch', 'OzoGo444'])
   stop()
+})
+
+test('module: confirmed placements survive immediate process exit without stop or timer flush', () => {
+  const child = require('node:child_process').spawnSync(process.execPath, ['-e', `
+    const bot = new (require('events').EventEmitter)()
+    bot.username = 'Builder'
+    bot.spawnPoint = { x: 0, z: 0 }
+    bot._client = { write() {} }
+    require('./brain/ledger')({ bot, statePath: f => require('path').join(process.env.BOT_LEDGER_DIR, f) }).start()
+    for (const z of [3, 5]) bot._client.write('block_place', { location: { x: 2, y: 65, z }, direction: 1 })
+    const roof = { name: 'oak_planks', position: { x: 2, y: 66, z: 3 } }
+    bot.emit('blockUpdate', { name: 'air' }, roof)
+    bot.emit('blockPlaced', { name: 'air' }, roof)
+    require('assert').strictEqual(bot._ledger.at(roof.position).op, 'p')
+    process.exit(0)
+  `], { cwd: path.resolve(__dirname, '..'), encoding: 'utf8' })
+  assert.strictEqual(child.status, 0, child.stderr)
+  const journal = new lib.Journal({ dir: path.join(process.env.BOT_LEDGER_DIR, lib.worldHash('spawn 0,0')), writer: 'Builder' })
+  const recovered = new lib.Store()
+  journal.load(recovered)
+  assert.strictEqual(recovered.get(2, 66, 3)?.block, 'oak_planks')
+  assert.strictEqual(recovered.size, 1, 'no record for intent alone')
+  const rows = fs.readFileSync(journal.file, 'utf8').trim().split('\n').map(lib.fromLine)
+  assert.deepStrictEqual(rows.map(r => r.op), ['B', 'p'], 'one placement despite both notifications')
 })
 
 test('module: the enderman case. A block that appears with no placement of ours is not ours; one of ours swapped by someone else is flagged', () => {
