@@ -79,6 +79,28 @@ These are historical development observations from `~/.mc-player-offline/runs/ir
 
 Reproduce the deterministic checks with `node --test test/fix-flag-custom-shaft-round-trip.test.js test/safety.survival.test.js test/autopilot.mission*.test.js test/autopilot.retry*.test.js`. The tests simulate inventory, terrain and interruptions. They cannot measure server physics, placement races or ore yield. Next pair dev-01 and dev-03 with identical profiles and limits against f98788f, missions enabled on the candidate and retry in shadow on both. Include a mid-dig interruption and insufficient wood. The held-out target and four other scenario regressions remain separate acceptance work.
 
+#### Follow-through on #446 against main 6438e0f
+
+I compared completed December 12 development runs using the manifest, result, steps, samples, placement ledger, registry and saved mission and retry state. All used Ozo profile `b7b67a868b2a`, missions on, retry in shadow, native randomness and a 900-second scenario. The dev-01 pair shared seed 1082 and condition key `4a639f1ea4907015`.
+
+| Run | What happened |
+| --- | --- |
+| 034857, dev-01, f98788f | Passed. A torch occupied the next rung cell at Y47 about 0.49 s after the break. The first branch went south. After storage-room, a second iron step mined four ore blocks west of the shaft. First raw iron at 461 s, surface at 545 s, iron-smelt step at about 588 s. This predates the shipment receipts. The scenario pass proves return only. |
+| 040408, dev-03, seed 1522, f98788f | Failed. The same collision at Y48, no pickup, then schematic-build from about 569 s. A competing torch alone does not explain the difference in yield. |
+| 041920, dev-01, 8e23f29 | Failed. The retry record says `shaft stopped: could not dig y63`. Mission history ends after three consecutive failures around step-clock second 334. Only later did plain play break grass at (8,63,3), then place a torch at Y49 about 0.44 s after digging. No pickup. |
+| 043434, dev-03, seed 1522, 8e23f29 | Failed. Same Y63 refusal, mission failed around step-clock second 272, later torch at Y47. First raw iron at 872 s. The samples show one raw iron at Y46, four at 890 s and six at Y45 by 900 s. No return. Same condition key as 040408. |
+
+**Why the order matters.** The first candidate five blocks east of the bed at (3,64,3) is inside the protected home box. Production `isEstablished` rejects that floor. The older plain shaft used a forced dig. The records do not identify the cause of each individual refusal. The selector regression reproduces this conflict independently. The later torch cannot have caused the earlier mission abandonment. Check the active controller and the first failed prerequisite before attributing a failure to the last visible obstacle.
+
+**Execution with missions enabled**
+
+* Check the candidate floor against the same property and zone rules as the dig. A short craft records the actual ladder requirement. Compute missing logs from whole stick and ladder recipes. Yield to the existing wood job when needed, including when smelting lacks fuel. Keep normal eligibility, survival and free time.
+* Reserve the column, settle after walking, and verify each rung on the registered wall. Reposition and recheck after a failed placement, up to three attempts. Resume a one-cell gap in place before digging deeper. A first-drop interruption records the entry as the starting height, never a fabricated rung. Preserve the intended depth of an interrupted extension.
+* Sample a level after at most 16 blocks of initial descent, sooner for usable visible iron after ten blocks. Probe two 12-block headings when safe, rechecking the actual foot before changing direction. Two full dry branches allow the existing eight-block extension. Keep the landing and repairs on alternate faces intact. The distances are experimental tradeoffs between exposed rock and the cost of walking back.
+* Stop starting new digs or branches with less than two minutes of the iron step left. This reserve is checked between actions. It cannot guarantee a wall-clock finish. A positive pickup ends the branch. Stop working the immediate vein at four observed new raw iron even if more is visible. Leave the floor under the route intact. Retry a stalled climb after a verified repair and limit each smelt to available fuel. Recheck home and inventory before crediting delivery.
+
+**Counterfactual.** Run `node --test test/fix-flag-custom-shaft-round-trip.test.js` with the same test file in both trees. With the production modules from `6438e0f` loaded from Git, the original seven passed and all six additions failed. The candidate passed all 13. The combined case runs the production iron and smelt steps, mission state, shaft dig and tunnel loop with simulated blocks, registry storage, controls, navigation, climb and inventory. Other cases isolate site selection, the first drop, fuel loss, an interrupted climb with a foreign light and a false repair, and two dry branches followed by ore during extension. No new server trial or paid call was made for this change. The sample cannot establish repeatability, in-game timing, physical placement reliability, or the held-out acceptance target.
+
 ### Base template and earlier checkpoints
 
 ```

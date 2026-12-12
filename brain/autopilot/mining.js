@@ -18,6 +18,19 @@ module.exports = function makeMining(S, api, log) {
     const [dx, dz] = sh.wall || [1, 0]
     return p.y >= sh.bottom[1] && p.y < sh.entry[1] && p.x === sh.entry[0] + dx && p.z === sh.entry[2] + dz
   }
+  // Repairs on older shafts may have used a different face. A forced
+  // corridor clear would bypass the normal dig guard on that backing.
+  const backsRung = p => {
+    const sh = M.st?.mine
+    if (!sh?.ladder || !sh.entry || !sh.bottom || p.y < sh.bottom[1] || p.y >= sh.entry[1]) return false
+    const dx = sh.entry[0] - p.x, dz = sh.entry[2] - p.z
+    if (Math.abs(dx) + Math.abs(dz) !== 1) return false
+    const rung = S.block(p.offset(dx, 0, dz))
+    if (rung?.name !== 'ladder') return false
+    const facing = rung.getProperties?.().facing
+    if (!facing) return true
+    return facing === (dx === 1 ? 'east' : dx === -1 ? 'west' : dz === 1 ? 'south' : 'north')
+  }
   const floorOk = (p) => { const b = S.block(p.offset(0, -1, 0)); return !!b && S.solid(b) && b.name !== 'magma_block' }
   const cellOk = (p) => { const b = S.block(p); if (!b) return false; const h = S.hazardNear(p, 1); return !h.lava && !h.water }
 
@@ -129,8 +142,9 @@ module.exports = function makeMining(S, api, log) {
 
   // Dig straight along `dir` for `len` blocks, mining visible ores of `targets` (regex) on the way.
   // stop(): optional predicate to end early. Returns {len, mined, reason}.
-  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, minY = -999 } = {}) => {
+  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
+    const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
     for (let i = 0; i < len; i++) {
       S.check()
@@ -140,10 +154,10 @@ module.exports = function makeMining(S, api, log) {
       if (S.freeSlots() <= 2) { reason = 'full'; break }
       { const hs = S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
         if (hs.length || bot.health < 12) { const r = await M.defend(hs); if (r === 'sealed') {
-          const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !supportsLadder(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
+          const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !protectedWall(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
       const p = S.flo(bot.entity.position)
       const c0 = p.offset(dx, 0, dz), c1 = p.offset(dx, 1, dz)
-      if (supportsLadder(c0) || supportsLadder(c1)) { reason = 'ladder-support'; break }
+      if (protectedWall(c0) || protectedWall(c1)) { reason = 'ladder-support'; break }
       const b0 = S.block(c0), b1 = S.block(c1)
       if (!b0 || !b1) { reason = 'unloaded'; break }
       // never open lava/water
@@ -173,7 +187,7 @@ module.exports = function makeMining(S, api, log) {
         while (Date.now() - t0 < 2200) { await S.wait(100); const q = bot.entity.position; if (Math.hypot(q.x - (c0.x + 0.5), q.z - (c0.z + 0.5)) < 0.45 && Math.floor(q.y) === c0.y) { g = { ok: true }; break }
           if (!hopped && Date.now() - t0 > 700 && q.distanceTo(p0) < 0.2) { hopped = true; bot.setControlState('jump', true); await S.wait(250); bot.setControlState('jump', false) } }
       } catch {} finally { bot.setControlState('forward', false) }
-      if (!g.ok) g = await S.goto(new goals.GoalBlock(c0.x, c0.y, c0.z), { dig: false, ms: 10000 })
+      if (!g.ok) g = await S.goto(new goals.GoalBlock(c0.x, c0.y, c0.z), { dig: false, ms: 10000, ...(onPickup ? { escalate: false } : {}) })
       // held in place in front of cells that read as air: a ghost block (mineflayer marks a dug block air at once, even when the server
       // kept it). Every tunnel since 05:49 ended 'stuck' this way after 3-7 blocks. A punch (start + cancel digging) on the two cells
       // makes the server send their real state; then the same step again, three times per tunnel at most
@@ -190,8 +204,10 @@ module.exports = function makeMining(S, api, log) {
       if (onPickup) onPickup()
       // ores in plain view (exposed by our own tunnel or a cave)
       for (let k = 0; k < 8; k++) {
+        if (veinDone?.()) break
+        if (onPickup && (S.freeSlots() <= 4 || bot.food <= 8 || bot.health < 12 || (S.stepDeadline && S.stepDeadline - Date.now() < 120000))) break
         const o = S.seen(targets, { radius: 7, needSight: true })
-        const c = o.find(b => !supportsLadder(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
+        const c = o.find(b => !protectedWall(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
         if (!c) break
         // ores that need an iron pickaxe: the only time one is made (Walter 2026-11-06), here and now, from ingots carried; without one
         // the ore stays in the wall (a stone pickaxe would break it for nothing)
@@ -200,18 +216,18 @@ module.exports = function makeMining(S, api, log) {
           if (S.toolTier('pickaxe') < 3) break
         }
         const back = S.flo(bot.entity.position)
-        if (await S.mine(c, { dig: true })) mined++
+        if (await S.mine(c, onPickup ? { dig: false, escalate: false } : { dig: true })) mined++
         else break
         if (onPickup) onPickup()
         // return to the tunnel
         const here = S.flo(bot.entity.position)
-        if (here.distanceTo(back) > 1.5) await S.goto(new goals.GoalBlock(back.x, back.y, back.z), { dig: false, ms: 10000 })
+        if (here.distanceTo(back) > 1.5) await S.goto(new goals.GoalBlock(back.x, back.y, back.z), { dig: false, ms: 10000, ...(onPickup ? { escalate: false } : {}) })
       }
       // plug cave openings beside, above and below the tunnel, so cave mobs cannot walk or shoot in: every death underground on
       // 2026-11-05 came from a cave the tunnel had broken into (skeletons at y17-18, zombies and creepers at y28-38)
       { const here = S.flo(bot.entity.position), side = [[dz, dx], [-dz, -dx]]
         const cells = [...side.flatMap(([sx, sz]) => [here.offset(sx, 0, sz), here.offset(sx, 1, sz)]), here.offset(0, 2, 0), here.offset(0, -1, 0)]
-        for (const c of cells) { const b = S.block(c); if (b && S.passable(b) && !S.isLiquid(b) && !/torch/.test(b.name)) { if (await M.fill(c)) plugged++ } } }
+        for (const c of cells) { const b = S.block(c); if (b && S.passable(b) && !S.isLiquid(b) && !/torch/.test(b.name) && !(onPickup && S.isShaftCell?.(c))) { if (await M.fill(c)) plugged++ } } }
       if (done % torchEvery === 0) await M.torch()
     }
     await S.pickup(6, 3000)

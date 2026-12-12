@@ -41,7 +41,12 @@ module.exports = function ladder(bot, S, goals, v, log) {
   const passable = (c) => { const b = S.block(c); return !!b && b.boundingBox === 'empty' && !S.isLiquid(b) }
   // 7 sticks -> 3 ladders; sticks from planks from logs (S.craft fills in the intermediates)
   L.ensureLadders = async (n) => {
-    for (let k = 0; k < 8 && ladders() < n; k++) { const before = ladders(); await S.craft('ladder', Math.min(ladders() + 9, n)).catch(() => false); if (ladders() <= before) break }
+    for (let k = 0; k < 8 && ladders() < n; k++) {
+      const before = ladders()
+      try { await S.craft('ladder', Math.min(before + 9, n)) }
+      catch (e) { if (S.isAbort?.(e) || /Abort|StepTimeout/.test(e.name)) throw e }
+      if (ladders() <= before) break
+    }
     return ladders()
   }
   // place a ladder in cell c, hung on the wall at c+wall (that wall block must be solid)
@@ -58,13 +63,41 @@ module.exports = function ladder(bot, S, goals, v, log) {
       }
     } catch {} finally { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
   }
-  async function hang(c, wall) {
+  async function hang(c, wall, expedition = false) {
     const cur = S.block(c); if (cur && cur.name === 'ladder') return true
     const sides = [wall, ...[[1, 0], [0, 1], [-1, 0], [0, -1]].filter(([x, z]) => x !== wall[0] || z !== wall[1])]
     for (const w0 of sides) {
       const w = S.block(c.offset(w0[0], 0, w0[1])); if (!w || w.boundingBox !== 'block' || !solid(w.position)) continue
+      if (expedition && !S.canSee(w)) continue
       await awayFromWall(c, w0)
       if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(() => false)) return true
+    }
+    return false
+  }
+
+  // A placement acknowledgement can race a block update. Keep the same
+  // backing throughout the expedition so the tunnel knows which side to spare.
+  async function secureRung(sh, c) {
+    const wall = sh.wall
+    for (let i = 0; i < 3; i++) {
+      S.check()
+      if (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== c.y) return false
+      const cur = S.block(c)
+      if (cur?.name === 'ladder') return true
+      if (!cur || !ladders() || liquidNear(c)) return false
+      if (cur.name === 'torch') {
+        // Only a loose floor light in our own newly opened rung cell.
+        if (S.placedLog?.at(c, cur.name)?.by !== bot.username || !S.canSee(cur) || !await S.digBlock(cur, { force: true })) return false
+        await S.wait(150)
+      }
+      const w = S.block(c.offset(wall[0], 0, wall[1]))
+      if (!w || !solid(w.position)) return false
+      if (i) await L.centre(sh)
+      await awayFromWall(c, wall)
+      if (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== c.y) return false
+      await S.placeAgainst(w, v(-wall[0], 0, -wall[1]), 'ladder')
+      await S.wait(150)
+      if (S.block(c)?.name === 'ladder') return true
     }
     return false
   }
@@ -82,20 +115,26 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const c = v(sh.entry[0], y, sh.entry[2]), cur = S.block(c)
       if (!cur || cur.name === 'ladder') continue
       if (S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) continue
-      if (cur.boundingBox === 'empty' && !/^(air|cave_air)$/.test(cur.name) && !S.isLiquid(cur)) { try { await bot.dig(cur, true) } catch {} await sleep(250) }
+      if (sh.expedition) {
+        if (liquidNear(c)) continue
+        if (!S.isAir(cur)) {
+          if (cur.name !== 'torch' || S.placedLog?.at(c, cur.name)?.by !== bot.username || !S.canSee(cur)) continue
+          if (!await S.digBlock(cur, { force: true })) continue
+        }
+      } else if (cur.boundingBox === 'empty' && !/^(air|cave_air)$/.test(cur.name) && !S.isLiquid(cur)) { try { await bot.dig(cur, true) } catch {} await sleep(250) }
       const wb = c.offset(wall[0], 0, wall[1])
       if (!solid(wb)) {
         // each block type the bag holds, not only the first one found: a fill that does not take must not stop the repair at that type (the ladder at 8,53,3 stayed
         // missing for 270 s while the bag held both dirt and cobblestone; run iron-shaft-round-trip-20261212-032913, the cause of the failed fill is not in its artifacts)
         const g = S.block(wb.offset(0, -1, 0))
-        if (g && g.boundingBox === 'block') for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
+        if (g && g.boundingBox === 'block' && (!sh.expedition || S.canSee(g))) for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
           await S.placeAgainst(g, v(0, 1, 0), f.name).catch(() => false)
           if (solid(wb)) break
           log('LADDER', 'repair: wall cell ' + wb + ' still open after ' + f.name)
         }
       }
       if (ladders() < 1) await L.ensureLadders(4)
-      if (await hang(c, wall)) n++
+      if (await hang(c, wall, sh.expedition) && (!sh.expedition || S.block(c)?.name === 'ladder')) n++
     }
     if (n) log('LADDER', 'repaired ' + n + ' ladder(s) in ' + sh.id)
     return n
@@ -140,9 +179,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
     return L.inColumn(sh)
   }
   // Into the column from the surface: to a floored cell beside the shaft top, then step in (the entry cell has no floor of its own)
-  L.enterTop = async (sh) => {
+  L.enterTop = async (sh, { expedition = false } = {}) => {
     if (L.inColumn(sh)) return true
-    const ex = L.exits(sh)[0], far = S.dist(v(...sh.entry)) > 6
+    const ex = L.exits(sh)[0], far = !expedition && S.dist(v(...sh.entry)) > 6
     if (ex) await S.goto(new goals.GoalBlock(ex.x, ex.y, ex.z), { dig: false, ms: 90000, escalate: far }).catch(() => {})
     else await S.goto(new goals.GoalNear(sh.entry[0], sh.entry[1], sh.entry[2], 1), { dig: false, ms: 90000, escalate: far }).catch(() => {})
     const c = v(...sh.entry), t0 = Date.now()
@@ -218,10 +257,10 @@ module.exports = function ladder(bot, S, goals, v, log) {
       let plug = null
       for (let y = sh.entry[1] - 1; y >= sh.bottom[1]; y--) { const b = S.block(v(sh.entry[0], y, sh.entry[2])); if (b && b.boundingBox === 'block' && b.name !== 'ladder' && !/chest|barrel|furnace|table|bed/.test(b.name)) { plug = y; break } }
       if (plug == null) return n
-      if (!L.inColumn(sh)) { if (!(await L.enterTop(sh)) && !(await L.enterColumn(sh))) return n }
+      if (!L.inColumn(sh)) { if (!(await L.enterTop(sh, sh)) && !(await L.enterColumn(sh))) return n }
       if (!(await L.rideTo(sh, plug + 1, 40000))) return n
       const b = S.block(v(sh.entry[0], plug, sh.entry[2]))
-      if (b && b.boundingBox === 'block' && await S.digBlock(b, { force: true }).catch(() => false)) { n++; log('LADDER', 'cleared a ' + b.name + ' plug at y' + plug + ' in ' + sh.id) } else return n
+      if (b && b.boundingBox === 'block' && await S.digBlock(b, { force: !sh.expedition }).catch(() => false)) { n++; log('LADDER', 'cleared a ' + b.name + ' plug at y' + plug + ' in ' + sh.id) } else return n
       await L.repair(sh).catch(() => 0)
     }
     return n
@@ -234,44 +273,81 @@ module.exports = function ladder(bot, S, goals, v, log) {
   // even before the first rung exists in the shared registry.
   L._dig = async (entry, targetY, opts = {}) => {
     if (!opts.expedition) return digColumn(entry, targetY, opts)
-    const column = { x: entry.x, z: entry.z, top: entry.y, bottom: targetY }
+    const column = { x: entry.x, z: entry.z, top: opts.into?.entry[1] ?? entry.y, bottom: targetY }
     bot._ladderWork = column
-    try { return await digColumn(entry, targetY, opts) }
-    finally { if (bot._ladderWork === column) delete bot._ladderWork }
+    let work
+    try { return await digColumn(entry, targetY, { ...opts, started: sh => { work = sh } }) }
+    catch (e) {
+      // The first drop has no previous rung checkpoint. Save the surface
+      // datum only if the player actually fell into this newly opened hole.
+      if (work && !work.bottom && L.inColumn(work) && Math.floor(bot.entity.position.y) === entry.y - 1) {
+        work.bottom = [...work.entry]
+        work.end = 'first rung pending'
+        L.putShaft(work)
+      }
+      throw e
+    } finally { if (bot._ladderWork === column) delete bot._ladderWork }
   }
-  async function digColumn(entry, targetY, { expedition, wall = null, by = bot.username, into = null } = {}) {
+  async function digColumn(entry, targetY, { expedition, started, wall = null, by = bot.username, into = null } = {}) {
     // the ladder wall: a solid side all the way is checked as we go; start with the first solid side of the entry's column
     const sides = [[1, 0], [0, 1], [-1, 0], [0, -1]]
     wall = wall || sides.find(([dx, dz]) => solid(entry.offset(dx, -1, dz))) || [1, 0]
     if (into) wall = into.wall || wall
     const sh = into || { id: `${by}-${entry.x},${entry.z}`, by, entry: [entry.x, entry.y, entry.z], wall, bottom: null, at: Date.now(), levels: [], digging: true }
     sh.digging = true
+    if (expedition) { sh.targetY = targetY; started(sh) }
     if (!expedition) L.putShaft(sh)
-    await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 30000, escalate: false })
+    // Between the break and placement the player is one below the last
+    // confirmed rung. Walking to that rung can't work until the gap is fixed.
+    const inGap = () => expedition && into && L.inColumn(sh) && Math.floor(bot.entity.position.y) === entry.y - 1
+    if (!inGap()) await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 30000, escalate: false })
+    if (expedition) {
+      await S.wait(250)
+      if (inGap()) {
+        const gap = entry.offset(0, -1, 0)
+        if (!await secureRung(sh, gap)) return null
+        entry = gap
+        sh.bottom = [entry.x, entry.y, entry.z]
+        sh.end = 'in progress'; sh.at = Date.now(); L.putShaft(sh)
+      } else if (!L.inColumn(sh) && S.dist(entry) < 3 && Math.floor(bot.entity.position.y) === entry.y) {
+        await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 6000, escalate: false })
+        await S.wait(250)
+      }
+    }
     if ((expedition && Math.floor(bot.entity.position.y) !== entry.y) || S.flo(bot.entity.position).x !== entry.x || S.flo(bot.entity.position).z !== entry.z) { log('LADDER', 'could not stand on the shaft entry ' + entry); return null }
     let y = entry.y, why = 'target', laddered = entry.y
     for (let steps = 0; y > targetY && steps < 160; steps++) {
       S.check()
       if (expedition && (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== y)) { why = 'left shaft'; break }
+      if (expedition && S.stepDeadline && S.stepDeadline - Date.now() < 120000) { why = 'return reserve'; break }
       if (expedition && !ladders()) { why = 'no ladders'; break }
       if (!expedition && ladders() < 2) { await L.ensureLadders(12); if (ladders() < 1) { why = 'no ladders'; break } }
       const c = v(entry.x, y, entry.z), below = c.offset(0, -1, 0), below2 = c.offset(0, -2, 0)
       if (liquidNear(below) || liquidNear(below2)) { why = 'liquid below'; break }
       // a cave right under the next step: the shaft ends here (falling into it is how bots died)
       const b2 = S.block(below2); if (!b2 || (b2.boundingBox === 'empty' && !solid(below2.offset(0, -1, 0)))) { why = 'open below'; break }
+      if (expedition && (b2.boundingBox !== 'block' || b2.name === 'magma_block')) { why = 'unsafe landing'; break }
       // the ladder wall must be solid at the next level; if not, set a block there (its own cobblestone)
       const wb = below.offset(wall[0], 0, wall[1]); if (!solid(wb)) { const f = S.items().find(i => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name)); if (!f || !(await wallFill(wb, f.name))) { why = 'no ladder wall'; break } }
       // dig the block under the feet, drop one block into it, then hang the ladder in that cell on the wall (the top cell is the
       // surface the bot stands on: no wall there, the ladders start one below)
       const bb = S.block(below)
       if (bb && bb.boundingBox !== 'empty') {
-        const dug = expedition ? await S.digBlock(bb) : await S.digBlock(bb, { force: true }).catch(() => false)
+        let dug = expedition ? await S.digBlock(bb) : await S.digBlock(bb, { force: true }).catch(() => false)
+        if (expedition && !dug && L.inColumn(sh) && Math.floor(bot.entity.position.y) === y) {
+          await L.centre(sh)
+          await S.wait(250)
+          const again = S.block(below)
+          S.check()
+          if (again?.name === bb.name && !liquidNear(below) && !liquidNear(below2)) dug = await S.digBlock(again)
+          else if (again && S.isAir(again)) dug = true
+        }
         if (!dug) { why = 'could not dig y' + (y - 1); break }
       }
       const t0 = Date.now(); while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) await sleep(100)
       if (Math.floor(bot.entity.position.y) > y - 1) { why = 'did not drop'; break }
       y -= 1
-      if (!(await hang(v(entry.x, y, entry.z), wall))) { why = 'ladder would not hang at y' + y; break }
+      if (!(expedition ? await secureRung(sh, below) : await hang(below, wall))) { why = 'ladder would not hang at y' + y; break }
       if (expedition) {
         const rung = S.block(v(entry.x, y, entry.z))
         if (!rung || rung.name !== 'ladder') { why = 'unconfirmed rung at y' + y; break }
@@ -283,17 +359,20 @@ module.exports = function ladder(bot, S, goals, v, log) {
       // Stop at an exposed vein while it is still in reach. Never mine the
       // wall supporting the ladder. The normal gather skill checks sight again.
       if (expedition && sh.entry[1] - y >= 10 && S.seen(/^(deepslate_)?iron_ore$/, { radius: 3, needSight: true })
-        .some(b => b.position.x !== entry.x + wall[0] || b.position.z !== entry.z + wall[1])) { why = 'visible iron'; break }
+        .some(b => b.position.y >= y && (b.position.x !== entry.x + wall[0] || b.position.z !== entry.z + wall[1]))) { why = 'visible iron'; break }
       if (steps % 6 === 5) {
-        if (expedition) await S.pickup(3, 1500)
+        if (expedition) await S.wait(200) // collect in place; never chase drops out of the column
         else await S.pickup(3, 1500).catch(() => {})
       }
     }
     // the bottom is the last cell that has a ladder: when the ladder would not hang at the next level, the bot dropped into an air cell there,
     // and a walk to that cell never ends (the iron step stalled on it at y-5, work order step-iron)
     const bottom = laddered
-    sh.bottom = [entry.x, bottom, entry.z]; sh.digging = false; sh.end = why; sh.at = Date.now()
-    if (!expedition || bottom < sh.entry[1]) L.putShaft(sh)
+    sh.bottom = [entry.x, bottom, entry.z]
+    sh.digging = !!expedition && /^(return reserve|ladder would|unconfirmed|no ladders|left shaft|could not dig|did not drop)/.test(why)
+    if (!sh.digging) delete sh.targetY
+    sh.end = why; sh.at = Date.now()
+    if (!expedition || bottom < sh.entry[1] || y < bottom) L.putShaft(sh)
     if (into) sh.levels = (sh.levels || []).concat([bottom])
     log('LADDER', `shaft ${sh.id}: from y${entry.y} down to y${bottom} (${why})`)
     return sh
@@ -325,7 +404,10 @@ module.exports = function ladder(bot, S, goals, v, log) {
   L.up = async (sh) => {
     const e = v(...sh.entry), b = v(...sh.bottom)
     if (outAt(sh)) return true
-    if (S.dist(b) > 3 && Math.abs(bot.entity.position.y - b.y) <= 3) await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms: 90000, escalate: false })
+    if (S.dist(b) > 3 && Math.abs(bot.entity.position.y - b.y) <= 3) {
+      const ms = sh.expedition ? 20000 : 90000
+      await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms, escalate: false, ...(sh.expedition ? { maxMs: ms } : {}) })
+    }
     await L.repair(sh).catch(() => 0)
     if (!L.inColumn(sh)) await L.enterColumn(sh)
     const exits = L.exits(sh)
