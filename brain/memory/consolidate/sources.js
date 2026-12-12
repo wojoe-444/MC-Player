@@ -1,5 +1,5 @@
 // brain/memory/consolidate/sources: reads the bot's own journal (brain/journal day files) a bounded amount at a time (issue #450).
-// Only events of the kinds this memory understands are taken, and only events the ledger says belong to THIS world and player (or legacy history, for the claimant).
+// Only events of the kinds this memory understands are taken, and only events the ledger says belong to THIS world and player.
 // Chat, items, free-time notes, briefs and flags are never read into experience: they may hold what a person said, and they teach nothing about places and routes.
 'use strict'
 const fs = require('fs')
@@ -23,7 +23,7 @@ function readJournal({ dir, cursor, admits, limits = {}, nowMs = Date.now() }) {
     if (out.read >= lim.events || bytes >= lim.bytes) { out.more = true; break }
     const date = name.slice(0, 10), file = path.join(dir, name), cur = cursor.files[date] || (cursor.files[date] = { off: 0 })
     let size = 0; try { size = fs.statSync(file).size } catch { continue }
-    if (size < cur.off) cur.off = 0                                      // replaced or rewritten: read again (evidence ids make a repeat harmless)
+    if (size < cur.off) { cur.off = 0; delete cur.discard }                                      // replaced or rewritten: read again (evidence ids make a repeat harmless)
     if (size === cur.off) continue
     const want = Math.min(size - cur.off, lim.bytes - bytes)
     let buf
@@ -32,6 +32,7 @@ function readJournal({ dir, cursor, admits, limits = {}, nowMs = Date.now() }) {
     while (out.read < lim.events) {
       const nl = buf.indexOf(10, start); if (nl < 0) break
       const line = buf.toString('utf8', start, nl).trim(); start = nl + 1; out.read++
+      if (cur.discard) { delete cur.discard; continue }
       if (!line) continue
       let e; try { e = JSON.parse(line) } catch { out.skipped.torn++; continue }
       if (!e || typeof e.k !== 'string') { out.skipped.torn++; continue }
@@ -41,7 +42,13 @@ function readJournal({ dir, cursor, admits, limits = {}, nowMs = Date.now() }) {
       if (!who) { out.skipped.foreign++; continue }
       out.events.push({ e, raw: line, legacy: who === 'legacy' })
     }
-    cur.off += start; bytes += start
+    // Skip oversized records in bounded slices, including the tail in the next pass.
+    if (!start && buf.length === lim.bytes) {
+      if (!cur.discard) out.skipped.torn++
+      cur.discard = true
+      start = buf.length
+    }
+    cur.off += start; bytes += buf.length
     if (cur.off < size) out.more = true
   }
   out.events.sort((a, b) => (a.e.at < b.e.at ? -1 : a.e.at > b.e.at ? 1 : 0))

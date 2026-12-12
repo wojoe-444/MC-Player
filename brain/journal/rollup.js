@@ -17,6 +17,7 @@ function salientLine(e) {
   else if (e.k === 'gate') o.what = `${e.rule} blocked ${e.packet || 'a packet'} x${e.n}: ${e.why || ''}`.trim()
   else if (e.k === 'trample') o.what = `farmland at ${(e.pos || []).join(',')} turned to dirt${e.by === 'bot' ? ` after the bot's ${e.how || 'landing'}` : ' (not clearly the bot)'}${e.space ? ` in ${e.space}` : ''}${e.step ? ` during ${e.step}` : ''}`
   else if (e.k === 'leftover') o.what = e.what === 'tree' ? `half-felled ${e.species || ''} tree at ${(e.pos || []).join(',')}: ${e.n} log(s) stand on nothing, ${e.leaves || 0} leaves held up` : `${e.kind} of ${e.block || 'filler'} at ${(e.pos || []).join(',')}: ${e.n} block(s), ${e.h} high, placed by ${e.by || 'a bot'}${e.via ? ` during ${e.via}` : ''}, standing ${e.standingMin} min`
+  else if (e.vis === 'private' || (/^promise/.test(e.k) && e.vis !== 'shared')) o.what = 'private event'
   else if (e.k === 'abandon' || e.k === 'resume' || e.k === 'visit') o.what = `${e.k} ${e.subject || '?'}${e.why ? ': ' + e.why : ''}`           // experience memory kinds (issue #450)
   else if (/^promise/.test(e.k)) o.what = `${e.k}${e.to ? ' to ' + e.to : ''}: ${e.text || e.id || ''}`.trim()
   else if (e.k === 'flag') o.what = `${e.kind}: ${e.msg || ''}`.trim()

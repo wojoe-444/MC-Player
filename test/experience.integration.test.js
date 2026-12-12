@@ -71,7 +71,7 @@ test('switches: BOT_EXPERIENCE=0, an experience-off file, api.experienceMemory=f
   try { assert.strictEqual(lone._memory.experience, null); assert.strictEqual(mod.status().experience.why, 'no-world-identity') } finally { mod.stop() }
 })
 
-test('one bot folder, several worlds: the journal event belongs to the world and player that were playing; B never learns A, A resumed learns only A; history before the ledger is claimed once', () => {
+test('one bot folder, several worlds: the journal event belongs to the world and player that were playing; B never learns A, A resumed learns only A; history before the ledger is ignored', () => {
   const c = clock(), dir = tmp('exp-ledger-')
   journal(dir, [jline(c, 'abandon', { subject: 'site:ancient-quarry', why: 'before any ledger' })])             // pre-ledger history
   c.adv(HOUR)
@@ -80,13 +80,13 @@ test('one bot folder, several worlds: the journal event belongs to the world and
   }
   const knows = (x, s) => x.why(s).verdict !== 'unknown'
   const a1 = play('level:1:A', OFF, () => [jline(c, 'abandon', { subject: 'site:a-mine', why: 'a lava lake' })]); c.adv(HOUR)
-  assert.ok(knows(a1, 'site:a-mine') && knows(a1, 'site:ancient-quarry'), 'the first world owns what the ledger never saw (a legacy claim)'); assert.strictEqual(a1.data.facts['site:ancient-quarry#status'].src, 'legacy')
+  assert.ok(knows(a1, 'site:a-mine') && !knows(a1, 'site:ancient-quarry'))
   const b = play('level:2:B', OFF, () => [jline(c, 'abandon', { subject: 'site:b-mine', why: 'creepers' })]); c.adv(HOUR)
   assert.ok(knows(b, 'site:b-mine')); assert.ok(!knows(b, 'site:a-mine'), 'B never learns what happened in A'); assert.ok(!knows(b, 'site:ancient-quarry'), 'nor the legacy history'); assert.ok(!JSON.stringify(b.data).includes('lava lake'))
   const s = play('level:1:A', SMEO, () => [jline(c, 'abandon', { subject: 'site:smeo-hut', why: 'too far' })]); c.adv(HOUR)
   assert.ok(knows(s, 'site:smeo-hut') && !knows(s, 'site:a-mine') && !knows(s, 'site:b-mine'), 'another player in the same world has its own memory')
   const a2 = play('level:1:A', OFF, () => [jline(c, 'abandon', { subject: 'site:a-farm', why: 'zombies at night' })])
-  assert.ok(knows(a2, 'site:a-farm') && knows(a2, 'site:a-mine') && knows(a2, 'site:ancient-quarry'), 'A resumed reads what happened while it was playing'); assert.ok(!knows(a2, 'site:b-mine') && !knows(a2, 'site:smeo-hut'), 'but not what B or Smeo did in between')
+  assert.ok(knows(a2, 'site:a-farm') && knows(a2, 'site:a-mine') && !knows(a2, 'site:ancient-quarry'), 'A resumed reads what happened while it was playing'); assert.ok(!knows(a2, 'site:b-mine') && !knows(a2, 'site:smeo-hut'), 'but not what B or Smeo did in between')
   assert.strictEqual(a2.data.cursor.files[Object.keys(a2.data.cursor.files)[0]].off > 0, true)
 })
 

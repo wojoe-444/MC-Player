@@ -75,7 +75,7 @@ function attach({ bot, api = {}, dir, env = process.env, cfg = {}, log = () => {
     return null
   }
   const tick = () => { const why = due(); return why ? pass(why) : null }
-  const status = () => ({ ...mem.digest(), pending, ledger: { sessions: ledger.data.sessions.length, claimed: !!ledger.data.claim } })
+  const status = () => ({ ...mem.digest(), pending, ledger: { sessions: ledger.data.sessions.length } })
   function stop() { try { pass('stop') } catch { /* shutting down */ } unregister(dir, mem); try { mem.dispose() } catch { /* last save failed: the next run starts from the last good file */ } }
   return { mem, pass, tick, due, status, stop, identity: { world, player }, ledger }
 }

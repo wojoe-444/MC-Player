@@ -182,14 +182,14 @@ test('isolation: two players and two worlds never share a record; a copied file 
   fs.writeFileSync(b.store.file, '{ torn'); const torn = EX.open({ dir, world: W, player: 'smeo', now: c.now, saveDelayMs: 1e9 }); assert.strictEqual(torn.store.status.quarantined.why, 'unreadable')
 })
 
-test('the ledger gives every journal event to exactly one world and player; history from before the ledger goes to the first claimant only', () => {
+test('the ledger gives every journal event to exactly one world and player; history from before the ledger is unassigned', () => {
   const c = clock(), dir = tmp('ledger-'), L = EX.openLedger(dir, c.now)
   const t0 = c.t
   L.enter('A', 'ozo'); c.adv(HOUR); L.enter('A', 'ozo'); c.adv(HOUR)
   assert.strictEqual(L.data.sessions.length, 1, 'a restart in the same world is not a new session')
   L.enter('B', 'ozo'); c.adv(HOUR); L.enter('A', 'ozo'); c.adv(HOUR); L.enter('A', 'smeo')
   const at = (h) => t0 + h * HOUR + 1
-  assert.strictEqual(L.admits('A', 'ozo', t0 - DAY), 'legacy'); assert.strictEqual(L.admits('B', 'ozo', t0 - DAY), null); assert.strictEqual(L.admits('A', 'smeo', t0 - DAY), null)
+  assert.strictEqual(L.admits('A', 'ozo', t0 - DAY), null); assert.strictEqual(L.admits('B', 'ozo', t0 - DAY), null); assert.strictEqual(L.admits('A', 'smeo', t0 - DAY), null)
   assert.strictEqual(L.admits('A', 'ozo', at(1)), 'own'); assert.strictEqual(L.admits('B', 'ozo', at(1)), null)
   assert.strictEqual(L.admits('B', 'ozo', at(2)), 'own'); assert.strictEqual(L.admits('A', 'ozo', at(2)), null)
   assert.strictEqual(L.admits('A', 'ozo', at(3)), 'own'); assert.strictEqual(L.admits('A', 'smeo', at(3)), null); assert.strictEqual(L.admits('A', 'smeo', at(4)), 'own'); assert.strictEqual(L.admits('A', 'ozo', at(4)), null)
@@ -199,7 +199,7 @@ test('the ledger gives every journal event to exactly one world and player; hist
 
 test('the journal rollup says what an abandon or a promise event was, so a salient one is readable', () => {
   const { rollup } = require('../brain/journal/rollup'), at = new Date().toISOString()
-  const r = rollup([{ at, k: 'abandon', subject: 'site:x', why: 'flooded', sal: 1 }, { at, k: 'promise', to: 'walter', text: 'light the tunnel', sal: 1 }])
+  const r = rollup([{ at, k: 'abandon', subject: 'site:x', why: 'flooded', sal: 1 }, { at, k: 'promise', to: 'walter', text: 'light the tunnel', vis: 'shared', sal: 1 }])
   assert.deepStrictEqual(r.salient.map(s => s.what), ['abandon site:x: flooded', 'promise to walter: light the tunnel'])
 })
 
@@ -213,4 +213,30 @@ test('recall: strongest first, bounded, with evidence; stale beliefs say so; unk
   c.adv(150 * DAY); const old = mem.recall({ q: 'lava' }); assert.ok(old.items.length === 0 || old.items.every(i => i.status !== 'fresh')); assert.strictEqual(mem.recall({ q: 'lava', includeStale: false }).items.length, 0)
   assert.strictEqual(mem.recall({ q: 'zzz' }).verdict, 'unknown'); assert.strictEqual(mem.recall({ max: 1000 }).items.length <= 20, true)
   assert.strictEqual(T.reasonKey('Lava at 10,64,3'), T.reasonKey('lava at 11,64,3'))
+})
+
+test('unowned journal history stays unassigned after ledger rotation and corruption', () => {
+  const c = clock(), dir = tmp(), ledger = EX.openLedger(dir, c.now)
+  ledger.enter('A', 'ozo')
+  const t = c.t
+  for (let i = 0; i < 401; i++) { c.adv(MIN); ledger.enter('world-' + i, 'ozo') }
+  assert.strictEqual(ledger.admits('A', 'ozo', t), null)
+  fs.writeFileSync(ledger.file, '{')
+  const fresh = EX.openLedger(dir, c.now)
+  fresh.enter('B', 'smeo')
+  assert.strictEqual(fresh.admits('B', 'smeo', t), null)
+})
+
+test('default private promises do not leak into journal summaries', () => {
+  const { rollup } = require('../brain/journal/rollup')
+  const r = rollup([{ at: new Date().toISOString(), k: 'promise', text: 'private words', to: 'private recipient', sal: 1 }])
+  assert.doesNotMatch(JSON.stringify(r), /private words|private recipient/)
+})
+
+test('an oversized journal record cannot block the following evidence', () => {
+  const dir = tmp(), cursor = { files: {} }, at = new Date().toISOString()
+  fs.writeFileSync(path.join(dir, at.slice(0, 10) + '.jsonl'), 'x'.repeat(300) + '\n' + JSON.stringify({ at, k: 'step', step: 'iron' }) + '\n')
+  const events = []
+  for (let i = 0; i < 6; i++) events.push(...EX.readJournal({ dir, cursor, admits: () => 'own', limits: { bytes: 128 } }).events)
+  assert.deepStrictEqual(events.map(x => x.e.step), ['iron'])
 })

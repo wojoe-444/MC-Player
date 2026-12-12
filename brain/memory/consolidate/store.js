@@ -41,12 +41,12 @@ function openStore({ dir, world, player, now = Date.now, log = () => {}, saveDel
   if (!data) data = blank(world, player, now())
   function save() {
     if (status.readOnly) return false
-    dirty = false
     try {
       data.updated = now()
       fs.mkdirSync(path.dirname(file), { recursive: true })
       const tmp = file + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify(data)); safeRename(tmp, file)
+      dirty = false
       status.lastSavedAt = data.updated
       return true
     } catch (e) { status.saveErrors++; log('experience memory save failed: ' + e.message); return false }

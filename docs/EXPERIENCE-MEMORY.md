@@ -21,7 +21,7 @@ memory starts empty; it is never merged. Events that name another `world`/`playe
 
 **The journal belongs to a bot folder, not to a world**, and its events carry no world id. A folder can host several worlds over time (a disposable trial after a campaign, a resumed campaign after another). So each attach appends a
 session `{at, w, p}` to `sessions.json` when the owner changed, and an event belongs to the owner of the latest session that began at or before it. A world reads only its own sessions; events older than the first session are
-`legacy`, and only the world that attached first (the claim) may read them (stored with source `legacy`, rank 1). Checkpoints copy the whole bot folder, so the ledger, the memories and the journal come back together.
+skipped because ownership cannot be established. Checkpoints copy the whole bot folder, so the ledger, the memories and the journal come back together.
 A checkpoint restored into another agent's place gives that agent a file of its own (the other file stays untouched beside it) and the journal events of the other session are skipped as foreign.
 
 ## What goes in
@@ -106,7 +106,7 @@ Reverting the commit is safe: nothing else reads these files, and `reflect.js` a
 * bounds: 400 events of mixed kinds against tiny caps leave every table within its cap, the file small, every record with evidence and the open promise intact;
 * privacy: contact details, paths and credentials never in the file; private promise counted, never quoted, in the brief, `recall({ shareable })` and `reflect.patterns()`; chat and free-time events skipped; hostile subjects and ids cannot escape;
 * isolation: two players, two worlds, slug collisions, copied files quarantined, foreign events refused, no identity no memory, newer-format read-only, torn file set aside;
-* the ledger: one folder, worlds A, B, A again and another player: each reads only its own sessions, the pre-ledger history goes to the first claimant only;
+* the ledger: one folder, worlds A, B, A again and another player: each reads only its own sessions, the pre-ledger history is ignored;
 * wiring: planner-off profile (no planner, no brief, no autopilot) starts it, answers `why`, restarts with promises and cursor intact (nothing read twice), dawn trigger and its 10-minute guard, every switch;
 * the dawn brief request and `reflect.patterns()` carry shareable experience only;
 * **real checkpoints**: a campaign checkpoint restored later gives back exactly its own promises, lessons and cursor; what happened after the checkpoint is gone, not half-remembered; another agent's experience is not in it; a checkpoint restored into another agent's folder leaves that
@@ -119,7 +119,7 @@ Reverting the commit is safe: nothing else reads these files, and `reflect.js` a
   runs, which is the honest answer, and lessons come from repeated step failures only.
 * **Not wired into any decision.** No step reads `recall()` or the lessons; they appear in the dawn brief's state and in `reflect.patterns()` text. Acting on a lesson ("stop repeating failed actions until conditions change") is #445.
 * **Placement is approximate.** A `result` has no position; it uses the position of the last `step` event within 30 minutes and the nearest named place of the world map within 48 blocks (overworld only; journal events carry no dimension).
-* **The ledger assumes one world at a time per bot folder** and one clock. Journal history older than the first ledger entry is given to the first world that attaches, which may not be the world it came from (the same trade-off as the legacy files of the world map).
+* **The ledger assumes one world at a time per bot folder** and one clock. Entries older than the earliest retained session are ignored.
 * **"Same reason" is lexical**: numbers collapse and words are lower-cased; "no pickaxe" and "ran out of picks" are two reasons. Recall is token overlap, with no semantics.
 * **Half-lives, the 3-failure rule and the caps are first guesses**, not tuned. The journal keeps 30 days; the consolidated records outlive it (decaying), so a very old answer rests on the record alone.
 * Promises are never inferred from chat; they are made explicitly or by a `promise` event. Breaking one is a decision for the player, not a timeout.
