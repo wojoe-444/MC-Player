@@ -407,6 +407,7 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
 
   // ---- the hand-over: an adapter does the world act (when idle and in reach); this counts what left MY bag. { canGive({to,item,units}), give({to,item,units}) }
   async function handover(adapter) {
+    if (inflight.size) return { ok: false, why: 'handover-in-progress' }
     const m = typeof memory === 'function' ? memory() : memory; if (!m || !m.promise) return { ok: false, why: 'no-memory' }
     const t0 = tick(); if (!t0.ok) return t0
     const d = dealsOf(x => x.role === 'giver' && (x.state === 'agreed' || x.state === 'handing')).sort((a, b) => (a.at || 0) - (b.at || 0))[0]

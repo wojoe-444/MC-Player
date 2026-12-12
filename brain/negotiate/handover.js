@@ -13,19 +13,19 @@ function createTossAdapter({ bot, api = {}, names = null, reach = 4, waitMs = 70
     for (const [user, p] of Object.entries(players())) {
       if (user === bot.username || !p || !p.entity) continue
       const low = user.toLowerCase()
-      if ((want && low === String(want).toLowerCase()) || low.includes(String(writer).toLowerCase())) return p.entity
+      if (want && low === String(want).toLowerCase()) return p.entity
     }
     return null
   }
   const have = (item) => { let n = 0; try { for (const i of bot.inventory.items()) if (i.name === item) n += i.count } catch { /* no inventory */ } return n }
   function canGive({ to, item, units }) {
     if (bot.isSleeping) return { ok: false, reason: 'asleep' }
-    try { if (api.safehand && api.safehand.holdingLava && api.safehand.holdingLava()) return { ok: false, reason: 'holding lava' } } catch { /* no safehand */ }
+    try { if (api.safehand && api.safehand.holdingLava && api.safehand.holdingLava()) return { ok: false, reason: 'holding lava' } } catch { return { ok: false, reason: 'cannot check hands' } }
     const ent = mateEntity(to); if (!ent) return { ok: false, reason: 'teammate is not in view' }
     const me = bot.entity && bot.entity.position; if (!me || !ent.position) return { ok: false, reason: 'no position' }
     const d = typeof me.distanceTo === 'function' ? me.distanceTo(ent.position) : Infinity
     if (!(d <= reach)) return { ok: false, reason: 'teammate is out of reach' }
-    if (typeof api.canSee === 'function' && !api.canSee(ent)) return { ok: false, reason: 'no clear line of sight' }
+    if (typeof api.canSee !== 'function' || !api.canSee(ent)) return { ok: false, reason: 'no clear line of sight' }
     if (have(item) < units) return { ok: false, reason: 'not enough in the bag' }
     return { ok: true }
   }
@@ -33,7 +33,8 @@ function createTossAdapter({ bot, api = {}, names = null, reach = 4, waitMs = 70
     const c = canGive({ to, item, units }); if (!c.ok) return c
     const ent = mateEntity(to), def = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName[item]
     if (!def) return { ok: false, reason: 'unknown item' }
-    try { if (typeof bot.lookAt === 'function' && ent.position) await bot.lookAt(ent.position.offset ? ent.position.offset(0, (ent.height || 1.6) * 0.8, 0) : ent.position) } catch { /* facing is a courtesy */ }
+    try { await bot.lookAt(ent.position.offset ? ent.position.offset(0, (ent.height || 1.6) * 0.8, 0) : ent.position) } catch { return { ok: false, reason: 'cannot face teammate' } }
+    if (mateEntity(to) !== ent || !canGive({ to, item, units }).ok) return { ok: false, reason: 'handover conditions changed' }
     await bot.toss(def.id, null, units)
     await sleep(waitMs)
     return { ok: true }

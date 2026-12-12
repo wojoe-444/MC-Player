@@ -253,3 +253,37 @@ test('a teammate\'s chat line is never an act: only its own board records are', 
   assert.strictEqual(ozo.bot._board.retract({ id: mine.id, op: 'x1' }).code, 'not-owner')
   assert.strictEqual(ozo.bot._board.hold({ target: mine.id, lid: 'zz1', op: 'x2' }).ok, true, 'a claim is allowed, but...'); assert.strictEqual(ozo.bot._board.permission().granted, false, '...it is never permission')
 })
+
+test('a pilot and chat handover cannot both toss the same trade', async () => {
+  const { world, ozo, smeo } = partialSetup()
+  smeo.engine.ask(); H.settle(world)
+  const adapter = mover(ozo, smeo)
+  const [first, other] = await Promise.all([ozo.engine.handover(adapter), ozo.engine.handover(adapter)])
+  assert.equal(first.state, 'gave')
+  assert.equal(other.why, 'handover-in-progress')
+  assert.equal(ozo.bag.glass, 9)
+  assert.equal(smeo.bag.glass, 8)
+})
+
+test('the physical adapter checks exact account and sight again after turning', async () => {
+  const position = { distanceTo: () => 2 }
+  const mate = { position }
+  const bot = { username: 'OzoOffline', entity: { position }, players: { OtherSmeo: { entity: { position } } },
+    inventory: { items: () => [{ name: 'glass', count: 17 }] }, registry: { itemsByName: { glass: { id: 4 } } } }
+  let visible = true, tossed = 0
+  bot.lookAt = async () => { visible = false }
+  bot.toss = async (id, meta, n) => { tossed += n }
+  const api = {}
+  const adapter = require('../brain/negotiate/handover').createTossAdapter({ bot, api, names: { smeo: 'SmeoOffline' }, sleep: async () => {} })
+  const deal = { to: 'smeo', item: 'glass', units: 8 }
+  assert.equal(adapter.mateEntity('smeo'), null)
+  bot.players.SmeoOffline = { entity: mate }
+  assert.equal(adapter.canGive(deal).ok, false)
+  api.canSee = () => visible
+  assert.equal((await adapter.give(deal)).ok, false)
+  assert.equal(tossed, 0)
+  visible = true
+  bot.lookAt = async () => {}
+  assert.equal((await adapter.give(deal)).ok, true)
+  assert.equal(tossed, 8)
+})

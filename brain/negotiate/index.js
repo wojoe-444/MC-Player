@@ -30,13 +30,13 @@ module.exports = function register(api) {
   const cfg = api.negotiateCfg || (() => { try { const p = api.profile && api.profile.get(); return (p && p.trade) || {} } catch { return {} } })()
 
   const bag = () => { const out = {}; try { for (const i of bot.inventory.items()) out[i.name] = (out[i.name] || 0) + i.count } catch { /* no inventory yet */ } return out }
-  const playerName = (writer) => { try { for (const u of Object.keys(bot.players || {})) if (u !== bot.username && u.toLowerCase().includes(writer)) return u } catch { /* none */ } return null }
-  const names = (w) => (cfg.names && cfg.names[w]) || playerName(w) || (w.charAt(0).toUpperCase() + w.slice(1))
+  const names = (w) => (cfg.names && cfg.names[w]) || (w.charAt(0).toUpperCase() + w.slice(1))
+  const accounts = (w) => (cfg.names && cfg.names[w]) || ({ ozo: 'OzoOffline', smeo: 'SmeoOffline' })[w]
   const say = (t) => { if (api.say) api.say(t) }
   const now = api.now || Date.now
 
   const engine = Engine.createNegotiator({ me, board, memory: () => (bot._memory && bot._memory.experience) || null, bag, now, say, state: read(), persist, cfg, log: (m) => log(m), names })
-  const adapter = api.negotiateAdapter || createTossAdapter({ bot, api, names })
+  const adapter = api.negotiateAdapter || createTossAdapter({ bot, api, names: accounts })
   const door = {
     me, want: engine.want, ask: engine.ask, offerTo: engine.offerTo, cancel: engine.cancel, tick: engine.tick, status: engine.status, nextHandover: engine.nextHandover,
     handover: () => engine.handover(adapter),
