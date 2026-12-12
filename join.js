@@ -156,7 +156,14 @@ setInterval(() => {
 bot.on('goal_reached', () => { if (!navDynamic) navGoal = null })
 bot.once('spawn', () => {
   setupMovement()
-  try { if (mineflayerViewer) mineflayerViewer(bot, { port: Number(process.env.VIEWER_PORT) || 3007, firstPerson: true, viewDistance: 6 }); console.log('VIEWER http://localhost:' + (Number(process.env.VIEWER_PORT) || 3007)) }
+  // Zero explicitly disables the viewer for offline and bench clients.
+  try {
+    if (mineflayerViewer && !process.env.BOT_SETTLEMENT && process.env.VIEWER_PORT !== '0') {
+      const port = Number(process.env.VIEWER_PORT) || 3007
+      mineflayerViewer(bot, { port, firstPerson: true, viewDistance: 6 })
+      console.log('VIEWER http://localhost:' + port)
+    }
+  }
   catch (e) { console.log('VIEWER_ERROR', e.message) }
   if (process.env.PENDING_CMD) setTimeout(() => handleCommand('OGWO', process.env.PENDING_CMD), 8000)
 })

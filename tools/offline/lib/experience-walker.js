@@ -56,11 +56,12 @@ function main() {
     nav.attach()
     t.start()
     const detour = process.env.OFFLINE_DETOUR === '1' && require('./detour')
+    const survey = process.env.OFFLINE_SURVEY && JSON.parse(process.env.OFFLINE_SURVEY)
     if (detour) nav.reach.escalate = async () => { throw new Error('terrain escalation forbidden') }
     emit({ kind: 'ready', ...(detour && detour.snapshot(t)), world: t.world.id, player: t.player, segments: Object.keys(t.net.data.segments) })
     process.on('message', async action => {
       try {
-        if (detour) { if (action !== 'ack') await detour.walk(action, nav, goals, emit); return }
+        if (detour) { if (action !== 'ack') await detour.walk(action, nav, goals, emit, survey); return }
         if (action === 'probe') await revisit(nav, emit)
         const p = action === 'return' ? A : B
         const before = new Set(Object.keys(t.net.data.segments))

@@ -10,6 +10,7 @@ const { parseInventory, parseNums } = require('../../bench/lib/score')
 const { generatorSettings } = require('../scenarios')
 const { A, B } = require('./experience-walker')
 const D = require('./detour')
+const { original, sealExit } = require('./detour-courses')
 const G = require('./guard')
 const C = require('./code')
 const F = require('./campaign-fs')
@@ -31,7 +32,7 @@ function own(child) {
   return { child, kill, closed, async dispose() { kill(); await closed } }
 }
 
-function install(dir, build, modules, spec) {
+function install(dir, build, modules, spec, course = original) {
   fs.mkdirSync(dir)
   const bot = path.join(dir, 'bot'), state = path.join(bot, 'brain/state'), world = path.join(dir, 'server/world')
   try {
@@ -40,7 +41,7 @@ function install(dir, build, modules, spec) {
     assert.equal(digest, build.digest, 'installed bot differs from frozen build')
     let saved, worldKey
     if (spec) {
-      assert.equal(spec.probe, 'route-revisit')
+      assert.equal(spec.probe, course.probe)
       assert.equal(spec.bot, 'ozo')
       assert.deepEqual(spec.build, build)
       F.removeInside(bot, state)
@@ -49,7 +50,7 @@ function install(dir, build, modules, spec) {
       worldKey = 'world:' + K.treeHash(world).hash
       assert.equal(worldKey, spec.expected.worldKey)
       const level = checked(I.readLevelDat(world))
-      assert.equal(level.identity.seed, String(seed))
+      assert.equal(level.identity.seed, String(course.seed))
       assert.equal(level.identity.gameVersion, '1.21.6')
       assert.equal(level.identity.levelName, 'world')
       saved = checked(I.readPlayerData(world, uuid))
@@ -73,7 +74,7 @@ async function position(cmd) {
   return pos
 }
 
-async function stage(cmd, train, detour = false) {
+async function stage(cmd, train, detour = false, course = original) {
   if (train) {
     for (const c of ['gamerule doMobSpawning false', 'gamerule doDaylightCycle false', 'gamerule doWeatherCycle false', 'weather clear', 'time set 1000', 'worldborder center 0 0', 'worldborder set 160', 'gamerule spawnRadius 0', 'setworldspawn -28 64 0', 'forceload add -32 -16 32 16']) await cmd(c)
     for (const x of [-28, 0, 28]) {
@@ -86,7 +87,7 @@ async function stage(cmd, train, detour = false) {
     if (detour) {
       await cmd('worldborder set 480')
       await cmd('forceload add -192 -48 32 47')
-      for (const [x, z, xx, zz] of D.walls) {
+      for (const [x, z, xx, zz] of course.walls) {
         const until = performance.now() + 30000
         for (let i = x; i <= xx; i += 16) for (let j = z; j <= zz; j += 16) {
           while (!/passed/i.test(await cmd('execute if loaded ' + i + ' 64 ' + j))) {
@@ -103,7 +104,7 @@ async function stage(cmd, train, detour = false) {
 
 async function play(rc, installed, ctx, spec, monitor) {
   const train = !spec && !ctx.pilot, { bot, start, saved } = installed
-  const { detour } = ctx
+  const { detour, course = original } = ctx
   if (detour) start.files = K.treeHash(installed.state).files
   const cmd = async c => {
     monitor.check()
@@ -111,10 +112,11 @@ async function play(rc, installed, ctx, spec, monitor) {
     if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not|No entity|Found no/i.test(raw)) throw new Error(c + ': ' + raw)
     return raw
   }
-  await stage(cmd, !spec, detour)
-  const env = { BENCH_PORT: String(G.PORTS.game), BENCH_NAME: name, BOT_WORLD_ID: ctx.worldId, BOT_ROUTES: 'on', OFFLINE_BOT_RANDOM_SEED: String(spec?.botRandom ?? seed) }
+  await stage(cmd, !spec, detour, course)
+  const env = { BENCH_PORT: String(G.PORTS.game), BENCH_NAME: name, BOT_WORLD_ID: ctx.worldId, BOT_ROUTES: 'on', OFFLINE_BOT_RANDOM_SEED: String(spec?.botRandom ?? course.seed) }
   for (const [k, v] of Object.entries(process.env)) if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|LANG|TZ)$/i.test(k)) env[k] = v
   if (detour) env.OFFLINE_DETOUR = '1'
+  if (detour && train) env.OFFLINE_SURVEY = JSON.stringify(course.survey)
   const out = fs.openSync(path.join(path.dirname(bot), 'walker.log'), 'w')
   let child
   try {
@@ -135,6 +137,9 @@ async function play(rc, installed, ctx, spec, monitor) {
     try {
       assert.ok((detour && ['dispatch', 'settled', 'survey'].includes(m.kind)) || ['decision', 'ready', 'done', 'obstacle', 'memory-used', 'memory-learned', 'traverse', 'died', 'rule-breach'].includes(m.kind), 'unexpected walker event')
       note(m)
+      if (start.closure && m.kind === 'memory-used' && !events.some(e => e.kind === 'belief-act')) {
+        note({ kind: 'belief-act', belief: 'open-west-exit', falsified: true })
+      }
       if (m.kind === 'survey' && m.ok) survey = m
       if (m.kind === 'ready') ready = m
       if (m.kind === 'done') done = m
@@ -160,10 +165,11 @@ async function play(rc, installed, ctx, spec, monitor) {
     await cmd('give ' + name + ' minecraft:bread 8')
   }
   if (detour) {
-    for (const [x, z, xx, zz] of D.walls) for (const [i, j] of [[x, z], [xx, zz], [(x + xx) / 2, (z + zz) / 2]]) {
+    for (const [x, z, xx, zz] of course.walls) for (const [i, j] of [[x, z], [xx, zz], [(x + xx) / 2, (z + zz) / 2]]) {
       assert.match(await cmd('execute if block ' + i + ' 64 ' + j + ' minecraft:stone'), /passed/i)
     }
   } else for (const z of [-6, 0, 6]) assert.match(await cmd('execute if block 0 64 ' + z + ' minecraft:stone'), /passed/i)
+  if (spec && course.seal) start.closure = await sealExit(cmd, course)
   start.pos = await position(cmd)
   start.inventory = parseInventory(await cmd('data get entity ' + name + ' Inventory'))
   assert.ok(near(start.pos, A))
@@ -205,7 +211,7 @@ async function play(rc, installed, ctx, spec, monitor) {
       assert.ok(!arrived && D.qualifies(trace), 'training needs a real first hit')
       continue
     }
-    if (detour && train) assert.ok(D.passed(trace, action) && D.clean(trace), 'survey not observed')
+    if (detour && train) assert.ok(D.passed(trace, action, course) && D.clean(trace), 'survey not observed')
     if (!train && !detour) assert.ok(trace.some(e => e.kind === 'decision'), 'missing travel decision')
     if (train) assert.ok(done.ok && arrived, 'training failed: ' + JSON.stringify(done))
     if (!train && arrived && elapsed() <= (spec?.limitSeconds || 90)) note({ kind: 'goal', pos, source: 'RCON Pos' })
@@ -217,12 +223,12 @@ async function play(rc, installed, ctx, spec, monitor) {
   }
   if (detour && train) ctx.trained = done
   if (detour && spec?.arm === 'reset') assert.ok(D.clean(trace) && !trace.some(e => e.kind === 'memory-used'))
-  const reuse = detour && spec?.arm === 'retained' ? D.audit(trace, ctx.keys) : undefined
+  const reuse = detour && spec?.arm === 'retained' ? D.audit(trace, ctx.keys, course) : undefined
   return { start, events, trace, reuse, seconds: elapsed(), verified: done.verified }
 }
 
 async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.worldUp, launch = S.start, run = play, guardMs = 30000,
-  prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = seed } = {}) {
+  prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = ctx.course?.seed ?? seed } = {}) {
   const { bedDir, build, modules, java, jar } = ctx
   checked(await preflight({ bedDir }))
   const monitor = {
@@ -248,18 +254,18 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
   let srv, installed, result
   try {
     monitor.check()
-    installed = prepare(dir, build, modules, spec)
+    if (ctx.detour) {
+      const remaining = ctx.deadline - performance.now()
+      assert.ok(remaining > 0, 'development budget exhausted')
+      monitor.budget = setTimeout(() => monitor.abort(new Error('development budget exhausted')), remaining)
+    }
+    installed = prepare(dir, build, modules, spec, ctx.course)
     guard()
     monitor.check()
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
       levelType: 'minecraft\\:flat', generatorSettings, structures: false, seed: worldSeed, difficulty, minutes: 0, jarInPlace: true,
       bundlerDir: path.join(bedDir, 'bundler'), onChild(child) { monitor.server = own(child) } })
     monitor.check()
-    if (ctx.detour) {
-      const remaining = ctx.deadline - performance.now()
-      assert.ok(remaining > 0, 'development budget exhausted')
-      monitor.budget = setTimeout(() => monitor.abort(new Error('development budget exhausted')), remaining)
-    }
     result = await run(srv.rcon, installed, ctx, spec, monitor)
     monitor.check()
   } finally {
@@ -286,7 +292,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = G.wo
 
 function executor(ctx) {
   return {
-    name: 'minecraft-' + (ctx.detour ? 'route-pocket-v1' : scenario), needsGuard: true,
+    name: 'minecraft-' + (ctx.detour ? (ctx.course || original).id : scenario), needsGuard: true,
     async run(spec) {
       try {
         assert.deepEqual(M.depsInfo(ctx), ctx.deps, 'runtime dependencies changed')
@@ -299,8 +305,9 @@ function executor(ctx) {
   }
 }
 
-async function smoke({ modules, log = console.log, detour = false } = {}) {
-  const deadline = performance.now() + 1200000
+async function smoke({ modules, log = console.log, detour = false, course = original,
+  deadline = performance.now() + 1200000, ref = 'HEAD' } = {}) {
+  const { seed, probe } = course
   const bedDir = St.defaultDir()
   assert.ok(!F.isLivePath(fs.realpathSync(bedDir)))
   const release = St.lock(bedDir)
@@ -314,16 +321,17 @@ async function smoke({ modules, log = console.log, detour = false } = {}) {
     assert.ok(java && fs.existsSync(jar), 'bed setup required')
     base = fs.mkdtempSync(path.join(bedDir, 'route-dev-'))
     log('development workspace ' + base)
-    const { dir, sha: commit } = C.fromCommit(base, repo, 'HEAD')
+    const { dir, sha: commit } = C.fromCommit(base, repo, ref)
     assert.ok(fs.existsSync(path.join(dir, 'tools/offline/lib/experience-walker.js')), 'commit the walker before running')
     const build = { dir, commit, digest: K.buildDigest(dir).digest }
     store = require('./campaign').createStore({ bedDir, root: path.join(base, 'campaigns') })
-    const config = { scenario: detour ? 'route-pocket-v1' : scenario, seed, A, B, bag, bot: 'ozo' }
+    const config = { scenario: detour ? course.id : scenario, seed, A, B, bag, bot: 'ozo' }
     checked(store.create('route', { world: { seed, gameVersion: '1.21.6', levelName: 'world', terrain: 'flat' }, agents: [{ id: 'ozo', username: name }], config }))
     const camp = checked(store.info('route'))
-    ctx = { detour, deadline, bedDir, build, java, jar, modules, codeDir: dir, worldId: 'campaign:' + camp.id + ':' + camp.epoch, player: F.readJson(path.join(dir, 'bots/ozo/profile.json')).name.toLowerCase() }
+    ctx = { detour, course, deadline, bedDir, build, java, jar, modules, codeDir: dir, worldId: 'campaign:' + camp.id + ':' + camp.epoch, player: F.readJson(path.join(dir, 'bots/ozo/profile.json')).name.toLowerCase() }
     ctx.deps = M.depsInfo(ctx)
     if (detour) {
+      F.atomicWriteJson(path.join(base, 'course.json'), course)
       const gate = []
       for (const pilot of [1, 2]) {
         const dir = path.join(base, 'reset-' + pilot)
@@ -332,7 +340,7 @@ async function smoke({ modules, log = console.log, detour = false } = {}) {
         gate.push(D.qualifies(result.trace))
         log('reset ' + pilot + ': ' + result.seconds + 's, qualifies=' + gate.at(-1))
       }
-      if (!gate.every(Boolean)) return { skipped: 'course did not qualify', gate }
+      if (!gate.every(Boolean)) return { base, skipped: 'course did not qualify', gate }
     }
     const train = path.join(base, 'training')
     const result = await session(ctx, train)
@@ -347,8 +355,8 @@ async function smoke({ modules, log = console.log, detour = false } = {}) {
         worldId: ctx.worldId, botRandom: seed, profile: M.profileInfo(dir), seconds: result.seconds, verified: ctx.keys, stop: { inventory: saved.inventory } } }))
   } finally { release() }
   const expDir = path.join(base, 'experiment')
-  R.createPlan({ expDir, buildDir: ctx.build.dir, commit: ctx.build.commit, storeRoot: store.root, sources: [{ name: 'route' }], seed,
-    requireTrainedOnFrozen: true, probes: ['route-revisit'], repeats: 1, exposure: { 'route-revisit': detour ? ctx.keys.map(k => Object.values(ctx.trained.routes).find(r => r.key === k).line) : ctx.keys } })
+  const plan = R.createPlan({ expDir, buildDir: ctx.build.dir, commit: ctx.build.commit, storeRoot: store.root, sources: [{ name: 'route' }], seed,
+    requireTrainedOnFrozen: true, probes: [probe], repeats: 1, exposure: { [probe]: detour ? ctx.keys.map(k => Object.values(ctx.trained.routes).find(r => r.key === k).line) : ctx.keys } })
   const outcome = await R.run(expDir, { executor: executor(ctx), log, lock: () => ctx.failure ? null : St.lock(bedDir) })
   const report = R.analyze(expDir)
   F.atomicWriteJson(path.join(expDir, 'report.json'), report)
@@ -356,6 +364,14 @@ async function smoke({ modules, log = console.log, detour = false } = {}) {
   log('report ' + path.join(expDir, 'report.md'))
   if (ctx.failure) throw ctx.failure
   if (!outcome.integrity || report.probes[0].complete !== 1) throw new Error(outcome.suspended || outcome.reason || JSON.stringify(report.incomplete))
+  if (detour && course !== original) {
+    assert.equal(report.probes[0].exposure.verified, 1, 'missing verified training exposure')
+    const dir = path.join(expDir, 'results', plan.pairs[0].pairId)
+    const read = arm => F.readJson(path.join(dir, arm + '.json'))
+    const comparison = require('./detour-comparison').compare(course, read('retained'), read('reset'), ctx.trained, plan.fresh.hash)
+    F.atomicWriteJson(path.join(expDir, 'comparison.json'), comparison)
+    return { base, comparison, commit: ctx.build.commit }
+  }
   return report
 }
 
