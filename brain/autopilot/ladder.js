@@ -84,7 +84,16 @@ module.exports = function ladder(bot, S, goals, v, log) {
       if (S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) continue
       if (cur.boundingBox === 'empty' && !/^(air|cave_air)$/.test(cur.name) && !S.isLiquid(cur)) { try { await bot.dig(cur, true) } catch {} await sleep(250) }
       const wb = c.offset(wall[0], 0, wall[1])
-      if (!solid(wb)) { const f = S.items().find(i => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name)); const g = S.block(wb.offset(0, -1, 0)); if (f && g && g.boundingBox === 'block') await S.placeAgainst(g, v(0, 1, 0), f.name).catch(() => false) }
+      if (!solid(wb)) {
+        // each block type the bag holds, not only the first one found: a fill that does not take must not stop the repair at that type (the ladder at 8,53,3 stayed
+        // missing for 270 s while the bag held both dirt and cobblestone; run iron-shaft-round-trip-20261212-032913, the cause of the failed fill is not in its artifacts)
+        const g = S.block(wb.offset(0, -1, 0))
+        if (g && g.boundingBox === 'block') for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
+          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(() => false)
+          if (solid(wb)) break
+          log('LADDER', 'repair: wall cell ' + wb + ' still open after ' + f.name)
+        }
+      }
       if (ladders() < 1) await L.ensureLadders(4)
       if (await hang(c, wall)) n++
     }

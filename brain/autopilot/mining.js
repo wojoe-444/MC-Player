@@ -11,6 +11,13 @@ module.exports = function makeMining(S, api, log) {
   const bot = S.bot
   const M = {}
 
+  // Check actual cells on every step, even after a sidestep or a change of heading.
+  const supportsLadder = p => {
+    const sh = M.st?.mine
+    if (!sh?.ladder || !sh.entry || !sh.bottom) return false
+    const [dx, dz] = sh.wall || [1, 0]
+    return p.y >= sh.bottom[1] && p.y < sh.entry[1] && p.x === sh.entry[0] + dx && p.z === sh.entry[2] + dz
+  }
   const floorOk = (p) => { const b = S.block(p.offset(0, -1, 0)); return !!b && S.solid(b) && b.name !== 'magma_block' }
   const cellOk = (p) => { const b = S.block(p); if (!b) return false; const h = S.hazardNear(p, 1); return !h.lava && !h.water }
 
@@ -133,9 +140,10 @@ module.exports = function makeMining(S, api, log) {
       if (S.freeSlots() <= 2) { reason = 'full'; break }
       { const hs = S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
         if (hs.length || bot.health < 12) { const r = await M.defend(hs); if (r === 'sealed') {
-          const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
+          const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !supportsLadder(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
       const p = S.flo(bot.entity.position)
       const c0 = p.offset(dx, 0, dz), c1 = p.offset(dx, 1, dz)
+      if (supportsLadder(c0) || supportsLadder(c1)) { reason = 'ladder-support'; break }
       const b0 = S.block(c0), b1 = S.block(c1)
       if (!b0 || !b1) { reason = 'unloaded'; break }
       // never open lava/water
@@ -183,7 +191,7 @@ module.exports = function makeMining(S, api, log) {
       // ores in plain view (exposed by our own tunnel or a cave)
       for (let k = 0; k < 8; k++) {
         const o = S.seen(targets, { radius: 7, needSight: true })
-        const c = o.find(b => (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
+        const c = o.find(b => !supportsLadder(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
         if (!c) break
         // ores that need an iron pickaxe: the only time one is made (Walter 2026-11-06), here and now, from ingots carried; without one
         // the ore stays in the wall (a stone pickaxe would break it for nothing)

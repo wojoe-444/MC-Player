@@ -408,7 +408,18 @@ module.exports = function makeGoals(S, M, api, log) {
     // surface work picked while the bot is down the mine: walk up the shaft first (a harvest picked at y20 tried to dig straight up to the
     // field and was aborted every time; 34 ripe wheat went uncut)
     if (SURFACE.has(s.id) && st.home && bot.entity.position.y < st.home[1] - 10 && !S.skyVisible()) {
-      const up = await (M.goSurface ? M.goSurface() : M.surface()); note(`${s.id}: up from the mine first (${typeof up === 'string' ? up : JSON.stringify(up)})`)
+      let up = null
+      const failStep = (out, why) => { note(why); G.failedCount = (G.failedCount || 0) + 1; G.fails[s.id] = (G.fails[s.id] || 0) + 1; G.cool[s.id] = Date.now() + Math.min(300000, (s.cool || 15000) * G.fails[s.id]); note(`${s.id} failed x${G.fails[s.id]}`); S.stepDeadline = 0; stepEnd(s.id, out, tUp); G.save() }
+      const tUp = Date.now()
+      // the time box ends the way up like it ends the step itself: moving on, the step cooled (it used to leave through the picker's error path with no result line)
+      try { up = await (M.goSurface ? M.goSurface() : M.surface()) } catch (e) { if (e && e.name === 'StepTimeout') { failStep('timeout', `${s.id}: time budget used up on the way up, moving on`); return } throw e }
+      note(`${s.id}: up from the mine first (${typeof up === 'string' ? up : JSON.stringify(up)})`)
+      // Still underground after the way up failed (goSurface answers 'stuck' or the surface walk returns false): this step's own work is at home (a table, a furnace, the
+      // fields), and run() from here is a walk with no path (the tool-kit noPath loop, 2026-12-12). The picker gets the bot back with the step cooled; never for a survival step.
+      const climbed = up === true || (typeof up === 'string' && /^(already up|via |dug:)/.test(up))
+      if (!climbed && !S.skyVisible() && !URGENT.has(s.id) && !BRIEF.SURVIVAL.has(s.id) && bot.entity.position.y < st.home[1] - 10) {
+        failStep('fail', `${s.id}: still in the mine after the way up (${typeof up === 'string' ? up.slice(0, 60) : JSON.stringify(up)}), not starting its work from here`); return
+      }
     }
     if (!s.synthetic) { try { if (G.retry) G.retry.begin(s.id) } catch { /* fail open */ } }
     const t0 = Date.now(); let out = null

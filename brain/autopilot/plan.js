@@ -915,21 +915,21 @@ module.exports = function plan(G, S, M, api, log) {
       }
       st.mineDir = ((st.mineDir || 0) + 1) % 4
       { const here = S.flo(bot.entity.position), D = [[1, 0], [0, 1], [-1, 0], [0, -1]]   // the order M.tunnel uses
-        const wall = trip && st.mine?.ladder && st.mine.wall
+        const wall = st.mine?.ladder && st.mine.wall
         const bad = (d) => (wall && D[d][0] === wall[0] && D[d][1] === wall[1]) ||
           (st.avoidMines || []).some(q => Math.hypot(here.x + D[d][0] * 40 - q[0], here.z + D[d][1] * 40 - q[2]) < (q[3] || 48))
         for (let k = 0; k < 4 && bad(st.mineDir); k++) st.mineDir = (st.mineDir + 1) % 4
-        if (trip && bad(st.mineDir)) return route.fail('no safe tunnel heading')
+        if ((trip || wall) && bad(st.mineDir)) return route.fail('no safe tunnel heading')
       }
       const before = ironUnits()
-      const shaft = trip && ladderShaft()
+      const shaft = ladderShaft()
       const safeOre = shaft ? b => b.position.x !== shaft.entry[0] + shaft.wall[0] || b.position.z !== shaft.entry[2] + shaft.wall[1] : null
       // ore the shaft itself has exposed (iron_ore on two sides of OzoGo444's shaft at y36-37 while the tunnels mined 0 for an hour): taken first,
       // only what the bot can see from where it stands (no x-ray), a short budget, never copper or coal on its own
       try {
         if (st.mine && st.mine.ladder && S.underground() && Math.floor(bot.entity.position.y) <= (st.mine.bottom ? st.mine.bottom[1] + 3 : 999)) {
           const got = await S.gather(trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, 6, { radius: 7, ms: 45000, dig: true,
-            ...(trip ? { filter: safeOre, escalate: false, stopWhen: () => { route.pickup(trip); return false } } : {}) })
+            filter: safeOre, ...(trip ? { escalate: false, stopWhen: () => { route.pickup(trip); return false } } : {}) })
           if (got) note(`mine: ${got} ore block(s) the shaft had exposed, iron now ${ironUnits()}`)
         }
       } catch (e) { if (e && /Abort|StepTimeout/.test(String(e.name))) throw e }
@@ -1771,7 +1771,26 @@ module.exports = function plan(G, S, M, api, log) {
   }
   M.goSurface = async () => {
     if (S.skyVisible()) return 'already up'
-    if (st.mine && st.mine.ladder) { const sh = ladderShaft(); if (sh && Math.hypot(bot.entity.position.x - sh.entry[0], bot.entity.position.z - sh.entry[2]) < 48 && await LD.up(sh)) return 'via the ladder' }
+    // Bounded (work order step-tool-kit-nopath; run iron-shaft-round-trip-20261212-032913): a ladder gap at y53 stopped the climb, then the escalating go-to to the
+    // entry hopped in the shaft column for minutes (no digs, no places) and the step's 240 s box could not stop it (S.goto checks the box only before and after).
+    // So each fallback below gets only what is left of the step's box, a climb that just failed at this height is not repeated at once, and an escalating go-to
+    // from inside the ladder column (no path for the pathfinder, nothing to dig or pillar) gets 40 s. Every way up that was there before is still tried.
+    const left = () => (S.stepDeadline ? S.stepDeadline - Date.now() : Infinity)
+    const cap = (ms) => {
+      const remaining = left() - 5000
+      if (remaining <= 0) throw Object.assign(new Error('too little time for another climb'), { name: 'StepTimeout' })
+      return Math.min(ms, remaining)
+    }
+    let failedClimb = false
+    if (st.mine && st.mine.ladder) {
+      const sh = ladderShaft(), uf = st.mine.upFail, y0 = bot.entity.position.y
+      const recent = !!uf && Date.now() - uf.at < 180000 && Math.abs(uf.y - y0) <= 1.5
+      if (sh && Math.hypot(bot.entity.position.x - sh.entry[0], bot.entity.position.z - sh.entry[2]) < 48) {
+        if (recent) { failedClimb = true; log('PLAN', `goSurface: the ladder climb failed at y${uf.y} ${Math.round((Date.now() - uf.at) / 1000)} s ago; not repeated, trying the other ways up`) }
+        else if (await LD.up(sh)) { delete st.mine.upFail; return 'via the ladder' }
+        else { failedClimb = true; st.mine.upFail = { y: Math.floor(bot.entity.position.y), at: Date.now(), n: ((uf && uf.n) || 0) + 1 }; G.save(); log('PLAN', `goSurface: the ladder climb failed at y${st.mine.upFail.y} (x${st.mine.upFail.n}); trying the other ways up within the step time box`) }
+      }
+    }
     // at the shaft's own entry (or above it) is up, sky or not: the entry at 219,88,-402 is under a tree, and standing there read as 'no
     // way up from y88', a reset (11:48)
     const atTop = () => { try { if (!st.mine || !st.mine.entry) return false; const e = v(...st.mine.entry); return S.dist(e) < 4 || (bot.entity.position.y >= e.y - 1 && Math.hypot(bot.entity.position.x - e.x, bot.entity.position.z - e.z) < 12) } catch { return false } }
@@ -1801,8 +1820,17 @@ module.exports = function plan(G, S, M, api, log) {
           if (S.skyVisible() || atTop()) return 'via the stairs'
         }
       }
-      let r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: false, ms: 120000 })
-      if (!r.ok && !S.skyVisible()) r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: true, ms: 120000 })
+      let r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: false, ms: cap(120000), maxMs: cap(120000), escalate: !failedClimb })
+      if (!r.ok && !S.skyVisible()) {
+        const inCol = failedClimb && (() => { try { return LD.inColumn(ladderShaft()) } catch { return false } })()
+        const uf = st.mine.upFail
+        if (inCol && uf && uf.esc >= 1) log('PLAN', `goSurface: the escalating go-to from inside the shaft column already failed at y${uf.y}; not repeated, the staircase dig next`)
+        else {
+          const ms = cap(inCol ? 40000 : 120000)
+          r = await S.goto(new goals.GoalNear(e.x, e.y, e.z, 2), { dig: true, ms, maxMs: ms })
+          if (inCol && !r.ok && !S.skyVisible() && st.mine.upFail) { st.mine.upFail.esc = (st.mine.upFail.esc || 0) + 1; G.save() }
+        }
+      }
       if (r.ok || S.skyVisible() || atTop()) return 'via the shaft'
     }
     const d = await M.surface()
