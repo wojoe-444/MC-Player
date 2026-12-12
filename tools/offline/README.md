@@ -146,3 +146,7 @@ It never reads or writes the run cache, `results.jsonl` or `verdicts.jsonl`: a r
 A resumed segment does not rebuild the stage: no stage commands, no mob kill, no `clear`/`give`/`tp`/`time set`; the bot's saved memory replaces the seed files. The scenario's pass/fail checks are about its own start, so only the
 first segment is judged by them; later segments report `outcome: campaign-segment`. At the first moment of a resume (bot joined, world frozen) the run compares the bag, the clock and the terrain with the checkpoint and records the result
 in `result.json` under `campaign.resume` (exit code 1 when they differ). A segment whose checkpoint could not be saved keeps its world (`runs/<id>/unsaved-world`) and bot folder.
+
+### Decision evidence after cleanup
+
+Scored runs keep `decisions.json` beside each player?s samples. It lists episode boundaries, interruptions and retry selections since bot launch, with elapsed milliseconds. Check the manifest flags to distinguish shadow observations from active retry decisions. Selection records show policy intent. They cannot prove that a hold changed the final pick or that it reopened. Missing or rate-limited traces leave gaps. The collector scans the current trace and three rotations, skips files over 3 MiB and stops at 2,000 events. Check `files`, `skipped`, `malformed` and `truncated` before interpreting an empty list. It omits free-text reasons and raw state.

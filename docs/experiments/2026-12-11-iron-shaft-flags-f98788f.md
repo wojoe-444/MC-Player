@@ -1,6 +1,6 @@
 # Offline gameplay evidence for #443 #444 #445 #446: one dev-01 iron round trip per setting (2026-12-11)
 
-Test sub-agent run for the R1 issues of #439. Bot code at main `f98788f` in every arm. **One seed, one run per arm: this shows what happened, not whether a setting helps.**
+All three runs used `f98788f`, before the shaft and delivery changes in #483. These results do not test that fix. **One seed, one run per arm: this shows what happened, not whether a setting helps.**
 
 ## Setup
 
@@ -12,7 +12,7 @@ Test sub-agent run for the R1 issues of #439. Bot code at main `f98788f` in ever
 | Profile | Ozo, profile hash `b7b67a868b2a`, seed files `5fb0484c687c` (identical in all three manifests) |
 | Run settings | `--repeat 1 --fresh` (no cached run reused), native bot randomness (no `--bot-random-seed`) |
 | Flags | set only on each arm's own command (inline `env`), never exported: baseline none; shadow `AUTOPILOT_RETRY=shadow`; third `AUTOPILOT_MISSIONS=1` + `AUTOPILOT_RETRY=on` |
-| Pairing | all three share `conditionKey 4a639f1ea4907015` (same initial conditions); `runKey`s differ only through the flags |
+| Pairing | all three share `conditionKey 4a639f1ea4907015` (same initial conditions); `runKey`s differ through the flags |
 | Bed availability | free at 21:58 local; no waiting. Another trial held the lock a few minutes earlier; it was not touched. Arms ran back to back 21:58-22:44; the lock was released afterwards |
 
 Run folders (kept by the bed, outside the repo): `~/.mc-player-offline/runs/iron-shaft-round-trip-<id>/` with `result.json`, `manifest.json`, `steps.jsonl`, `samples.jsonl`, `flags.jsonl`, `step-loops.json`, `join-tail.log`. Per-arm reports are in `~/.mc-player-offline/baselines/f98788ff1-iron-shaft-round-trip-<stamp>.{json,md}`.
@@ -55,8 +55,8 @@ All three runs were **valid fixtures** (iron 575 cells, 523 reachable; bed, door
 ## Missing trace evidence (what this run could not show)
 
 * The bed deletes the bot folder after scoring (`--keep` not used). The retry policy's shadow/hold records and the mission trace episodes live in the bot's own state/trace files, so **none of them were kept**. In the artifacts there is no record of what `AUTOPILOT_RETRY=shadow` would have held, whether `on` held or reopened anything, or why `tool-kit` kept failing with `noPath` in the third arm. The only retry/mission signals that survive are indirect (`steps.jsonl`, `step-loops.json`, flags).
-* Consequently #445 (retry) has **no direct evidence** from this run, and #444 (missions) has only the indirect evidence above. #443 (skill contracts) is always on; its results are in the bot's history, also not kept. #446 shows the end-to-end mission of this scenario failing at the descent/extraction stage in all arms.
-* Candidate follow-up (not done here; out of scope for this task): re-run one arm with `--keep`, or have the bed copy the trace and retry/mission checkpoint files into the run folder, so the next experiment can say why a step was or was not held.
+* Consequently #445 (retry) has **no direct evidence** from this run, and #444 (missions) has only the indirect evidence above. #443 (skill contracts) is always on; its results are in the bot's history, also not kept. All three attempts failed before pickup. The #446 implementation was absent.
+* Subsequent runner versions retain selected decision events in decisions.json. These three runs cannot be reconstructed from that change.
 
 ## Honest reading
 
@@ -70,4 +70,4 @@ All three runs were **valid fixtures** (iron 575 cells, 523 reachable; bed, door
 * One world (`dev-01`), one run per arm, native randomness, so no paired statistics and no estimate of run-to-run noise. The scenario's own 15-minute limit applies; passing it needs a round trip within 15 minutes.
 * Vanilla flat bed world, not Walter's Fabric world. Passing or failing here says nothing about live play.
 * Held-out (acceptance) worlds were deliberately not used.
-* No bot code, live data, issues, PRs or schedules were changed. Nothing was committed except this file.
+* No bot code, live data, issues, PRs or schedules were changed.

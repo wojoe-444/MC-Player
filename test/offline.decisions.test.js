@@ -1,0 +1,33 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs'), path = require('path'), os = require('os')
+const { createTraceRecorder } = require('../brain/runlog/trace')
+const { decisionEvidence } = require('../tools/offline/lib/decision-evidence')
+
+test('keep only retry choices for this segment and episode events, including rotated traces', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offline-decisions-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let now = Date.now()
+  const trace = createTraceRecorder({ dir, now: () => now })
+  assert.equal(decisionEvidence(dir, now, now).events.length, 0)
+  trace.episode({ name: 'old' })
+  trace.endEpisode({ status: 'aborted' })
+  const start = ++now
+  trace.episode({ name: 'iron-expedition', goal: 'private' })
+  const id = trace.observe({ source: 'retry', facts: { step: 'tool-kit', detail: 'private' } })
+  const file = path.join(dir, 'trace.jsonl')
+  fs.renameSync(file, file + '.1')
+  trace.alternatives(id, { candidates: [{ id: 'c2', action: 'wait-for-change' }], selection: { chosen: 'c2', basis: 'retry-shadow' } })
+  trace.endEpisode({ status: 'failure', why: 'private' })
+  now++
+  trace.episode({ name: 'later' })
+  fs.appendFileSync(file, '{"torn":')
+  const result = decisionEvidence(dir, start, start)
+  assert.equal(result.malformed, 1)
+  assert.deepEqual(result.events.map(x => x.event), ['episode', 'retry', 'episode'])
+  assert.equal(result.events[1].step, 'tool-kit')
+  assert.equal(result.events[1].basis, 'retry-shadow')
+  assert.equal(result.events[2].status, 'failure')
+  assert.ok(!JSON.stringify(result).includes('private'))
+})
