@@ -4,6 +4,7 @@
 //   node tools/journal.js [--state ...] day [YYYY-MM-DD]                    one day's rollup as text (default: the latest day)
 //   node tools/journal.js [--state ...] search <text> [--k death,alarm] [--since 2026-11-10T06:00 | 6h | 2d] [--until ...] [--step harvest] [--sal] [--limit 50] [--json]
 //   node tools/journal.js [--state ...] salient [--since ...]               shorthand for: search "" --sal
+//   node tools/journal.js [--state ...] trace <episode id | chain id> [--json]   rebuild one expedition or chain from its trace records (observations, alternatives, outcomes, interruptions, resumes)
 //   node tools/journal.js [--state ...] rebuild [YYYY-MM-DD]                recompute the rollup(s) from the event files
 // --state defaults to ./brain/state. A bot folder works too (its brain/state is used).
 'use strict'
@@ -103,7 +104,14 @@ function main(argv) {
     if (!opt.json) console.log(`${hits.length} event${hits.length === 1 ? '' : 's'}`)
     return 0
   }
-  console.error('unknown command: ' + cmd + ' (days | day | search | salient | rebuild)'); return 1
+  if (cmd === 'trace') {
+    const id = opt._[1]; if (!id) { console.error('trace needs an episode id or a chain id (from: search --k trace)'); return 1 }
+    const C = require('../brain/contracts')
+    const evs = all.flatMap(d => readJsonl(path.join(dir, `${d}.jsonl`))).filter(e => e.k === 'trace')
+    const x = C.reconstruct(evs, evs.some(e => e.ep === id || (e.ev === 'episode' && e.cid === id)) ? { ep: id } : { cid: id })
+    console.log(opt.json ? JSON.stringify(x, null, 1) : C.render(x)); return x.chains.length ? 0 : 1
+  }
+  console.error('unknown command: ' + cmd + ' (days | day | search | salient | trace | rebuild)'); return 1
 }
 
 module.exports = { search, parseTime, line, dayText, journalDir }

@@ -293,6 +293,18 @@ One record is one JSON line `{ v, ev, cid, at, ...fields }` (`v` = contract vers
 | `skill` | body | `skill`; `skillV`, `args`, `expect` | a skill started; `expect` is the prediction an outcome is judged against |
 | `outcome` | body, then learning | `status` (`success` `failure` `partial` `aborted` `unknown`); `verified` (`none` `self` `checked`), `ms`, `evidence`, `why`, `action` | how it ended. `self` = the code that acted said so; `checked` = a post-condition was read from the world afterwards. Only `checked` counts as proof |
 
+Added by #458 (same `v: 1`, additive): what was weighed before the choice and what stopped a chain.
+
+| `ev` | fields | meaning |
+|---|---|---|
+| `goal` | `goal`; `kind`, `priority`, `budget`, `by` | the aim the chain served |
+| `candidate` | `cand` (id within the chain), `action`; `args`, `src` | an option that was on the table (at most 8 recorded per decision) |
+| `exclusion` | `cand`, `rule` (short code); `why` | why an option was removed |
+| `forecast` | `cand`; `p` (0 to 1), `cost`, `gain`, `basis` (`static` `learned` `model`) | what was expected of it before choosing |
+| `selection` | `chosen`; `of`, `basis`, `margin` | which candidate won and by what rule |
+| `interruption` | `reason` (`preempt` `restart` `abort` `death` `timeout` `user` `error` `unknown`); `by`, `action`, `resumable`, `why` | a chain stopped before its outcome |
+| `episode` | `phase` (`start` `end`); `name`, `goal`, `status`, `why` | an expedition. Its cid is the episode id, which every record written meanwhile carries as `ep` |
+
 `SkillSpec` (a skill's static description: `id`, `version`, `requires`, `predicts`, `verifies`) is a JSDoc type in `schema.js` for #443; it is not a record.
 
 ### Who owns what
@@ -319,6 +331,13 @@ tr && tr.start(cid, { skill: 'mine-iron', skillV: 1, expect: { gain: { raw_iron:
 tr && tr.outcome(cid, { status: 'success', verified: 'checked', evidence: { raw_iron: 3 }, ms: 90000 })
 ```
 
+```js
+tr.episode({ name: 'iron trip 3', goal: 'iron' })                       // -> ep; records carry it until endEpisode, across restarts
+tr.alternatives(cid, { goal, candidates: [{ id, action }], exclusions: [{ cand, rule, why }], forecasts: [{ cand, p, cost, basis }], selection: { chosen, basis } })
+tr.interrupt(cid, { reason: 'preempt', resumable: true })               // the next decision for the same action then carries resumes: <this cid>
+tr.endEpisode({ status: 'failure', why: 'died to lava' })
+```
+
 `tr.findOpen({ action, by })` returns the cid of the open chain for an action (how `brain/journal` closes the chain `brain/runlog` opened). Every call returns null instead of throwing.
 A record goes through `contracts.scrub` first: only the declared fields survive; keys that name a credential, a message, chat, a prompt or reasoning are dropped; strings are pattern-redacted and cut;
 a record over 2 KB loses its free-form fields; 120 records a minute and 40 per chain at most. Writers are strict, readers are tolerant: `contracts.read(line)` returns `{ rec, status }` with status
@@ -341,4 +360,7 @@ Proof: `test/contracts.test.js`. What it does **not** prove: nothing here checks
   a changed contract goes live at the next restart. That is safe because records carry their version.
 - **Rollback**: switch the recorder off without a restart with any one of `BRAIN_TRACE=off`, an empty file `brain/state/trace-off`, or `"trace": { "enabled": false }` in `profile.json` (checked every 5 s; `profile.js` ignores the key, so profiles are unchanged).
   Reverting the commit is also safe: old code never reads `trace.jsonl`, ignores `k: 'trace'` journal events (the rollup's default branch) and the unknown `trace` key in `journal/state.json`. Delete `brain/state/runlog/trace*` to reclaim the space.
-- **Limits** (`runlog/trace.js` `DEFAULTS`): `trace.jsonl` rotates at 2 MB (`keep` 1 old file). A journal day file past 16 MB already takes salient events only.
+- **Restarts**: `runlog/trace-state.json` holds the open chains, the resumable ones and the current episode. Same pid on load = hot reload (nothing is interrupted). Another pid = a restart: every chain that was open is written as `interruption` (`restart`, `resumable`), and the next `decide` for the same action within 6 hours (same episode) gets `resumes: <old cid>`. `kill -9` can lose up to the last state write, never a record already appended.
+- **Replay**: `contracts.reconstruct(records, { ep })` (or `{ cid }`, which follows `resumes` back) returns the chains in order with alternatives, failures, interruptions, restarts and resumes; every hole is named in `gaps` (`no-observation`, `no-outcome`, `forecast-without-p`, `selection-not-a-candidate`, `outcome-not-checked`, `no-episode-end`, ...) and the status of an episode with no end record is derived and marked so. `node tools/journal.js --state <bot> trace <ep|cid>` prints it from the journal day files.
+- **Never recorded**: credentials, chat or private messages, raw model reasoning. Enforced three ways in `contracts/sanitize.js`: only declared fields survive; keys naming a secret, chat, message, prompt, reasoning or thinking are dropped from every free-form object; strings are pattern-redacted (keys, tokens, bearer headers, `name=secret`, e-mail addresses, `<Player> text`, whispers) and cut. A caller that puts private text in a *declared* string field under an innocent key (`why`) is only caught by the patterns: keep `why` to a code-written sentence or a model's answer.
+- **Limits** (`runlog/trace.js` `DEFAULTS`, overridable by `api.traceLimits`): `trace.jsonl` rotates at 2 MB and keeps 3 older files (at most 8 MB), rotated files older than 14 days are deleted at start and on rotation, 120 records a minute, 60 per chain (outcomes and interruptions always pass), 2 KB a record, 32 open chains, 8 candidates / exclusions / forecasts per decision. A journal day file past 16 MB takes salient events only; the journal keeps 30 days.

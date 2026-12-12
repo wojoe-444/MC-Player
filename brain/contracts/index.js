@@ -13,5 +13,6 @@ module.exports = {
   validate: V.validate, read: V.read, upgrade: V.upgrade,
   scrub: sanitize.scrub, clean: sanitize.clean, redact: sanitize.redact,
   makeCid: ids.makeCid, CID_RE: ids.CID_RE, iso: ids.iso,
-  adapters
+  adapters,
+  get reconstruct() { return require('./replay').reconstruct }, get render() { return require('./replay').render }
 }

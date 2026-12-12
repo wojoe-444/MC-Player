@@ -35,7 +35,7 @@ function rollup(events, { date = null } = {}) {
     v: 1, date, from: evs.length ? evs[0].at : null, to: evs.length ? evs[evs.length - 1].at : null, events: evs.length,
     steps: {}, alarms: { raised: 0, cleared: 0, stalledMin: 0, maxLevel: 0, byType: {} }, flags: {}, flagsHigh: 0,
     deaths: [], trampled: { n: 0, byHow: {}, bySpace: {}, byStep: {}, last: null }, leftovers: { scaffold: { ids: {}, last: null }, trees: { ids: {}, last: null } }, items: {}, firsts: [], gate: {}, commits: [], starts: 0, chat: 0, reflexes: 0, notes: 0, salient: [], salientDropped: 0, gameDays: {},
-    trace: { records: 0, chains: 0, outcomes: {}, verified: {}, failed: [] }
+    trace: { records: 0, chains: 0, outcomes: {}, verified: {}, failed: [], interruptions: {}, episodes: { started: 0, ended: {} }, candidates: 0, excluded: {} }
   }
   const step = (id) => (out.steps[id] = out.steps[id] || newStep())
   const days = out.gameDays
@@ -107,6 +107,10 @@ function rollup(events, { date = null } = {}) {
           tr.outcomes[e.status] = (tr.outcomes[e.status] || 0) + 1; tr.verified[e.verified || 'none'] = (tr.verified[e.verified || 'none'] || 0) + 1
           if (e.status === 'failure' && tr.failed.length < 10) tr.failed.push({ cid: e.cid, at: e.at, action: e.action || null, why: e.why || null })
         }
+        else if (e.ev === 'interruption') tr.interruptions[e.reason] = (tr.interruptions[e.reason] || 0) + 1
+        else if (e.ev === 'episode') { if (e.phase === 'start') tr.episodes.started++; else tr.episodes.ended[e.status || 'unknown'] = (tr.episodes.ended[e.status || 'unknown'] || 0) + 1 }
+        else if (e.ev === 'candidate') tr.candidates++
+        else if (e.ev === 'exclusion') tr.excluded[e.rule] = (tr.excluded[e.rule] || 0) + 1
         break
       }
       case 'chat': out.chat++; break

@@ -126,6 +126,8 @@ function traceEvent(row) {
   if (!r.rec) return { skipped: r.status }
   const e = { ...r.rec, k: 'trace' }
   if (e.ev === 'outcome' && e.status === 'failure') e.sal = 1
+  else if (e.ev === 'interruption' && e.reason !== 'preempt') e.sal = 1                       // a restart, a death, a timeout: look at it; an ordinary preemption is not news
+  else if (e.ev === 'episode' && e.phase === 'end' && e.status && e.status !== 'success') e.sal = 1
   return { event: e }
 }
 // the shared registry { worlds: { key: { rooms: [{ id, type }], shafts: [{ id }] } } } -> the set of things the bots have registered

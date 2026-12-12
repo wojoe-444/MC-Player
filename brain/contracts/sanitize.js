@@ -1,21 +1,21 @@
-// brain/contracts/sanitize: what a record may carry. Writers call scrub(); a record that went through it holds no credential, no chat or private message text, no raw model reasoning,
+// brain/contracts/sanitize: what a record may carry. Writers call scrub(); callers must supply structured public facts only. Pattern matching is a backstop
 // and is bounded in size. Pure. (Issue #458: "exclude credentials, private messages and raw model reasoning".)
 //
-// Three layers, so one miss is not a leak: (1) only the fields the kind declares survive (unknown ones, e.g. `thinking`, are dropped);
+// Three layers: (1) only the fields the kind declares survive (unknown ones, e.g. `thinking`, are dropped);
 // (2) free-form objects (facts, args, evidence, ...) lose every key that names a secret, a message or a thought; (3) every string is pattern-redacted and cut.
 'use strict'
 const S = require('./schema')
 const { CID_RE } = require('./ids')
 
 const SECRET_KEY = /pass(word|wd|phrase)?|token|secret|credential|api[-_]?key|auth|cookie|session|bearer|private[-_]?key|access[-_]?key|signature/i
-const PRIVATE_KEY = /^(chat|message|messages|msg|whisper|whispers|dm|tell|say|text|transcript|conversation|prompt|completion|response|reasoning|thinking|thought|thoughts|cot|chain_?of_?thought|scratchpad|rationale|analysis|reply|email|username|user)$/i
+const PRIVATE_KEY = /chat|whisper|message|transcript|conversation|prompt|reasoning|thinking|thought|scratchpad|^(msg|dm|tell|say|text|reply|completion|response|cot|rationale|analysis|email|username|user)$/i
 const SECRET_VALUE = [
   /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}/g, /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{12,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bAKIA[0-9A-Z]{12,}/g,
   /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}/g, /\bBearer\s+[\w.~+/-]{8,}=*/gi,
   /\b(?:password|passwd|pwd|token|secret|api[_-]?key|authorization)\s*[=:]\s*\S+/gi,
   /[\w.+-]+@[\w-]+\.[\w.-]+/g, /[A-Za-z0-9+/_-]{40,}={0,2}/g
 ]
-const PRIVATE_VALUE = /^<[\w]{3,16}>\s|\bwhispers?(?: to you)?\s*:|\bmessage from\b|\b(?:tells?|says) you\s*:/i
+const PRIVATE_VALUE = /(?:^|\s)<[\w]{3,16}>\s|\bwhispers?(?: to you)?\s*:|\bmessage from\b|\b(?:tells?|says) you\s*:/i
 
 const cut = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s }
 function redact(s, max, ctx) {
@@ -43,7 +43,7 @@ function clean(v, ctx, depth = 0, { maxStr = 80, maxKeys = 20, maxArr = 8, maxDe
     let n = 0
     for (const [k, x] of Object.entries(v)) {
       if (n >= maxKeys) { ctx.dropped++; break }
-      if (SECRET_KEY.test(k) || PRIVATE_KEY.test(k)) { ctx.dropped++; continue }
+      if (['__proto__', 'constructor', 'prototype'].includes(k) || redact(k, 40, ctx) !== k || SECRET_KEY.test(k) || PRIVATE_KEY.test(k)) { ctx.dropped++; continue }
       const c = clean(x, ctx, depth + 1, { maxStr, maxKeys, maxArr, maxDepth }); if (c === undefined) continue
       out[cut(String(k), 40)] = c; n++
     }

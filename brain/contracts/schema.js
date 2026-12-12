@@ -41,18 +41,37 @@ const VERSION = 1
  * @property {string} [owner]        module that implements it
  */
 
+/** @typedef {Envelope & { ev: 'goal', goal: string, kind?: string, priority?: number, budget?: Object, by?: string }} GoalRec  the aim a chain served (#458) */
+/** @typedef {Envelope & { ev: 'candidate', cand: string, action: string, args?: Object, src?: string }} Candidate  one option that was on the table; cand is its id within the chain */
+/** @typedef {Envelope & { ev: 'exclusion', cand: string, rule: string, why?: string }} Exclusion  why an option was removed (rule = a short code) */
+/** @typedef {Envelope & { ev: 'forecast', cand: string, p?: number, cost?: Object, gain?: Object, basis?: 'static'|'learned'|'model'|'unknown' }} Forecast  what was expected of an option before choosing */
+/** @typedef {Envelope & { ev: 'selection', chosen: string, of?: number, basis?: string, margin?: number }} Selection  which candidate won and by what rule */
+/** @typedef {Envelope & { ev: 'interruption', reason: string, by?: string, action?: string, resumable?: boolean, why?: string }} Interruption  a chain stopped before its outcome */
+/** @typedef {Envelope & { ev: 'episode', phase: 'start'|'end', name?: string, goal?: string, status?: string, why?: string }} Episode  an expedition: records carry its id as ep; cid of these records is the ep id */
+
 // field types: str[:max] int num prob (0..1) bool obj cid enum:<name>
 const ENUMS = {
   status: ['success', 'failure', 'partial', 'aborted', 'unknown'],
   verified: ['none', 'self', 'checked'],
-  planner: ['deterministic', 'model', 'manual', 'unknown']
+  planner: ['deterministic', 'model', 'manual', 'unknown'],
+  interrupt: ['preempt', 'restart', 'abort', 'death', 'timeout', 'user', 'error', 'unknown'],
+  basis: ['static', 'learned', 'model', 'unknown'],
+  phase: ['start', 'end']
 }
 
 const KINDS = {
   observation: { req: { source: 'str:40' }, opt: { facts: 'obj' } },
   decision: { req: { by: 'str:40', action: 'str:60' }, opt: { goal: 'str:80', args: 'obj', why: 'str:160', planner: 'enum:planner', resumes: 'cid' } },
   skill: { req: { skill: 'str:60' }, opt: { skillV: 'int', args: 'obj', expect: 'obj' } },
-  outcome: { req: { status: 'enum:status' }, opt: { verified: 'enum:verified', ms: 'num', evidence: 'obj', why: 'str:160', action: 'str:60' } }
+  outcome: { req: { status: 'enum:status' }, opt: { verified: 'enum:verified', ms: 'num', evidence: 'obj', why: 'str:160', action: 'str:60' } },
+  // issue #458: what was weighed before the choice, and what stopped a chain
+  goal: { req: { goal: 'str:80' }, opt: { kind: 'str:24', priority: 'num', budget: 'obj', by: 'str:40' } },
+  candidate: { req: { cand: 'str:24', action: 'str:60' }, opt: { args: 'obj', src: 'str:24' } },
+  exclusion: { req: { cand: 'str:24', rule: 'str:40' }, opt: { why: 'str:160' } },
+  forecast: { req: { cand: 'str:24' }, opt: { p: 'prob', cost: 'obj', gain: 'obj', basis: 'enum:basis' } },
+  selection: { req: { chosen: 'str:24' }, opt: { of: 'int', basis: 'str:40', margin: 'num' } },
+  interruption: { req: { reason: 'enum:interrupt' }, opt: { by: 'str:40', action: 'str:60', resumable: 'bool', why: 'str:160' } },
+  episode: { req: { phase: 'enum:phase' }, opt: { name: 'str:60', goal: 'str:80', status: 'enum:status', why: 'str:160' } }
 }
 
 // the fields every record may carry besides its kind's own (the recorder sets n, ep, bot)
