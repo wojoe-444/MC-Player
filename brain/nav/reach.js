@@ -248,6 +248,13 @@ class Reach {
       if (opts.escalate === false || opts.dynamic) return r
       const target = this.targetOf(goal)
       if (!target) return r || { label, ok: false, secs: secs(), err: 'no target' }
+      // A recurring obstacle with a verified route around it: walk that instead of digging (opt-in, brain/nav/travel/use.js). Null = not now, dig as before.
+      if (nav.travel && nav.travel.prefer) {
+        let alt = null
+        try { alt = await nav.travel.prefer({ goal, target, plain: r, label, isAborted: () => this.stopped(run) }) } catch (e) { this.log('travel: ' + e.message) }
+        if (alt && alt.ok) { this.last = { label, ok: true, err: null, via: alt.via, secs: secs(), at: Date.now() }; return { label, ok: true, secs: secs(), via: alt.via } }
+        if (this.stopped(run)) return { label, ok: false, secs: secs(), err: 'aborted' }
+      }
       this.stats.escalations++
       this.log(`reach: "${label}" ${r ? 'failed (' + r.err + ')' : 'starts digging'}; escalating toward ${target.x},${target.y},${target.z}`)
       const res = await this.escalate(goal, target, run, opts)

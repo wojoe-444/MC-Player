@@ -83,9 +83,13 @@ Walter's rule: in the Nether the bot travels **only along logged, verified segme
 - **Guard**: `nav.goto` / `navigate` / `route.travel` in the Nether refuse goals farther than 8 blocks from the bot (also "follow me"), unless the walk is an approved exploration. Raw pathfinder goals set by other modules directly are not intercepted (the portal stepping in `join.js` uses small local moves).
 - Chat: "nether network" (status), "explore the nether route", "no", "nether route ok", "stop logging my nether walks". Status is in `status().nether`. Not tested against the real Nether (synthetic worlds only); the network starts with portals and no segments, so the first trips will ask until Walter has walked some routes.
 
+## Travel network: verified routes (#449)
+
+`brain/nav/travel/` learns the trips the bot really walks (from its own position, never a scan) as directed segments with time, reliability and supplies, per world and per player (`memory/travel/<world>/<player>/travel-network.json`). Recording is on whenever a world and player identity resolve (`BOT_TRAVELNET=0` or an empty file `brain/state/travelnet-off` turns it off). `Reach.goto` asks `nav.travel.prefer()` after a plain attempt fails and before it digs: when this obstacle has recurred, a verified route exists, supplies and daylight allow, the bot walks the route with the plain pathfinder instead. **Opt-in, default off**: `BOT_ROUTES=on|shadow|off`, files `routes-on` / `routes-shadow` / `routes-off`, `api.travelRoutes`. A leg that fails is invalidated at once (cool-down, no loop) and the go-to falls back to the old escalation. Nothing here digs, places, teleports or scans; optional path improvements are proposals behind the build permissions. Details, evidence and limits: `docs/TRAVEL-NETWORK.md`. Tests: `test/travel.*.test.js`.
+
 ## Files
 
-`index.js` (entry, commands, trips) · `navigator.js` (goto, attach/detach, status) · `movements.js` (planner config) · `doors.js` · `stuck.js` · `hazards.js` · `waypoints.js` · `route.js` · `blocks.js` · `nether.js` / `nether-walk.js` / `nether-trip.js` (the Nether network). Optional `config.json` (`xaeroWorld`, `maxFall`, `directMax`, `legLen`, `quietGoals`, `longTripBlocks`, `netherShortcutMin`).
+`index.js` (entry, commands, trips) · `navigator.js` (goto, attach/detach, status) · `movements.js` (planner config) · `doors.js` · `stuck.js` · `hazards.js` · `waypoints.js` · `route.js` · `blocks.js` · `nether.js` / `nether-walk.js` / `nether-trip.js` (the Nether network) · `travel/` (the overworld travel network, #449). Optional `config.json` (`xaeroWorld`, `maxFall`, `directMax`, `legLen`, `quietGoals`, `longTripBlocks`, `netherShortcutMin`).
 Writes only `brain/state/nav-state.json` (open doors) and `brain/state/nether-network.json` (the Nether log). Reads `waypoints.json` and `%APPDATA%\.minecraft\xaero` (read-only).
 
 ## For the integrator / join.js
