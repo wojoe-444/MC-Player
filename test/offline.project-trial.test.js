@@ -114,6 +114,7 @@ for (const root of ['observatory','mining-base']) {
       if (joins === 2) assert.equal(graph.pid,101)
       write(file,{ ...graph, pid: 100 + joins })
       write(path.join(state,'runlog/steps.jsonl'),{ step: 'project-solo', t: now })
+      write(path.join(state,'journal/2026-12-12.jsonl'),{ at: new Date(now).toISOString(), k: 'result', step: 'project-solo', out: 'ok', why: 'placed cobblestone at (0, 64, 0)' })
       return { pid: 1000 + joins, exitCode: null }
     })
     t.mock.method(T,'blockCounts',() => ({}))
@@ -150,6 +151,20 @@ for (const root of ['observatory','mining-base']) {
     const result = await runScenario(o)
     if (root === 'mining-base') assert.equal(result.project?.strategy?.choices[0].index,1,JSON.stringify(result))
     assert.equal(result.pass,true,JSON.stringify(result))
+    // Field diagnostics are kept beside the independent checks, never inside them, and carry no private identifiers.
+    const field = result.project.field
+    assert.equal(field.version,1,JSON.stringify(field))
+    assert.equal(field.error,undefined)
+    assert.equal(field.cells.wrong,0)
+    assert.equal(field.lifecycle.requestedRestarts,1)
+    // Read from the disposable bot folder before cleanup removed it.
+    assert.equal(field.gaps.includes('journal'),false,JSON.stringify(field.gaps))
+    assert.equal(field.use.attempts.items[0].code,'placed')
+    assert.equal(result.checks.some(c => /field|diagnos/.test(c.id)),false)
+    for (const bad of [worldId, JSON.stringify(tmp).slice(1,-1), 'OzoOffline', 'solo"']) assert.equal(JSON.stringify(field).includes(bad),false,bad)
+    const kept = JSON.parse(fs.readFileSync(path.join(bedDir,'runs',result.id,'result.json')))
+    assert.deepEqual(kept.project.field,field)
+    assert.deepEqual(kept.checks,JSON.parse(JSON.stringify(result.checks)))
     assert.equal(joins,2)
     assert.deepEqual(kills,[1001,1002])
     assert.equal(fs.existsSync(path.join(bedDir,'runs',result.id,'bot')),false)
