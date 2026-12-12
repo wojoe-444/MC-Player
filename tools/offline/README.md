@@ -141,6 +141,10 @@ node tools/offline/replay.js capture ... | run ID | list | show ID | verify ID |
 
 **No real failure has been captured**; the two documented stalls it reproduces (#445 retries, #444 diversion) are local fixtures (`test/offline.replay.test.js`).
 
+## Counterfactual decisions (#467)
+
+Run `node tools/offline/counterfactual.js` for two synthetic failure records with paired control runs, ranked interventions and skips on stdout. The command uses isolated workers and no server. See [the evidence and limits](../../docs/COUNTERFACTUAL.md) for the exact milestone and why it can succeed while the failure returns.
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
