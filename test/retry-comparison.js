@@ -23,13 +23,21 @@ async function historical(fn) {
       ...['blindspot-demo', 'blindspot-scan', 'campaign-fs', 'campaign-lock', 'replay-scenario'].map(n => 'tools/offline/lib/' + n + '.js'),
     ]
     for (const file of files) {
+      if (file === 'brain/autopilot/timber.js') continue
       const dest = path.join(dir, file)
       const src = /^brain\/autopilot\/retr(y|ies)\.js$/.test(file)
         ? path.join(__dirname, 'fixtures/retry-5386a8e', path.basename(file)) : path.join(root, file)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
-      fs.copyFileSync(src, dest)
+      // Undo the two matcher-related edits only in the disposable control.
+      if (file === 'brain/autopilot/skills.js') {
+        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace("const { LOG_RE } = require('./timber')", 'const LOG_RE = /_(log|stem|hyphae|wood)$/'))
+      } else if (file === 'tools/offline/lib/blindspot-challenge.js') {
+        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace(" 'brain/autopilot/timber.js',", ''))
+      } else fs.copyFileSync(src, dest)
     }
-    return await fn(policy(dir))
+    const control = policy(dir)
+    assert.equal(control.C.codeFingerprint(), 'ec24d7190cabf99f', 'historical replay drifted from 5386a8e')
+    return await fn(control)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
 

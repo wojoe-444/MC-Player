@@ -9,6 +9,7 @@
 //   storage   : a chest at home takes the surplus so the bag never blocks work
 // Loaded by autopilot/index.js (plan(G, S, M, api, log)); hot-reloads with ap.reload().
 const fs = require('fs')
+const { LOG_RE } = require('./timber')
 
 module.exports = function plan(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -61,7 +62,7 @@ module.exports = function plan(G, S, M, api, log) {
 
   // ---------- steps ----------
   const torchFuel = () => cnt(/^(coal|charcoal)$/)
-  const logName = () => { const t = {}; for (const i of S.items()) if (/_(log|wood|stem|hyphae)$/.test(i.name)) t[i.name]   // (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09)
+  const logName = () => { const t = {}; for (const i of S.items()) if (LOG_RE.test(i.name)) t[i.name]   // (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09)
     = (t[i.name] || 0) + i.count; return Object.entries(t).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || null }
   // never go underground with a single pickaxe and no way to make another: that stranded the bot at y-22 with no tool and no wood (2026-11-03)
   const spareTools = () => S.count(/^(stone|iron|diamond)_pickaxe$/) >= 2 || (cnt(cobbleRe) >= 3 && (S.count('stick') >= 2 || S.logs() >= 1 || S.items().some(i => /_planks$/.test(i.name) && i.count >= 2)))

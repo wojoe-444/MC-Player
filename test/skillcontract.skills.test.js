@@ -198,3 +198,34 @@ test('fetch fails closed on unknown ownership, bad policy data and rollback', as
   assert.strictEqual(await take({ allowed: true }), 0)
   assert.strictEqual(t.box.contents.bread, 5)
 })
+
+test('S.logs and S.chopTree exclude non-timber stems from inventory, search and connected cuts', async () => {
+  const { S, bot, give } = rig({ inv: { mushroom_stem: 8 } })
+  assert.strictEqual(S.logs(), 0)
+  give('stripped_pale_oak_wood', 2)
+  give('warped_hyphae', 3)
+  assert.strictEqual(S.logs(), 5)
+  const names = ['pumpkin_stem', 'melon_stem', 'mushroom_stem', 'crimson_stem']
+  const blocks = names.map((name, i) => ({ name, position: new Vec3(i % 2, 64, 1 + Math.floor(i / 2)) }))
+  const cuts = []
+  bot.findBlocks = ({ matching }) => blocks.filter(b => matching.includes(mcData.blocksByName[b.name].id)).map(b => b.position)
+  S.block = p => blocks.find(b => b.position.equals(p))
+  S.exposed = S.canSee = () => true
+  S.pickup = async () => {}
+  S.mine = async b => { cuts.push(b.name); b.name = 'air'; return true }
+  assert.strictEqual(await S.chopTree(1), 1)
+  assert.deepStrictEqual(cuts, ['crimson_stem'])
+  assert.strictEqual(await S.chopTree(1), 0)
+  assert.strictEqual(S.chopWhy, 'no log in sight')
+})
+
+test('the timber matcher covers all 44 log variants in both 1.21.6 registries', () => {
+  const { LOG_RE } = makeSkills.consts
+  const otherStems = new Set(['pumpkin_stem', 'attached_pumpkin_stem', 'melon_stem', 'attached_melon_stem', 'mushroom_stem', 'big_dripleaf_stem'])
+  for (const registry of [mcData.blocksArray, mcData.itemsArray]) {
+    const names = registry.map(entry => entry.name)
+    const expected = names.filter(n => /_(log|wood|stem|hyphae)$/.test(n) && !otherStems.has(n))
+    assert.strictEqual(expected.length, 44)
+    assert.deepStrictEqual(names.filter(n => LOG_RE.test(n)), expected)
+  }
+})

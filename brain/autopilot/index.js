@@ -6,7 +6,7 @@ const util = require('util')
 const { Vec3 } = require('vec3')
 const { PRIORITY: SCHED } = require('../scheduler')
 
-const FILES = ['hallway.js', 'skills.js', 'mining.js', 'goals.js', 'plan.js', 'memory.js', 'think.js', 'watchdog.js', 'commit.js', 'daylight.js', 'advise.js']
+const FILES = ['hallway.js', 'timber.js', 'skills.js', 'mining.js', 'goals.js', 'plan.js', 'memory.js', 'think.js', 'watchdog.js', 'commit.js', 'daylight.js', 'advise.js']
 
 function register(api) {
   const { bot, scheduler, PRIORITY } = api

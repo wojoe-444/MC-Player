@@ -13,6 +13,7 @@
 'use strict'
 const fs = require('fs')
 const R = require('./retry')
+const { LOG_RE } = require('./timber')
 const { SURVIVAL, UNHOLDABLE } = require('../memory/brief')
 
 const SAVE_EVERY = 20000
@@ -65,7 +66,7 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
       n++
       // Hidden cells must not influence the decision to retry.
       const name = b && S.canSee && S.canSee(b) ? b.name : '?'
-      if (/_(log|stem|hyphae|wood)$/.test(name)) fp.visibleLog = true
+      if (LOG_RE.test(name)) fp.visibleLog = true
       for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) | 0
     }
     return miss * 3 > n ? null : (h >>> 0).toString(36)       // mostly unloaded: no honest sample

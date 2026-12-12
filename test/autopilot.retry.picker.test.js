@@ -307,7 +307,7 @@ test('the trace tells why: the step the picker wanted, the exclusion with its ru
 })
 
 test('wood recovers at the next eligible pick after a visible log or a wood gain during a long hold', async () => {
-  for (const source of ['sighting', 'bag']) {
+  for (const [source, name] of [['sighting', 'birch_log'], ['bag', 'oak_log'], ['sighting', 'crimson_stem'], ['bag', 'stripped_warped_hyphae']]) {
     let available = false
     const steps = ({ step, w, reject }) => [
       step('wood', () => !w.done, () => {
@@ -328,9 +328,16 @@ test('wood recovers at the next eligible pick after a visible log or a wood gain
       r.w.bag.apple = 1
       r.clock.t += 3000
       assert.ok(r.retry.blocks('wood'), 'hidden logs and fruit cannot reopen')
+      for (const stem of ['pumpkin_stem', 'melon_stem', 'attached_pumpkin_stem', 'attached_melon_stem', 'mushroom_stem', 'big_dripleaf_stem']) {
+        r.w.blocks[key] = stem
+        if (stem === 'mushroom_stem') r.w.bag[stem] = 1
+        r.clock.t += 3000
+        assert.notEqual(r.G.pick()?.id, 'wood', stem)
+        assert.ok(r.retry.holds('wood')?.escalated, stem)
+      }
       available = true
-      if (source === 'sighting') r.S.canSee = () => true
-      else r.w.bag.oak_log = 1
+      if (source === 'sighting') { r.S.canSee = () => true; r.w.blocks[key] = name }
+      else r.w.bag[name] = 1
       r.clock.t += 3000
       assert.equal(r.G.pick().id, 'wood', source)
       await r.G.step()
