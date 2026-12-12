@@ -2,6 +2,7 @@
 
 Status 2026-12-11: **the store is wired into the bed, opt-in.** `bed.js campaign create | run | stop | status | verify | cleanup | reset | destroy` creates a named world, resumes it segment by
 segment and checkpoints it; without the word `campaign` every run is disposable exactly as before. Proven end to end on a real localhost 1.21.6 server by one smoke trial (below); read "Gaps" before trusting more.
+**Update 2026-12-11 (issue #461): Ozo and Smeo can play one campaign world together** (`--bot ozo,smeo`, "Two agents in one world" below, second smoke trial).
 
 A **campaign** is an optional, named, long-running offline world that can be stopped and resumed. A **checkpoint** is one unit of: the world folder, each agent's state folder,
 the clock, the configuration and a provenance record (seed, profile, commit, versions: whatever #440 puts in artifact keys). Without a campaign name, behaviour is unchanged.
@@ -9,6 +10,7 @@ the clock, the configuration and a provenance record (seed, profile, commit, ver
 Code: `tools/offline/lib/campaign.js` (the store and its API), `campaign-fs.js` (safe copy, hash, delete), `campaign-lock.js` (one writer), `campaign-identity.js` (reads
 `level.dat` and the saved player), `campaign-run.js` (a segment: resume or start, verify, save, stop request), the hooks in `lib/runner.js` and the `campaign` command in `bed.js`.
 Tests: `test/offline.campaign.test.js` (store, 25 tests) and `test/offline.campaign-run.test.js` (segments, keys, locks, CLI guards, 10 tests); both use synthetic temp folders only (no server, no Minecraft, no network).
+Two agents (issue #461): `lib/agents.js` (roster, folders, environment isolation, memory summary, restart evidence), `lib/supervisor.js` (one process per bot, restart one) and `test/offline.agents.test.js` (18 tests, same rules: synthetic folders and fake processes only). See "Two agents in one world" below.
 
 ## Layout
 
@@ -20,7 +22,7 @@ Tests: `test/offline.campaign.test.js` (store, 25 tests) and `test/offline.campa
     status.json                          ready | suspended (why, which operation, when)
     campaign.lock                        one writer: { pid, host, token, purpose, at }
     restore-intent.json                  only while a restore is swapping folders
-    segment.lock, segment-open.json      one running segment (bed.js campaign run); stop-request.json = an orderly stop was asked; segments.jsonl = the log of every segment
+    segment.lock, segment-open.json      one running segment (bed.js campaign run); stop-request.json = an orderly stop was asked; restart-request.json = restart one agent was asked; segments.jsonl = the log of every segment
     checkpoints/
       000001/ manifest.json, world/..., agents/<id>/...      a finished checkpoint (renamed into place whole)
       .tmp-<seq>-<hex>/                                       a save in progress or killed
@@ -103,6 +105,34 @@ bed.js campaign status [NAME] | verify NAME | cleanup NAME | reset NAME --confir
 * **No cache reuse.** A campaign run never goes through `cachedOrRun`, never touches `run-cache.jsonl`, `results.jsonl` or `verdicts.jsonl`, and `CACHEABLE` refuses any manifest that carries `campaign` (and `campaign` is part of the
   condition key, so no key can equal a fresh run's). `--campaign` on `run`, `compare`, `baseline` and `scheduled` is an error, not ignored.
 
+## Two agents in one world (issue #461, roster Ozo + Smeo)
+
+```
+bed.js campaign create NAME --scenario S --bot ozo,smeo        two offline accounts: OzoOffline and SmeoOffline (one bot keeps the historic OzoOffline, whichever profile)
+bed.js campaign run NAME [--minutes N]                         both bots start together, are sampled and scored one by one, and are checkpointed together
+bed.js campaign restart NAME --agent smeo                      restart ONE bot of the running segment; the other keeps its process, its folder and its bag
+```
+
+* **Distinct identities, no credentials.** Each agent has its own offline account (`lib/agents.js`: valid 3-16 character name, never OzoGo444 or Smeo444, never shared, enforced again by the store), its own uuid, its own
+  folder (`runs/<id>/bots/<agent>/`: own `profile.json`, `brain/state`, logs, `join.log`, shared files in `brain/state/campaign-shared`), its own process and environment (`MC_EMAIL`/`BENCH_NAME` = its account; its own `BOT_SHARED`,
+  `BOT_REGISTRY`, ledger and claim paths). Before any bot starts, `assertIsolated` throws if two agents would share a folder, an account or a private path, or if an environment carries a credential-like variable, and
+  `findSecrets` throws if a bot folder holds an auth cache, key, `bot.local.env` or LAN-port file (it never follows the borrowed `node_modules` link). The bot's own dashboard and viewer ports are off, so the only port a bot uses is
+  the bed's one localhost game port, forced by the preload (host 127.0.0.1, offline auth).
+* **One world, two players.** Both are teleported to the scenario start (the stage's bag is given to each) and play concurrently, concurrently sampled over RCON every 3 s (position, bag, health, deaths, each under its own account).
+  The world memory id is the campaign's (`campaign:<id>:<epoch>`), the player is the profile name, so each bot's map (#448) is its own file and neither can read the other's (`brain/memory/world/store.js` checks the header too).
+* **Per-agent checkpoint.** `store.save` already keeps `agents/<id>/` per agent; the segment passes each bot's own state folder and restores each into its own staging folder (`agent-restore-<id>`), never over a folder that is not ours.
+* **Per-player scoring.** Each player is judged on its own samples, its own server stats file (by its uuid), its own flags, steps and loops: `result.json` has `players.<id>` (pass, checks, flags, deaths, stall, milestones, restarts, world memory) and a
+  top level that is their sum (check ids are prefixed `ozo: ...`; the pair passes only if both do). The world's probes and block deltas are the one world's, so they are the same for both: a block the other placed counts in both bots' `placed` (gap).
+* **Resume verifies each agent.** The first-moment check compares each bot's bag with its own player file (`bag is the saved bag (ozo)`, `(smeo)`: one bot's reset bag cannot hide behind the other) and, new for every campaign, each
+  bot's world-memory file with the one the checkpoint recorded (same world, same player, same counts and size, no other player's file in the folder: `world memory is the saved memory`). A checkpoint made before this check is resumed without it.
+* **Restart one without resetting the other.** `lib/supervisor.js` owns one process per bot. `campaign restart NAME --agent smeo` writes `restart-request.json`; the running segment kills only that bot's process tree and starts it again from its
+  own, untouched folder (no stage command runs: its bag is the server's, its memory is on disk). The other bot's pid, sampling and folder do not change. A bot that exits by itself is restarted the same way, five times, then given up on while the
+  other plays on. `result.json` records `campaign.lifecycle` and `campaign.restartEvidence` (pid before/after, bag before/after, how long it was away, the other bot's pid, untouched flag, sampling gap).
+* **Live-game interruption and teardown.** The guard (Walter's client or a live bot, every 30 s) stops the whole segment: both bots and the server are killed, nothing is checkpointed (the previous checkpoint is intact), the result says `aborted`. Only
+  processes this run started are killed (`taskkill /T` on each bot's own pid).
+* **Port isolation.** The bed's fixed pair (25630 game, 25631 RCON) is the only thing it listens on; the preflight refuses if either is taken, the bed lock allows one run per bed folder, and `bench/lib/server.js` keeps its one-trial-server-at-a-time registry. Both bots connect to the same game port; none opens another.
+* **Single player is unchanged.** One agent: account OzoOffline, folder `runs/<id>/bot`, config fingerprint of earlier campaigns, `result.json` shape (no `players`), supervisor loop with the same five restarts. `--bot ozo,smeo` is refused by `run`, `compare` and `baseline`: two bots play together only in a campaign.
+
 ### Smoke trial (2026-12-11, this machine, game closed, commit 4488f44, one throwaway campaign `smoke-452-a`, since destroyed)
 
 Scenario `grove-fresh-start`, legacy world (seed 7), bot Ozo, Java 21 server on 127.0.0.1:25630.
@@ -115,13 +145,33 @@ Scenario `grove-fresh-start`, legacy world (seed 7), bot Ozo, Java 21 server on 
 
 `run-cache.jsonl` (3 lines), `results.jsonl` and `verdicts.jsonl` were not touched. No other trial or live game was running; the bed lock was held throughout and released.
 
+### Two-agent smoke trial (2026-12-11, this machine, game closed, the #461 working copy on top of 5432d6c via `--dir`, throwaway campaigns `smoke-461-a` and `smoke-461-solo`, both destroyed)
+
+`grove-fresh-start`, legacy world (seed 7), bots Ozo (`OzoOffline`, profile OzoGo444) and Smeo (`SmeoOffline`, profile Smeo444), Java 21 server on 127.0.0.1:25630, borrowed node_modules, one run at a time (the machine's scheduled bed run had finished and its lock was released first).
+
+| step | what happened | evidence |
+| --- | --- | --- |
+| segment 1, new world, 3 min | both bots joined and played together; at 73 s `campaign restart --agent smeo` | checkpoint 1: 9.6 MB, 150 files, both agents saved; each bot wrote its own world memory (`ozogo444` 34 cells, `smeo444` 23 cells + 2 containers + 1 place) under world `campaign:<id>:1`, one file each; Ozo played on (pid unchanged, 9 of 9 samples around the restart had a position); Smeo was away 3.2 s. Smeo's bag was empty throughout, so that restart proves the process and folder logic, not the bag |
+| segment 2 (killed by my own shell when a tool call timed out), then run again | the first attempt died mid-run (no process left, lock stale); the second said "the previous segment (pid 12164 ...) did not finish", resumed checkpoint 1 | checkpoint 1 was untouched; `segments.jsonl` has the interrupted entry |
+| segment 2 (resume of 1, 3 min), `campaign restart --agent ozo` at 64 s | resume check: `bag is the saved bag (ozo)`, `(smeo)`, clock, terrain, `world memory is the saved memory (ozo)`, `(smeo)` all ok before unfreeze; Ozo restarted (pid 20000 -> 28420, away 4.9 s), Smeo's pid 34124 unchanged, its 10 samples around it all had a position | Ozo's bag before and after the restart: 13 item kinds, nothing lost (`nothingLost: true`; oak_log 17 -> 20, it kept felling); memory 34 cells at resume (= segment 1 stop) -> 40 at stop; Smeo 23 -> 26; checkpoint 2 |
+| segment 3, injected "Walter's client appeared" at 40 s (harness, guard every 5 s) | `ABORTED (Walter's world came up ...)` after 30 s | both bot processes and the server gone (process list empty), `server/world` removed, lock released, checkpoints still `[2, 1]`, `verify` ok, nothing saved for the segment |
+| `campaign verify` | all checkpoints hash clean | |
+| single-bot campaign `smoke-461-solo` (1.5 min, then resume 1 min) | account `OzoOffline`, folder `runs/<id>/bot`, `agent-restore`, no `players` in result.json | resume check ids are the old ones plus `world memory is the saved memory`; checkpoint 2 saved |
+
+`run-cache.jsonl`, `results.jsonl` and `verdicts.jsonl` were not touched. Scoring: Ozo passed the scenario's own checks in segment 1; Smeo (an assistant on a fixed routine, no tree felling) failed the four Ozo-oriented ones, as expected: the scenario's checks are Ozo's, a role-aware scenario for Smeo is not written.
+
 ## Gaps (honest list)
 
 * **One short smoke trial, not a soak.** Three segments of 1 to 2 minutes on one scenario and one world, one machine. Nothing yet about multi-hour campaigns, many checkpoints, retention under real sizes, the dev worlds with hills, or Smeo.
 * **Checkpoints only at the end of a segment.** A segment that dies (server crash, bot never joined, the runner killed, Walter's game opening and aborting it) loses everything since the previous checkpoint; the log names it as interrupted or aborted. Periodic checkpoints would
   need the bot stopped, `save-off` + `save-all flush`, a copy and a restart; not built.
 * **Aborted by the game opening means no checkpoint.** The store would refuse the save anyway (suspended), and the bed discards the world of an aborted run as it always did. The previous checkpoint is intact.
-* **Only the `ozo`/`smeo` single-agent shape.** One agent per campaign, the account name is the bed's `OzoOffline` (the same for `--bot smeo`); two agents in one world (#461) are not wired.
+* **Two agents (#461): one short smoke trial, one scenario, one world.** Three real two-bot segments (two completed, one aborted by an injected probe) on `grove-fresh-start` / legacy only; no soak, no dev world with hills, no Smeo role scenario. The two bots stand at the same start point and do not trade or coordinate: shared board, requests and agreements are #462 and #463. They see each other as ordinary players (no code makes them cooperate or avoid each other).
+* **The probe for "Walter's game came up" was injected** in the smoke (the real one runs PowerShell and was exercised only by the single-bot preflight). The tests cover the classifier with two bots of the bed beside a live one.
+* **Per-player scoring is per-player where the server and the bot keep it per-player** (samples, stats by uuid, flags, steps, deaths); block deltas, tree probes and pillars are the world's, so both bots are credited with the other's placed blocks and leftover-tree checks are joint.
+* **Restart is a process kill, not a graceful stop** (as the segment's end already is). A restarted bot's world memory is debounced for 4 s, so up to 4 s of its last observations can be lost (the file on disk is what is checkpointed and what resume verifies). A restart is requested by file; one request at a time; no per-agent restore from an older checkpoint ("restart Smeo from checkpoint 3 and leave Ozo at 5") is built.
+* **A segment killed from outside** (my smoke's shell, power) leaves `segment-open.json`, a stale lock and a `runs/<id>` folder with bot folders; the next segment logs the interruption and the previous checkpoint is intact, but the leftover run folder is not cleaned.
+* **Port isolation is the bed's fixed pair plus its lock and the one-trial-server registry**; two beds with different `--dir-bed` folders would still collide on 25630 (the preflight then refuses the second), not run side by side.
 * **The config is the scenario and the world, not feature flags.** A changed scenario file (its stage hash) is refused on resume unless `--allow-config-change`; the bot's own feature flags/env are not part of the config yet (they would be provenance only).
 * **Terrain proof is the 96x96 arena's block counts**, compared exactly; leaves or grass that change in the second before the freeze could in principle show as a difference. None did in two resumes. Bag and clock checks are exact / bounded.
 * **The Windows timing quirks of a large copy** (hashing, fsync) were not stressed: the worlds here are 6 to 9 MB.

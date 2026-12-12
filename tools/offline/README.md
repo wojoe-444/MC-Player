@@ -120,6 +120,8 @@ Without the word `campaign` on the command line nothing changes (`--campaign` on
 ```
 node tools/offline/bed.js campaign create NAME --scenario grove-fresh-start [--set legacy|dev --world ID] [--bot ozo]   records seed, game version, bot account, the scenario's exact stage
 node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change]   one SEGMENT: resume the last checkpoint (the first one builds the stage), play, stop the server, checkpoint
+node tools/offline/bed.js campaign create NAME --scenario S --bot ozo,smeo   two offline players (OzoOffline, SmeoOffline) in one world: separate profile, state, logs, bag, memory and process each (issue #461)
+node tools/offline/bed.js campaign restart NAME --agent smeo   restart ONE bot of the running segment; the other keeps playing untouched
 node tools/offline/bed.js campaign stop NAME           ask the running segment to stop in an orderly way (it checkpoints first); Ctrl+C does the same
 node tools/offline/bed.js campaign status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
 ```
