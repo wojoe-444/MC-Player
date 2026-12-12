@@ -39,7 +39,7 @@ function install(api, engine) {
     const time = bot.time?.timeOfDay
     return !stopped && !ctx.aborted && Number.isFinite(time) && (time < 2000 || time > 9000) &&
       !api.safehand?.holdingLava?.() && bot.game?.dimension === scope.dimension &&
-      bot.health >= 12 && !bot.isSleeping && !bot._combat?.engaged?.() && !api.reflexes?.heldByOther?.('hands', topic)
+      bot.health >= 14 && bot.food > 14 && !!bot._memory?.experience?.promise && !bot.isSleeping && !bot._combat?.engaged?.() && !api.reflexes?.heldByOther?.('hands', topic)
   }
   const cancelled = v => players.find(w => get(v, w, 'stop'))
   const offer = v => v.records.find(r => r.id === site && r.status === 'open')
@@ -139,7 +139,7 @@ function install(api, engine) {
     return status
   }
   scheduler.routine({ name: topic, priority: 10, idleOnly: true, intervalMs: 5000, defaultEnabled: true,
-    due: () => !terminal() && available({}) && scheduler.idle(), make: () => ({ run }) })
+    due: () => !terminal() && available({}) && scheduler.idle(), make: () => ({ outdoor: true, run }) })
   return { status: () => status, stop() { stopped = true } }
 }
 module.exports = { install }

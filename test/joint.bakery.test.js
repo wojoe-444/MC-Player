@@ -24,7 +24,7 @@ function scenario(t) {
     save(who)
     bot.time.timeOfDay = 1000
     Object.assign(bot, {
-      _memory: { experience: a.memory }, registry, health: 20, game: { dimension: base.dimension },
+      _memory: { experience: a.memory }, registry, health: 20, food: 20, game: { dimension: base.dimension },
       _skillLearn: { estimate: ({ skill: key }) => ({ successProb: skill[who]?.[key] ?? .8 }) },
       entity: { position: new Vec3(.5, 65, 2), eyeHeight: 1.62 },
       blockAt: position => ({ position, name: position.y === 64 ? 'stone' : blocks[position.x] }),
@@ -63,6 +63,7 @@ function scenario(t) {
     handles[who].start()
     assert.equal(routines[who].idleOnly, true)
     assert.ok(routines[who].priority < 45)
+    assert.equal(routines[who].make().outdoor, true)
   }
   for (const who of players) {
     cfg[who] = { ...base, willing: true, preferences: { supplier: +(who === 'ozo'), baker: +(who === 'smeo') }, approved: plan(base).id }
@@ -276,4 +277,20 @@ test('no bakery configuration leaves the existing negotiator alone', t => {
   h.start()
   assert.equal(installed, false)
   assert.equal(h.status().bakery, undefined)
+})
+
+test('the supplier pauses before handing over wheat when hungry or missing its ledger', async t => {
+  const s = scenario(t)
+  await s.until(() => s.events.length === 2)
+  const bot = s.w.agents.ozo.bot
+  const memory = bot._memory
+  bot.food = 14
+  await s.tick('ozo')
+  assert.equal(s.events.length, 2)
+  bot.food = 20
+  delete bot._memory
+  await s.tick('ozo')
+  assert.equal(s.events.length, 2)
+  bot._memory = memory
+  await s.done()
 })
