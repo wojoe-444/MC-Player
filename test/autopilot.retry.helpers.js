@@ -23,7 +23,7 @@ function rig(o = {}) {
   const v = (x, y, z) => ({ x, y, z })
   const S = {
     bot, goals: { GoalNear: class { constructor(x, y, z, r) { Object.assign(this, { x, y, z, r }) } }, GoalXZ: class { constructor(x, z) { Object.assign(this, { x, z }) } } }, v, flo: (p) => p,
-    isNight: () => w.night, skyVisible: () => true, count: (n) => (typeof n === 'string' ? w.bag[n] || 0 : 0), toolTier: () => w.tier,
+    canSee: b => b.name !== 'hidden_ore', isNight: () => w.night, skyVisible: () => true, count: (n) => (typeof n === 'string' ? w.bag[n] || 0 : 0), toolTier: () => w.tier,
     foodPoints: () => w.food, rawFood: () => 0, freeSlots: () => w.slots, items: () => Object.entries(w.bag).filter(([, c]) => c > 0).map(([name, count]) => ({ name, count })),
     wait: async (ms) => { clock.t += ms }, say() {}, progress() {}, check() {}, isAbort: (e) => !!e && e.name === 'AbortError', stepDeadline: 0,
     dist: (p) => Math.hypot(p.x - w.pos.x, p.z - w.pos.z),

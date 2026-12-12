@@ -105,6 +105,15 @@ test('a retry after a route change is allowed, an unchanged one is not (the same
   try {
     r.on(); await r.G.step()
     r.clock.t += 5000
+    r.w.night = true
+    assert.equal(r.retry.approachFor('wood'), null)
+    r.w.night = false
+    const role = r.G.role
+    r.G.role = 'assistant'
+    r.G.roleSteps = new Set(['wood'])
+    assert.equal(r.G.pick(), null, 'an assistant cannot be sent on a synthetic exploration')
+    r.G.role = role
+    r.G.roleSteps = null
     assert.equal(r.G.pick().id, 'retry-explore', 'the distinct approach is offered first (and only once)'); r.retry._policy().takeApproach('wood')
     assert.equal(r.G.pick(), null, 'held: nothing changed'); assert.match(r.retry.status().held[0].reason, /route \/ terrain to change/)
     r.w.pos = { x: 12, y: 64, z: 5 }; r.clock.t += 2000; assert.equal(r.G.pick(), null, '13 blocks: the same route')
@@ -116,11 +125,16 @@ test('a terrain change at the same place and a new kind of item both reopen a "n
   const list = ({ step, w }) => [step('tidy', () => true, () => false, { cool: 1000, cost: 1000 })]
   const r = rig({ steps: list })
   try {
+    r.S.canSee = b => !['hidden_ore', 'other_hidden'].includes(b.name)
+    r.w.blocks['2,64,0'] = 'hidden_ore'
     r.on(); await r.G.step(); r.clock.t += 5000
     assert.ok(r.G.pick(), 'one free retry'); await r.G.step(); r.clock.t += 20000
     r.retry._policy().takeApproach('tidy')
     assert.equal(r.G.pick(), null, 'held after the second unchanged failure'); assert.match(r.retry.status().held[0].reason, /ran 2 time/)
     r.w.bag.cobblestone = 30; r.w.bag.torch -= 3; r.clock.t += 2000; assert.equal(r.G.pick(), null, 'junk and a spent torch change nothing that matters')
+    r.w.blocks['2,64,0'] = 'other_hidden'
+    r.clock.t += 2000
+    assert.equal(r.G.pick(), null, 'a change behind a wall cannot reopen a hold')
     r.clock.t += 2000; r.w.blocks['1,64,0'] = 'oak_log'; r.clock.t += 2000
     assert.equal(r.G.pick().id, 'tidy', 'a block next to it changed')
     await r.G.step(); r.clock.t += 20000

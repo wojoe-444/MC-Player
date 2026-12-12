@@ -61,7 +61,10 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     let h = 5381, miss = 0, n = 0
     for (let dy = -1; dy <= 1; dy++) for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
       let b = null; try { b = bot.blockAt(S.v(bx + dx, by + dy, bz + dz)) } catch { b = null }
-      const name = b ? b.name : '?'; if (!b) miss++; n++
+      if (!b) miss++
+      n++
+      // Hidden cells must not influence the decision to retry.
+      const name = b && S.canSee && S.canSee(b) ? b.name : '?'
       for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) | 0
     }
     return miss * 3 > n ? null : (h >>> 0).toString(36)       // mostly unloaded: no honest sample
@@ -92,7 +95,7 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     let l = null; try { l = JSON.parse(fs.readFileSync(file, 'utf8')) } catch (e) { if (e && e.code !== 'ENOENT') { X.lastLoad = { corrupt: true }; try { fs.renameSync(file, file + '.corrupt') } catch {} } }
     if (!l) return
     const w = worldId()
-    if (l.v !== 1 || (l.bot && botName() && l.bot !== botName()) || (l.world && w && l.world !== w)) { X.lastLoad = { discarded: 'another bot, world or version' }; return }
+    if (l.v !== 1 || (l.bot && botName() && l.bot !== botName()) || ((l.world || w) && l.world !== w)) { X.lastLoad = { discarded: 'another bot, world or version' }; return }
     const n = policy.restore(l.policy); X.lastLoad = { restored: n }
     if (n) note(`retry policy: ${n} hold(s) restored from the checkpoint (they reopen on any relevant change)`)
   }
@@ -157,9 +160,10 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
 
   // the distinct approach for a held step: a synthetic step that walks somewhere new, once per hold, a few times an hour in all (never at night: explore() itself refuses then too)
   X.approachFor = (id) => guard(() => {
-    if (X.mode() !== 'on' || !policy) return null
+    if (X.mode() !== 'on' || !policy || S.isNight() || G.role === 'assistant') return null
     const a = policy.approach(id); if (!a) return null
     return { id: 'retry-explore', synthetic: true, for: id, need: () => !S.isNight(), budget: 100000, run: async () => {
+      if (S.isNight() || G.role === 'assistant') return false
       policy.takeApproach(id); X.counters.explored++; dirty = true
       note(`retry: ${id} is held (${a.why}); trying another place first`)
       const ok = await G.explore(32); cache = null; return !!ok

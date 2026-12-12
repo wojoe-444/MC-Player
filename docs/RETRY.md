@@ -56,7 +56,7 @@ A hold lists what it depends on, from the failure's code. The first matching cha
 | --- | --- | --- |
 | `inv` | an item the failure **named** is gained (`need`, `missing`, `recover.item`, matched by family: any pickaxe for a tool, any planks, any log), a tool tier rose, `no-room` and 2+ slots opened, or (for failures that named nothing) a **new kind** of item entered the bag. Junk (cobblestone, dirt, gravel ...) and spent torches do not count. | missing-tool, -ingredient, no-fuel, no-room, bad-args, no-station |
 | `route` | the bot is 16+ blocks away horizontally, or 8+ vertically, from where the failure ended | no-target, unreachable, no-station, no-effect, soft |
-| `terrain` | a sample of the 5x5x3 blocks around the bot differs from the one taken at the failure, when the bot is back within 3 blocks of it | no-target, unreachable, no-effect, soft |
+| `terrain` | a sample of visible blocks in the 5x5x3 area around the bot differs from the one taken at the failure, when the bot is back within 3 blocks of it | no-target, unreachable, no-effect, soft |
 | dimension | always, except for a rule | all |
 | time | the hold's limit passes (one retry at the unchanged state) | all, including a rule |
 
@@ -126,7 +126,7 @@ Run: `node scripts/run-tests.js autopilot.retry` (about 3 seconds). Deterministi
 * **The classification of real steps is unmeasured.** Only `goto`, `gather`, `craft`, `smelt`, `store` and `fetch` have a contract (#443); `chopTree`, `mine`, `hunt`, the mining module and most step bodies do not. For those the policy has only the step's outcome, `G.stepWhy` text
   and the before/after fingerprints. A step that fails with an unhelpful reason is `no-effect`: one free retry, then held until the state changes. The `stepWhy` regexes are a guess at the live wording.
 * **The fingerprint is coarse.** Position, a 5x5x3 terrain sample, bag counts and tool tiers. It cannot see a mob that left, daylight, a chunk that loaded further away, a chest someone filled, or a block outside the sample. The clock is the backstop (5 to 60 minutes).
-  The terrain sample costs 75 `blockAt` calls per observation (cached 1.5 s); its cost on the live bot is not measured. A sample that is mostly unloaded is not used.
+  The terrain sample costs up to 75 block queries and visibility checks per observation (cached 1.5 s); its cost on the live bot is not measured. A sample that is mostly unloaded is not used.
 * **"Progress" is any item gained** (or a tool tier, or room), including junk the step happened to pick up. A step that fails but keeps collecting junk is `partial` for six runs, then `no-effect`. The per-item relevance of a gain is not modelled.
 * **A cycle of steps that all report success** is not detected (their bag is unchanged but each says `ok`); `G.step`'s four-in-a-row park and the mission budgets are the remaining guards. Cycle detection also needs the bag identical at the corresponding points,
   so eating or any gain in between hides it.

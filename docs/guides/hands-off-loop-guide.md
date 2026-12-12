@@ -436,3 +436,9 @@ If you can, you have the structure. Everything else is practice with the individ
 - Claim legacy data once and refuse conflicting imports. A claim prevents reuse elsewhere but cannot establish where old records originated.
 
 The Minecraft fixtures exercise these rules with a simulated clock and voxel room. Real-server visibility, detection rates and expiry times still need validation.
+
+## Retrying a failed action (#445)
+
+Record what prevented progress and what observation would justify another attempt. For example, a missing tool calls for an inventory change. A blocked path calls for a visible change in terrain or a different route. Ignore interruptions when counting failures, protect urgent work and free time, and bound both the hold and the recovery attempts. Check for longer repeating sequences as well as immediate repeats.
+
+Run the policy in shadow mode first. Compare actual goal completions and time lost under matched conditions. Fewer retries alone can also mean the agent gave up early. The fixture tests cover the policy. Its effect on Minecraft play remains unmeasured.
