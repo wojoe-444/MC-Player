@@ -287,20 +287,51 @@ function make(G, S, context, api) {
       requireThat(S.count(change[0]) === change[1], 'furnace delta mismatch')
       return 'checked furnace transfer ' + change[0]
     }
+    function support(c, eye) {
+      const ref = S.block(c.ref), face = c.pos.minus(c.ref)
+      if (ref?.boundingBox !== 'block' || /chest|furnace|barrel|table|door|button|shulker/.test(ref.name)) return
+      const point = c.ref.offset(.5, .5, .5).plus(face.scaled(.5))
+      const ray = point.minus(eye)
+      if (ray.norm() > 4.5 || ray.dot(face) >= 0) return
+      const hit = bot.world.raycast(eye, ray.normalize(), 4.5)
+      if (hit?.position.equals(c.ref) && hit.intersect.distanceTo(point) < .02) return ref
+    }
+    function stance(c, feet) {
+      const p = feet.floored(), x = p.x - origin.x, z = p.z - origin.z
+      const roof = c.pos.y === origin.y + 2
+      // Stay inside the perimeter once walls start. Keep the doorway and
+      // the path to it open, including when adding storage.
+      const inset = roof ? 0 : 1
+      if (p.y !== origin.y || x < inset || z < inset || x >= (mine ? 4 : 5) - inset ||
+        z >= (mine ? 4 : 6) - inset || !allowed(p)) return false
+      if (!roof && Math.abs(feet.x - c.pos.x - .5) < .8 && Math.abs(feet.z - c.pos.z - .5) < .8) return false
+      return air(S.block(p)) && air(S.block(p.offset(0,1,0))) && S.block(p.offset(0,-1,0))?.boundingBox === 'block'
+    }
     async function place(c) {
-      await walk(c.stand)
+      const roof = c.pos.y === origin.y + 2
+      if (!stance(c, bot.entity.position) || !support(c, S.eye())) {
+        // Work the spine from the front, then each wing from its outer
+        // edge. The centre can see most of both wall courses.
+        const side = Math.sign(c.pos.x - origin.x - 2)
+        const edge = mine ? 1 : 2
+        const shared = roof ? origin.offset(2 + edge * side, 0, side ? 2 : Math.max(0, c.pos.z - origin.z - 3))
+          : origin.offset(2,0,2)
+        const feet = shared.offset(.5,0,.5)
+        if (stance(c, feet) && support(c, feet.offset(0,1.62,0))) await walk(shared)
+        // A path goal only promises the square. Check the actual eye again.
+        if (!stance(c, bot.entity.position) || !support(c, S.eye())) {
+          requireThat(stance(c, c.stand.offset(.5,0,.5)), 'unsafe stand for ' + c.pos)
+          await walk(c.stand)
+        }
+      }
       const it = bot.inventory.items().find(i => i.name === c.item)
       requireThat(it, 'missing ' + c.item)
       await bot.equip(it, 'hand')
       const before = S.count(c.item)
       requireThat(available(c.item, c.node) > 0 && bot.heldItem?.name === c.item &&
         allowed(c.pos) && air(S.block(c.pos)) && !S.noDigAt(c.pos, c.item), 'cell or inventory changed')
-      const ref = S.block(c.ref), face = c.pos.minus(c.ref)
-      const point = c.ref.offset(.5, .5, .5).plus(face.scaled(.5))
-      const ray = point.minus(S.eye())
-      const hit = bot.world.raycast(S.eye(), ray.normalize(), 4.5)
-      requireThat(ref?.boundingBox === 'block' && !/chest|furnace|barrel|table|door|button|shulker/.test(ref.name) &&
-        hit?.position.equals(c.ref) && hit.intersect.distanceTo(point) < .02, 'no visible support for ' + c.pos)
+      const ref = support(c, S.eye()), face = c.pos.minus(c.ref)
+      requireThat(stance(c, bot.entity.position) && ref, 'no visible support for ' + c.pos)
       if (c.item === 'chest') requireThat([[1,0],[-1,0],[0,1],[0,-1]].every(([x,z]) =>
         S.block(c.pos.offset(x,0,z))?.name !== 'chest'), 'would join another chest')
       await bot.placeBlock(ref, face)
@@ -393,6 +424,16 @@ function make(G, S, context, api) {
       const ready = view.missing.filter(c => c.pos.y === first.pos.y && allowed(c.pos) &&
         S.block(c.ref)?.boundingBox === 'block' && available(c.item, c.node) > 0).slice(0,4)
       if (ready[0] === first) return place(choose('roof', ready, origin))
+    }
+    if (!strategy && first.pos.y === origin.y + 2) {
+      // Finish each support column before extending it. Within a wing,
+      // start far away so near tiles don't hide the next side face.
+      const column = [2,1,0,3,4].map(x => origin.x + x)
+      const roof = view.missing.filter(c => c.pos.y === first.pos.y)
+      const order = c => column.indexOf(c.pos.x)
+      const distance = c => Math.abs(c.pos.z - origin.z - 2)
+      roof.sort((a,b) => order(a) - order(b) || (order(a) && distance(b) - distance(a)))
+      return place(roof[0])
     }
     return place(first)
   }
