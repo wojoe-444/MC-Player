@@ -221,20 +221,31 @@ module.exports = function ladder(bot, S, goals, v, log) {
   // dig a new laddered shaft down from entry (the bot's feet cell at the top) to targetY. Returns the shaft record (also saved).
   // every block of the shaft is filed under its id in the provenance ledger (brain/ledger/scope.js)
   L.dig = (entry, targetY, o = {}) => scope.within({ id: (o.into && o.into.id) || `${o.by || bot.username}-${entry.x},${entry.z}`, kind: 'shaft', label: 'Shaft' }, () => L._dig(entry, targetY, o))
-  L._dig = async (entry, targetY, { wall = null, by = bot.username, into = null } = {}) => {
+  // The safety light runs between digs. Reserve only the active ladder column,
+  // even before the first rung exists in the shared registry.
+  L._dig = async (entry, targetY, opts = {}) => {
+    if (!opts.expedition) return digColumn(entry, targetY, opts)
+    const column = { x: entry.x, z: entry.z, top: entry.y, bottom: targetY }
+    bot._ladderWork = column
+    try { return await digColumn(entry, targetY, opts) }
+    finally { if (bot._ladderWork === column) delete bot._ladderWork }
+  }
+  async function digColumn(entry, targetY, { expedition, wall = null, by = bot.username, into = null } = {}) {
     // the ladder wall: a solid side all the way is checked as we go; start with the first solid side of the entry's column
     const sides = [[1, 0], [0, 1], [-1, 0], [0, -1]]
     wall = wall || sides.find(([dx, dz]) => solid(entry.offset(dx, -1, dz))) || [1, 0]
     if (into) wall = into.wall || wall
     const sh = into || { id: `${by}-${entry.x},${entry.z}`, by, entry: [entry.x, entry.y, entry.z], wall, bottom: null, at: Date.now(), levels: [], digging: true }
     sh.digging = true
-    L.putShaft(sh)
+    if (!expedition) L.putShaft(sh)
     await S.goto(new goals.GoalBlock(entry.x, entry.y, entry.z), { dig: false, ms: 30000, escalate: false })
-    if (S.flo(bot.entity.position).x !== entry.x || S.flo(bot.entity.position).z !== entry.z) { log('LADDER', 'could not stand on the shaft entry ' + entry); return null }
+    if ((expedition && Math.floor(bot.entity.position.y) !== entry.y) || S.flo(bot.entity.position).x !== entry.x || S.flo(bot.entity.position).z !== entry.z) { log('LADDER', 'could not stand on the shaft entry ' + entry); return null }
     let y = entry.y, why = 'target', laddered = entry.y
     for (let steps = 0; y > targetY && steps < 160; steps++) {
       S.check()
-      if (ladders() < 2) { await L.ensureLadders(12); if (ladders() < 1) { why = 'no ladders'; break } }
+      if (expedition && (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== y)) { why = 'left shaft'; break }
+      if (expedition && !ladders()) { why = 'no ladders'; break }
+      if (!expedition && ladders() < 2) { await L.ensureLadders(12); if (ladders() < 1) { why = 'no ladders'; break } }
       const c = v(entry.x, y, entry.z), below = c.offset(0, -1, 0), below2 = c.offset(0, -2, 0)
       if (liquidNear(below) || liquidNear(below2)) { why = 'liquid below'; break }
       // a cave right under the next step: the shaft ends here (falling into it is how bots died)
@@ -244,19 +255,36 @@ module.exports = function ladder(bot, S, goals, v, log) {
       // dig the block under the feet, drop one block into it, then hang the ladder in that cell on the wall (the top cell is the
       // surface the bot stands on: no wall there, the ladders start one below)
       const bb = S.block(below)
-      if (bb && bb.boundingBox !== 'empty') { if (!(await S.digBlock(bb, { force: true }).catch(() => false))) { why = 'could not dig y' + (y - 1); break } }
+      if (bb && bb.boundingBox !== 'empty') {
+        const dug = expedition ? await S.digBlock(bb) : await S.digBlock(bb, { force: true }).catch(() => false)
+        if (!dug) { why = 'could not dig y' + (y - 1); break }
+      }
       const t0 = Date.now(); while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) await sleep(100)
       if (Math.floor(bot.entity.position.y) > y - 1) { why = 'did not drop'; break }
       y -= 1
       if (!(await hang(v(entry.x, y, entry.z), wall))) { why = 'ladder would not hang at y' + y; break }
+      if (expedition) {
+        const rung = S.block(v(entry.x, y, entry.z))
+        if (!rung || rung.name !== 'ladder') { why = 'unconfirmed rung at y' + y; break }
+        // An interruption must leave a reusable route to the last observed rung.
+        sh.bottom = [entry.x, y, entry.z]; sh.at = Date.now(); sh.end = 'in progress'
+        L.putShaft(sh)
+      }
       laddered = y
-      if (steps % 6 === 5) await S.pickup(3, 1500).catch(() => {})
+      // Stop at an exposed vein while it is still in reach. Never mine the
+      // wall supporting the ladder. The normal gather skill checks sight again.
+      if (expedition && sh.entry[1] - y >= 10 && S.seen(/^(deepslate_)?iron_ore$/, { radius: 3, needSight: true })
+        .some(b => b.position.x !== entry.x + wall[0] || b.position.z !== entry.z + wall[1])) { why = 'visible iron'; break }
+      if (steps % 6 === 5) {
+        if (expedition) await S.pickup(3, 1500)
+        else await S.pickup(3, 1500).catch(() => {})
+      }
     }
     // the bottom is the last cell that has a ladder: when the ladder would not hang at the next level, the bot dropped into an air cell there,
     // and a walk to that cell never ends (the iron step stalled on it at y-5, work order step-iron)
     const bottom = laddered
     sh.bottom = [entry.x, bottom, entry.z]; sh.digging = false; sh.end = why; sh.at = Date.now()
-    L.putShaft(sh)
+    if (!expedition || bottom < sh.entry[1]) L.putShaft(sh)
     if (into) sh.levels = (sh.levels || []).concat([bottom])
     log('LADDER', `shaft ${sh.id}: from y${entry.y} down to y${bottom} (${why})`)
     return sh

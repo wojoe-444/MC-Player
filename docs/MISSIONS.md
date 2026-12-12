@@ -55,7 +55,31 @@ One mission = one JSON object (`mission.js` `normalize` is the schema; unknown f
 Predicates (`validPred`): `count` (items summed, `gte`), `tier` (tool kind, `gte`), `food`, `slots`, `home` (`within`), `all`, `any`. An unknown predicate makes the whole
 record untrusted. Predicates are **evaluated live**; a prerequisite is never stored as "done", so one that lapses (the torches were used) becomes the current goal again.
 
-### The iron expedition (the one template)
+### The iron expedition in the gameplay plan (#446)
+
+With `AUTOPILOT_MISSIONS=1`, the full plan registers an iron route. New missions use a `delivered` predicate and a shipment checkpoint on the root. Existing checkpoints retain their original goal. The default target remains 16, accumulated across trips. Set `AUTOPILOT_MISSIONS=0` for plain play. The retry policy has its own switch. Route failures set `G.stepWhy` and the picker still checks eligibility, cooldown and retry holds.
+
+Each transition writes a GOAL line with mission ID, time, elapsed milliseconds, reason and position. Inspect `G.mission.status().active.trip` for the current stage and counts.
+
+* **Prepare.** Check the normal kit, food, room and torch requirements. Without a known mine, walk home on existing ground before selecting a site. Count crafted ladders before opening a shaft.
+* **Descend.** Reuse the shared shaft, including when starting below ground. Check position at the foot instead of riding back to the top after a fresh dig. During digging the automatic floor light leaves the active column free. Each observed ladder updates the registry. Only its owner resumes an interrupted dig. A visible iron vein can end the descent early.
+* **Extract.** Prefer visible iron, skip the ladder support column and look for a raw iron increase over the departure inventory. An ore break alone earns nothing. Finish the immediate vein and return with a positive pickup. A partial shipment can fund the next piece of equipment.
+* **Return.** The iron step can finish the climb with depleted supplies. Recheck cargo and require grounded feet off the ladder within eight blocks of the bed in 3D and at least bed height minus one. Death clears unbanked cargo. Survival, sleep and free time retain precedence.
+* **Deliver.** Use the smelt skill in batches of up to six. Credit the smallest of cargo offered, reported production, raw iron consumed and ingots gained, with the home check before and after. Storage alone earns no credit. A crash between furnace consumption and observation can undercount. Inventory deltas cannot distinguish identical items picked up together.
+
+#### Causal evidence and next experiment
+
+These are historical development observations from `~/.mc-player-offline/runs/iron-shaft-round-trip-*`. The two December 12 manifests name **8846944**, profile `b7b67a868b2a`, 900 seconds. The implementation base is **f98788f**. These observations cannot establish paired improvement.
+
+| Run suffix | Observed evidence | Hypothesis and test |
+| --- | --- | --- |
+| 20261212-011715, dev-01, seed 1082 | After repeated stone and shelter steps, iron began at Y56. The minimum sample was Y54. No shared shaft record. | The old Y>56 gate skipped both route setup paths. Check for a walk back to home level and a registered first rung. |
+| 20261212-013324, dev-03, seed 1522 | The ledger shows stone dug at (8,49,3) at 1797039626357 and a torch placed there 441 ms later. The registry ends at Y50 with a failed hang at Y49. The bag still had 37 ladders. No raw iron. | Automatic lighting is a plausible competing writer. The ledger identifies the bot but cannot prove the call site. Check for torch/rung collisions and uninterrupted descent independently of ore yield. |
+| 20261202-122736, -182716, -222719 | All three passes show that same torch conflict at Y49 or Y48. Later all mined four ore blocks in a side vein. In -182716 raw iron appeared at 551.9 s and was still carried at Y64 at 592.2 s. Older manifests unavailable. | A shallow branch sometimes rescued a failed descent. A deeper route may miss that vein. Compare time to first pickup, ascent and verified smelt separately. |
+
+Reproduce the deterministic checks with `node --test test/fix-flag-custom-shaft-round-trip.test.js test/safety.survival.test.js test/autopilot.mission*.test.js test/autopilot.retry*.test.js`. The tests simulate inventory, terrain and interruptions. They cannot measure server physics, placement races or ore yield. Next pair dev-01 and dev-03 with identical profiles and limits against f98788f, missions enabled on the candidate and retry in shadow on both. Include a mid-dig interruption and insufficient wood. The held-out target and four other scenario regressions remain separate acceptance work.
+
+### Base template and earlier checkpoints
 
 ```
 iron-expedition  done: 16 iron units in the bag AND within 24 blocks of the bed     steps: iron     reserve: 12 torches

@@ -122,7 +122,7 @@ module.exports = function makeMining(S, api, log) {
 
   // Dig straight along `dir` for `len` blocks, mining visible ores of `targets` (regex) on the way.
   // stop(): optional predicate to end early. Returns {len, mined, reason}.
-  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, minY = -999 } = {}) => {
+  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
     for (let i = 0; i < len; i++) {
@@ -179,10 +179,11 @@ module.exports = function makeMining(S, api, log) {
       if (!g.ok) { try { const q = bot.entity.position, nm = (o) => { const b = S.block(o); return b ? b.name : '?' }; api.log('autopilot', `TUNNEL stuck at ${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)} onGround ${bot.entity.onGround} -> c0 ${c0} ${nm(c0)}/${nm(c1)} floor ${nm(c0.offset(0, -1, 0))}, here ${nm(S.flo(q))}/${nm(S.flo(q).offset(0, 1, 0))}, goto ${g.err || g.why || ''}`) } catch {} reason = 'stuck'; break }
       done++
       if (i % 3 === 0) await S.pickup(5, 2500)
+      if (onPickup) onPickup()
       // ores in plain view (exposed by our own tunnel or a cave)
       for (let k = 0; k < 8; k++) {
         const o = S.seen(targets, { radius: 7, needSight: true })
-        const c = o.find(b => !S.hazardNear(b.position, 1).lava)
+        const c = o.find(b => (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
         if (!c) break
         // ores that need an iron pickaxe: the only time one is made (Walter 2026-11-06), here and now, from ingots carried; without one
         // the ore stays in the wall (a stone pickaxe would break it for nothing)
@@ -193,6 +194,7 @@ module.exports = function makeMining(S, api, log) {
         const back = S.flo(bot.entity.position)
         if (await S.mine(c, { dig: true })) mined++
         else break
+        if (onPickup) onPickup()
         // return to the tunnel
         const here = S.flo(bot.entity.position)
         if (here.distanceTo(back) > 1.5) await S.goto(new goals.GoalBlock(back.x, back.y, back.z), { dig: false, ms: 10000 })
@@ -205,6 +207,7 @@ module.exports = function makeMining(S, api, log) {
       if (done % torchEvery === 0) await M.torch()
     }
     await S.pickup(6, 3000)
+    if (onPickup) onPickup()
     return { len: done, mined, reason, plugged }
   }
 

@@ -44,6 +44,7 @@ const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x)
 function validPred(p, depth = 0) {
   if (!isObj(p) || depth > LIMITS.predDepth) return false
   switch (p.k) {
+    case 'delivered': return Number.isInteger(p.gte) && p.gte >= 1 && p.gte <= 32
     case 'count': return Array.isArray(p.items) && p.items.length >= 1 && p.items.length <= LIMITS.preds && p.items.every(i => typeof i === 'string' && ITEM_RE.test(i)) && isNum(p.gte) && p.gte >= 0 && p.gte <= 4096
     case 'tier': return TOOLS.includes(p.tool) && isNum(p.gte) && p.gte >= 0 && p.gte <= 6
     case 'food': case 'slots': return isNum(p.gte) && p.gte >= 0 && p.gte <= 4096
@@ -56,6 +57,7 @@ function validPred(p, depth = 0) {
 function evalPred(p, probe) {
   try {
     switch (p.k) {
+      case 'delivered': { const value = probe.delivered(); return { value, met: value >= p.gte } }
       case 'count': { const v = p.items.reduce((a, i) => a + (Number(probe.count(i)) || 0), 0); return { met: v >= p.gte, value: v } }
       case 'tier': { const v = Number(probe.tier(p.tool)) || 0; return { met: v >= p.gte, value: v } }
       case 'food': { const v = Number(probe.foodUnits()) || 0; return { met: v >= p.gte, value: v } }
@@ -107,6 +109,10 @@ function normalize(raw, nowMs = 0) {
     progress: isObj(raw.progress) && isNum(raw.progress.best) && isNum(raw.progress.at) ? { best: raw.progress.best, at: raw.progress.at } : null,
     resume: normResume(raw.resume), ep: typeof raw.ep === 'string' && ID_RE.test(raw.ep) ? raw.ep : null,
     why: cut(raw.why, LIMITS.why), pausedBy: typeof raw.pausedBy === 'string' ? cut(raw.pausedBy, 24) : null,
+  }
+  if (done.k === 'delivered') {
+    m.trip = require('./expedition').normalize(raw.trip)
+    if (!m.trip || m.kind !== 'iron-expedition' || m.parent) return { why: 'bad iron shipment' }
   }
   return { mission: m }
 }
