@@ -94,20 +94,22 @@ module.exports = function register(api) {
     optionsAdded = true
   }
 
-  let timer = null
+  let timer = null, bakery
   return {
     name: 'negotiate',
     start() {
       addOptions()
+      try { bakery = require('../joint/bakery').install(api, engine) } catch (e) { log('bakery disabled: ' + e.message) }
       timer = setInterval(() => { try { engine.tick() } catch (e) { log('tick: ' + e.message) } }, 2000); if (timer.unref) timer.unref()
       log(`trading on the board as ${me}`)
     },
     stop() {
+      bakery?.stop()
       if (timer) clearInterval(timer); timer = null
       try { if (api.pilot && api.pilot.removeOption) { api.pilot.removeOption('trade-ask'); api.pilot.removeOption('trade-handover') } } catch { /* pilot gone */ }
       if (bot._negotiate === door) delete bot._negotiate
     },
-    status() { return engine.status() },
+    status() { return bakery ? { ...engine.status(), bakery: bakery.status() } : engine.status() },
     // the chat line of a teammate is never an act: nothing here reads it
     onChat() { return false },
     _engine: engine, _adapter: adapter,

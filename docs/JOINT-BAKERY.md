@@ -1,0 +1,46 @@
+# A shared bakery (#464, #439 R4)
+
+The small station has two adjacent cells. The supplier places a barrel, the baker places a crafting table east of it, and the supplier sees the table before stocking the barrel with three wheat. The baker inspects the barrel by taking the wheat and crafts one loaf at the table. The supplier then sees both blocks again and checks for an empty barrel. The loaf stays with the baker. Neither player throws food on the ground, transfers its food reserve or opens an existing storage block.
+
+## Opt in for an isolated campaign
+
+Requires two writers, a tick board in a campaign world, negotiation and experience memory. The negotiation module installs a low-priority idle scheduler routine only if the player's private state directory contains joint-bakery.json at startup. No new runner flag. Example proposal for one player, pending approval
+
+```json
+{
+  "world": "campaign:example:1",
+  "dimension": "overworld",
+  "xyz": [0, 65, 0],
+  "run": "bakery-1",
+  "preferences": { "supplier": 1, "baker": 0 },
+  "workload": 0,
+  "willing": true,
+  "approved": null
+}
+```
+
+Both sides need the same world, dimension, barrel coordinates and unique run name. Give each its own tastes and workload. A negative or missing preference excludes the role. The bid uses store/craft success estimates from skilllearn (0.8 without evidence), open negotiation deals and declared workload. Baking pays the greater workload penalty. Negotiation's never and spare checks protect private stock and other commitments. A bid shares scores only. Each side computes the best feasible split, breaking ties by writer order, and confirms its own agreement on the board.
+
+Review the two cells, the three wheat, the loaf, participants and the campaign epoch. The proposal id is visible as bakery.id in negotiate status or can be calculated offline with require('./brain/joint/plan').plan({ ...config, players: ['ozo', 'smeo'] }).id. Only after human approval put that exact id in approved on both sides. It binds the version, world, dimension, footprint, recipe quantities, run and sorted board writers. Approval is a trusted local file, never a board grant. Set willing to false or remove approval to cancel on the next eligible turn. For rollback, let both sides observe cancellation, then remove the files and restart. No rollback digs up blocks or takes back stock.
+
+Stage both players in sight and within four blocks of both empty cells, with visible solid supports (dirt, grass block, cobblestone or stone), space for ingredients/output and the ingredients and blocks in their own bags. There is no travel, terrain preparation or sourcing in this experiment. The scheduler runs at priority 10 only while idle. Ticks 2000 through 9000 are left entirely to the players. A turn rechecks safety, preemption, dimension, approval and its lease before mutations. A server packet already sent cannot be recalled.
+
+## Recovery and lessons
+
+* Scope and authority are different. The first overlapping site offer in journal order wins, even across run ids. A common one-unit offer covers both cells. A 400-tick hold serializes world actions, including shared access to the barrel. Each writer reconstructs projectjoint claims, handoff and attestations from the board. The site owner retracts the offer on terminal reconciliation. A stop or final inspection frees the site logically even while the publisher is away. Abandoned holds expire, and bids and offers have a 480000-tick lifetime.
+* Persist intent before acting. Store the private bag baseline locally, then journal the start. After reconnect compare the actual cells, barrel and relevant inventory deltas before retrying. A missing baseline, changed stock, foreign block or lost visibility blocks progress. Neither player takes over another's inventory or attests to its own build. A missing partner pauses the dependent work until return or cancellation. Use a fresh run after expiry.
+* A withdrawal needs evidence at both ends. A successful call or an empty barrel alone is insufficient. Only matching deposit and withdrawal receipts create a handoff. A pre-existing bread stack cannot satisfy completion. The baker measures minus three wheat and plus one bread, then the supplier independently checks the site. The supplier cannot read the baker's inventory.
+* Trust is cooperative. Records are validated for writer, order and expected evidence shape. A dishonest writer can fabricate an exact receipt. A same-type replacement or unrelated changes reproducing all expected deltas during disconnection may be indistinguishable. The lease cannot fence arbitrary outside edits or an in-flight server action. A blocked turn can retry and spend board events. The players may need to cancel a persistently blocked job. A hard client loss during a partial transfer needs manual reconciliation when measurements are ambiguous.
+
+## Reproduce the offline evidence
+
+Base 056aacf (#497). Scenario v1 is deterministic, with no world seed, model, paid calls or network. The fixture starts Ozo and Smeo at a fixed site with opposite preferences, a barrel, table, three wheat and 64 bread each. Tests also reverse roles, inject workload and exercise refusal. Use the commit containing this document for the implementation revision.
+
+```powershell
+$env:NODE_PATH='C:/Users/walte/Downloads/MC-Player/node_modules'
+node --test test/joint.bakery.test.js
+$files = Get-ChildItem test -File | Where-Object Name -Match '^(joint|board|negotiate|project|offline.board|scheduler).*\.test\.js$'
+node --test @($files.FullName)
+```
+
+20 bakery tests, 140 passing across the 12 selected files, zero skipped or failed. Includes separate restart after each of five lost acknowledgements, expired lease during equip, conflicting edits, overlapping sites, false delivery and output, and interruption by free time. Tests register production board and negotiation modules with separate temporary memories and exercise the registered routine through a scheduler double. Mineflayer world calls and inventories are doubled, using the installed 1.21.6 recipe. No server, real disconnect, acceptance world, live data or deployment was used. Client window synchronization, reach geometry, scheduling alongside a running autonomous player and actual two-process gameplay remain unproven.
