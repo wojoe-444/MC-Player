@@ -1011,15 +1011,22 @@ module.exports = function plan(G, S, M, api, log) {
           if (!scan) views.add(key)
           if (/^(deepslate_)?iron_ore$/.test(b.name)) ores.add(key)
         } : null
+        const floor = history ? { shaft, events: [] } : null
         const result = await M.tunnel(st.mineDir, length, {
+          floor,
           onView,
           oreFilter: safeOre, onPickup: trip ? () => route.pickup(trip) : null,
           veinDone: trip ? () => trip.cargo >= 4 : null,
           targets: trip ? /^(deepslate_)?iron_ore$/ : /^(deepslate_)?(iron|coal|copper|gold|diamond|redstone|lapis)_ore$/, torchEvery: 6, stop: () => trip?.cargo || reserve() || S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || (farMine() && daylightLeft() < 2600) })
         if (history) {
+          for (const key of ores) {
+            if (+key.split(',')[1] === shaft.bottom[1] - 1 && !floor.events.some(e => e.key === key)) {
+              floor.events.push({ key, reason: 'no-side-approach' })
+            }
+          }
           const seen = new Set(history.filter(r => r.level === level).flatMap(r => r.views))
           if (result.len >= length && !worked(st.mineDir) && [...views].some(key => !seen.has(key))) fresh++
-          history.push({ level, dir: st.mineDir, len: result.len, reason: result.reason, views: [...views], ores: [...ores] })
+          history.push({ level, dir: st.mineDir, len: result.len, reason: result.reason, views: [...views], ores: [...ores], floor: floor.events })
           if (history.length > 24) history.shift()
           G.save()
         }

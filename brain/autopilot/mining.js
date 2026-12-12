@@ -142,7 +142,7 @@ module.exports = function makeMining(S, api, log) {
 
   // Dig straight along `dir` for `len` blocks, mining visible ores of `targets` (regex) on the way.
   // stop(): optional predicate to end early. Returns {len, mined, reason}.
-  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, minY = -999 } = {}) => {
+  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, floor = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
     const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
@@ -170,6 +170,18 @@ module.exports = function makeMining(S, api, log) {
       if ((h0.water || h1.water) && [c0, c1].some(c => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => S.isWaterish(S.block(c.offset(x, y, z)))))) { reason = 'water'; break }
       let r = await S.clearCell(c1); if (r !== 'ok') { reason = 'clear-' + r; break }
       r = await S.clearCell(c0); if (r !== 'ok') { reason = 'clear-' + r; break }
+      if (floor && onPickup && onView) {
+        const ore = S.block(c0.offset(0, -1, 0))
+        if (/^(deepslate_)?iron_ore$/.test(ore?.name) && S.canSee(ore)) {
+          onView(ore, true)
+          const event = { key: S.key(ore.position) }
+          floor.events.push(event)
+          await require('./floor-iron')(S, M.LD, floor.shaft, p, ore, stop, event)
+          onPickup()
+          // Never walk onward from the lower cell or chase loose drops.
+          if (event.attempted || stop?.()) return { len: done, mined: mined + Number(!!event.cut), reason: 'floor-' + event.reason, plugged }
+        }
+      }
       if (!floorOk(c0)) { const f = await M.fill(c0.offset(0, -1, 0)); if (!f) { reason = 'nofloor'; break } }
       // one block forward, walked directly (the pathfinder timed out on the single step again and again and every tunnel ended 'stuck'
       // after 3-7 blocks, 12:19-14:00); the go-to only as the fallback
