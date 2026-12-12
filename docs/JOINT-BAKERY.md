@@ -44,3 +44,29 @@ node --test @($files.FullName)
 ```
 
 21 bakery tests, 141 passing across the 12 selected files, zero skipped or failed. Includes separate restart after each of five lost acknowledgements, expired lease during equip, conflicting edits, overlapping sites, false delivery and output, and interruption by free time. Tests register production board and negotiation modules with separate temporary memories and exercise the registered routine through a scheduler double. Mineflayer world calls and inventories are doubled, using the installed 1.21.6 recipe. No server, real disconnect, acceptance world, live data or deployment was used. Client window synchronization, reach geometry, scheduling alongside a running autonomous player and actual two-process gameplay remain unproven.
+
+## Farm batches (v2, based on 8d15d6b)
+
+Omit `farm` to keep v1. For v2 add `"farm": { "batches": 2, "canopy": true }` to both private proposals and review the new id. Choose 2 through 6 batches. Each loaf requires three new mature cuts, three replants, the measured barrel exchange, table craft and supplier inspection. The baker also visits the replanted row and checks the water and any roof before the last withdrawal. Intermediate checks leave the reservation open. The final plants remain in the world. The bounded run ends there. Starting a new project on occupied cells is deliberately refused.
+
+Relative to the empty barrel cell at (x,y,z), the table is one block east. Allow a level, unobstructed approach from the south, with clear rows at z+1 through z+3. The three bare dirt or grass blocks lie at x through x+2, y-1, z+4. They need light and an existing water source at x+3, y-1, z+3. The optional open-sided shelter uses a stone or cobblestone backing at x through x+2, y+2, z+5. The supplier attaches two rows of glass at y+2 over the crops and aisle. Provide that backing before the run. The bots never collect materials from existing storage. Only approve a shared, unclaimed site and safe approach. Work zones and no-dig circles constrain the reserved cells. The movement goal is checked, the entire route is not fenced.
+
+The supplier needs a barrel, a serviceable spare hoe, four or more spare seeds and six spare glass for the canopy. The baker needs a table. Keep space for drops and products, separate survival supplies and enough loaded time for random ticks. The hoe stays with its owner. Trade reserves and commitments reduce available stock. A spare seed and two empty slots are required before each cut. Bad seed luck, lost drops, a tool breaking, an occupied or trampled cell, another routine consuming stock or a partial transfer can stall work. Pause or cancel and reconcile ambiguous state. Approval alone does not prove ownership, or distinguish a later identical replacement.
+
+The players use the host walking policy with digging, bridging, towers and parkour disabled. Each walk has a 160 physics tick budget, checks its own goal and confirms ground contact at the stand. An immature plant releases the hold and suppresses the farmer's routine for 600 world ticks. Free time, survival and cancellation gates still apply. Field intent and private counts survive a restart. Cutting requires observed age seven, then air and exactly one added wheat. Sowing requires one spent seed and a visible plant. No growth commands or time-based maturity inference. Recovery can retry pickup from an empty cut cell. A player cannot complete the absent partner's role.
+
+### Standalone offline setup
+
+Run with the actual fresh isolated campaign id and epoch. The first invocation prints the proposed footprint and id. After reviewing both, pass that id as the second argument to create a separate approved bundle.
+
+```powershell
+$env:NODE_PATH='C:/Users/walte/Downloads/MC-Player/node_modules'
+node tools/offline/joint-bakery.js campaign:bakery:1
+node tools/offline/joint-bakery.js campaign:bakery:1 j85c0947c789b7d437f4c
+```
+
+Each call creates a new temporary folder with a tick board, private state files and fixture.json. This is a setup generator. It does not start clients, modify the bed or register a scenario in bed.js. For a future trial the harness must stage the manifest in a disposable flat seed-7 survival world, apply only its source and backing before play, use the two specified starting positions and separate bags, then supply the generated state files **after** bot preparation and **before** launch. Use the bed's isolated offline names, environment and live-world guards, matching world id and board, memory and negotiation enabled. Ozo starts with five seeds for nine plantings. Neither client has wheat or bread. Keep normal random ticks and daylight. Record the actual revision, both server inventory traces, planted blocks, glass, board history, survival and free time. Interrupt one client after a deposit and resume with the same state. Verify six mature cuts, nine plantings, two crafts, three standing crops, an empty barrel and released holds. Record missed or incomplete runs.
+
+### Evidence
+
+Use the test commands above on the commit adding v2. The 45 joint tests and 166 selected tests passed with no skips. The deterministic field double advances observed ages one stage at a time and supplies two seeds per cut. It exercises the registered routine, real board, separate memories, recipe and Prismarine voxel raycaster. Movement, server updates, bags, drops, windows, scheduler and elapsed growth are simulated. The scenario generator is tested separately. No paid calls, real world seed execution, server, deployment or two-client trial. Natural yields and timing, client movement and pickup physics, autonomous scheduling, disconnections and real window synchronization remain unverified.
