@@ -25,6 +25,9 @@ import { ThemeProvider, ThemeSelect, useTheme } from "@/components/ThemePicker"
 // three.js is large: the Bases page loads on first visit
 const Bases = lazy(() => import("@/pages/Bases").then((m) => ({ default: m.Bases })))
 
+// the Missions page (a read-only view of /api/missions) loads on first visit
+const Missions = lazy(() => import("@/pages/Missions").then((m) => ({ default: m.Missions })))
+
 const Schematics = lazy(() => import("@/pages/Schematics").then((m) => ({ default: m.Schematics })))
 
 // Shown while the Bases page chunk downloads (heading first, so the page never sits empty)
@@ -35,6 +38,15 @@ function BasesFallback() {
       <div className="dark flex h-[34rem] items-center justify-center rounded-xl bg-zinc-950 text-zinc-400 xl:h-[40rem]" role="status" aria-live="polite">
         <Loader2Icon className="size-8 animate-spin" />
       </div>
+    </>
+  )
+}
+
+function MissionsFallback() {
+  return (
+    <>
+      <PageHeader title="Missions" description="What each agent is trying to do, where it knows how to go, and why it decided what it did." />
+      <Loader2Icon className="size-6 animate-spin text-muted-foreground" role="status" aria-label="Loading" />
     </>
   )
 }
@@ -96,6 +108,7 @@ function Shell() {
             <Route path="/progress" element={<Progress />} />
             <Route path="/bases" element={<Suspense fallback={<BasesFallback />}><Bases /></Suspense>} />
             <Route path="/schematics" element={<Suspense fallback={<BasesFallback />}><Schematics /></Suspense>} />
+            <Route path="/missions" element={<Suspense fallback={<MissionsFallback />}><Missions /></Suspense>} />
             <Route path="/arenas" element={<Arenas />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/live" element={<Live />} />
