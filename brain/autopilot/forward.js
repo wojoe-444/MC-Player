@@ -119,7 +119,7 @@ function decide(facts, deps = {}, cfgIn = {}) {
       const e = est({ skill: 'goto', subject: 'any', terrain: 'unknown', richness: 'unknown', units: Math.round(dist) })
       if (e && e.basis !== 'default') return { ms: e.expectedMs, msHigh: e.expectedMsHigh, p: e.successProb, pLow: e.successLow, basis: 'learned-walk', conf: e.confidence }
     }
-    const secs = t && num(t.secs) ? t.secs : dist != null ? dist * cfg.guessMsPerBlock / 1000 : 60
+    const secs = t && num(t.secs) ? t.secs : dist != null ? walkGuessMs(dist, cfg) / 1000 : 60
     return { ms: secs * 1000, msHigh: secs * 2000, p: cfg.guessP, pLow: cfg.guessPLow, basis: 'straight-line-guess', conf: 'none' }
   }
   const noTrip = { ms: 0, msHigh: 0, p: 1, pLow: 1, basis: 'none', conf: 'high' }
@@ -340,4 +340,6 @@ function decide(facts, deps = {}, cfgIn = {}) {
 function safe(f, d) { try { return f() } catch { return d === undefined ? null : d } }
 function minConf(list) { let m = 'high'; for (const c of list) if (CONF_RANK[c] < CONF_RANK[m]) m = c; return m }
 
-module.exports = { decide, LIMITS, CFG, HAZARD_KIND, TERRAINS }
+function walkGuessMs(distance, cfg = CFG) { return distance * cfg.guessMsPerBlock }
+
+module.exports = { walkGuessMs, decide, LIMITS, CFG, HAZARD_KIND, TERRAINS }

@@ -316,7 +316,7 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
         refresh(true)
         return graph.projects[p.id]?.status === 'done'
       } }
-  })
+  }, api)
   X.tick = () => { if (X.mode() === 'off') return null; try { load(); if (P.liveProjects(graph).length) refresh() } catch (e) { X.fault(e) } return null }
   X.bind = (b) => { Object.assign(deps, b); return X }
 

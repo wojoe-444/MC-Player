@@ -99,6 +99,11 @@ for (const root of ['observatory','mining-base']) {
       assert.equal(env.PENDING_CMD,undefined)
       assert.equal(fs.existsSync(path.join(cwd,'tools/offline')),false)
       state = path.join(cwd,'brain/state')
+      if (root === 'mining-base') {
+        assert.equal(env.OFFLINE_PROJECT_ARM,'prediction')
+        write(path.join(state,'project-decisions.jsonl'), { arm:'prediction', event:'choice', kind:'roof',
+          decisionMs: 2, index: 1, predicted: 1, options: [{ ms: 5 },{ ms: 3 }] })
+      } else assert.equal(env.OFFLINE_PROJECT_ARM,undefined)
       const permit = JSON.parse(fs.readFileSync(path.join(state,'project-solo.json')))
       assert.equal(permit.world,env.BOT_WORLD_ID)
       worldId = permit.world
@@ -135,7 +140,15 @@ for (const root of ['observatory','mining-base']) {
         write(path.join(o.dir,'world/stats',S.offlineUuid('OzoOffline') + '.json'),{ stats })
       } }
     })
-    const result = await runScenario({ ...options(sc), codeDir, bedDir, modules })
+    const o = { ...options(sc), codeDir, bedDir, modules }
+    if (root === 'mining-base') {
+      const profile = { ...require('../tools/offline/lib/manifest').profileInfo(codeDir),
+        effective: PT.profile(require('../bots/ozo/profile.json')) }
+      o.manifest = require('../tools/offline/lib/project-comparison').plan({ commit,profile,deps:{},bedVersion:'test' })
+        .runs.find(s => s.root === root && s.mode === 'restart' && s.arm === 'prediction').manifest
+    }
+    const result = await runScenario(o)
+    if (root === 'mining-base') assert.equal(result.project?.strategy?.choices[0].index,1,JSON.stringify(result))
     assert.equal(result.pass,true,JSON.stringify(result))
     assert.equal(joins,2)
     assert.deepEqual(kills,[1001,1002])

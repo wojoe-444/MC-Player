@@ -66,7 +66,15 @@ function inspect(S, root, origin) {
   return { structures, missing, conflict, origin }
 }
 
-function make(G, S, context) {
+function make(G, S, context, api) {
+  const strategy = process.env.OFFLINE_PROJECT_ARM && require('./projectstrategy').offline(S, api)
+  const pending = new Error('project proposal pending')
+  function choose(kind, options, target) {
+    if (!strategy || options.length < 2) return options[0]
+    const index = strategy.choose(kind, options.map(o => o.stand || o), target)
+    if (index === null) throw pending
+    return options[index]
+  }
   const bot = S.bot
   const allowed = p => !S.inZone || S.inZone(p)
   const safe = () => bot.entity && bot.health >= 16 && bot.food >= 14 && S.foodPoints() >= 6 &&
@@ -83,6 +91,7 @@ function make(G, S, context) {
         G.stepWhy = await work(job)
         return true
       } catch (e) {
+        if (e === pending) { G.stepWhy = e.message; return true }
         if (S.isAbort(e) || e.name === 'StepTimeout') throw e
         G.stepWhy = 'project: ' + e.message
         return false
@@ -103,6 +112,23 @@ function make(G, S, context) {
       return S.count(item) - (a.byItem[item] || 0) + (a.holds[node]?.[item] || 0)
     }
     async function walk(p, range = 0) {
+      if (strategy) {
+        check()
+        requireThat(allowed(p), 'outside work zone')
+        // Same observation stop for every arm. No future route or intervention data.
+        const start = bot.entity.position.floored()
+        if (p.x - start.x > 24) await leg(start.offset(20,0,0), 0)
+        const here = bot.entity.position.floored()
+        const b = p.x - here.x >= 6 && S.block(here.offset(3,0,0))
+        if (b?.boundingBox === 'block' && S.canSee(b)) {
+          const sides = [-3,3].map(d => here.offset(0,0,d)).filter(q => allowed(q) &&
+            air(S.block(q)) && air(S.block(q.offset(0,1,0))) && S.block(q.offset(0,-1,0))?.boundingBox === 'block')
+          if (sides.length === 2) await leg(choose('route', sides, p), 0)
+        }
+      }
+      await leg(p, range)
+    }
+    async function leg(p, range) {
       check()
       requireThat(allowed(p), 'outside work zone')
       const goal = range ? new S.goals.GoalNear(p.x, p.y, p.z, range) : new S.goals.GoalBlock(p.x, p.y, p.z)
@@ -131,10 +157,16 @@ function make(G, S, context) {
       requireThat(Array.isArray(coords) && coords.length <= 256 && coords.every(valid), 'needs approved ' + name)
       const points = coords.map(a => S.v(...a))
       // Only the human-designated surface patches. A location is a hint, never evidence of a block.
-      const find = () => points.find(p => visible(p, name) && !S.noDigAt(p, name) && !S.isEstablished?.(S.block(p)) &&
-        p.y >= Math.floor(bot.entity.position.y) && air(S.block(p.offset(0, 1, 0))))
+      const eligible = p => visible(p, name) && !S.noDigAt(p, name) && !S.isEstablished?.(S.block(p)) &&
+        p.y >= Math.floor(bot.entity.position.y) && air(S.block(p.offset(0, 1, 0)))
+      const find = () => strategy ? choose('source', points.filter(eligible).slice(0,4), origin) : points.find(eligible)
       let p = find()
-      if (!p && valid(permit.survey?.[name])) { await walk(S.v(...permit.survey[name])); p = find() }
+      if (!p && valid(permit.survey?.[name])) {
+        const survey = S.v(...permit.survey[name])
+        // From right beside the first log its neighbour may be occluded.
+        if (strategy) { await walk(survey.offset(-1,0,0)); p = find() }
+        if (!p) { await walk(survey); p = find() }
+      }
       requireThat(p, 'no visible approved ' + name)
       if (bot.entity.position.distanceTo(p) > 2.5) await walk(p, 2)
       const b = visible(p, name), before = S.count(item)
@@ -298,7 +330,13 @@ function make(G, S, context) {
     if (available('cobblestone', root) < left.cobblestone) return gather('cobblestone')
     const deficit = mine ? 0 : left.glass - available('glass', root)
     if (deficit > 0) return glass(deficit)
-    return place(view.missing[0])
+    const first = view.missing[0]
+    if (strategy && first.pos.y === origin.y + 2) {
+      const ready = view.missing.filter(c => c.pos.y === first.pos.y && allowed(c.pos) &&
+        S.block(c.ref)?.boundingBox === 'block' && available(c.item, c.node) > 0).slice(0,4)
+      if (ready[0] === first) return place(choose('roof', ready, origin))
+    }
+    return place(first)
   }
   return step
 }

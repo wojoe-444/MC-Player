@@ -179,10 +179,11 @@ async function scheduled() {
 // and --ignore-world is refused). The report says, for the runs that count, the stage timings, and keeps unreachable fixtures and infrastructure errors apart from bot failures.
 // Dedicated, uncached development command. No world selector, overrides, campaigns
 // or comparison/scheduled entry point. Borrow dependencies via MC_OFFLINE_MODULES.
-async function projectRun() {
+async function projectRun(compare = false) {
   const PT = require('./lib/project-trial')
+  if (compare && argv.length !== 1) throw Error('project-compare accepts no overrides')
   if (argv.length > 3) throw Error('project accepts only a project and optional control')
-  const sc = PT.scenario(argv[1], argv[2])
+  const sc = !compare && PT.scenario(argv[1], argv[2])
   if (git('status', '--porcelain', '--untracked-files=normal')) throw Error('project requires a clean, committed checkout')
   const release = St.lock(bedDir)
   if (!release) throw Error('another offline bed run holds the lock')
@@ -195,6 +196,20 @@ async function projectRun() {
     const world = Wd.LEGACY_WORLD, bot = 'ozo', botRandom = 7
     const profile = { ...M.profileInfo(codeDir, bot), flags: PT.FLAGS,
       effective: PT.profile(JSON.parse(fs.readFileSync(path.join(codeDir,'bots',bot,'profile.json')))) }
+    if (compare) {
+      const PC = require('./lib/project-comparison')
+      const dir = path.join(bedDir,'project-compare-' + crypto.randomUUID())
+      const design = PC.plan({ commit, profile, deps: M.depsInfo({ codeDir, ...e }),
+        bedVersion: VERSION + '-' + ['project-trial','project-comparison','runner'].map(f => M.fileSha(require.resolve('./lib/' + f))).join('-') })
+      console.log('Development comparison ' + dir)
+      const out = await PC.run(design, dir, async ({ root, mode, manifest }) => {
+        const guard = await G.preflight({ bedDir })
+        if (!guard.ok) return { manifest, id: manifest.runKey, commit, scenario: manifest.conditions.scenario, aborted: guard.reason, outcome: 'aborted' }
+        return runScenario({ sc: PT.scenario(root,mode), codeDir, commit, bedDir, ...e, log, world, manifest, botRandom, bot })
+      })
+      console.log(JSON.stringify({ report: path.join(dir,'report.json'), summaries: out.summaries, reasons: out.reasons }))
+      return Object.values(out.summaries).every(a => a.complete) ? 0 : 2
+    }
     const cond = M.conditions({ sc, world, plan: Fx.plan(sc,world), timeLimitSec: sc.minutes * 60 })
     cond.project = { version: 1, mode: sc.projectTrial.mode, budgetUSD: 0, permit: sc.projectTrial.permit }
     const manifest = M.runManifest({ cond, code: { commit, label: 'HEAD' }, profile, world, botRandom, fresh: true,
@@ -357,6 +372,7 @@ async function status() {
     if (cmd === 'list') { for (const s of opt('suite') ? pickScenarios() : scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
     if (cmd === 'curriculum') { curriculumCmd(); process.exit(0) }
     if (cmd === 'run') process.exit(await manualRun())
+    if (cmd === 'project-compare') process.exit(await projectRun(true))
     if (cmd === 'project') process.exit(await projectRun())
     if (cmd === 'compare') {
       const candidate = opt('candidate-dir') ? { dir: opt('candidate-dir') } : opt('candidate') ? { commit: opt('candidate') } : null

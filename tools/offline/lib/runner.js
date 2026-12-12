@@ -82,6 +82,7 @@ async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
   const trial = sc.projectTrial, PT = trial && require('./project-trial')
   if (trial) PT.validate(o)
+  if (trial && o.manifest.profile?.flags?.OFFLINE_PROJECT_ARM) require('./project-comparison').validate(o)
   const monitor = trial && PT.monitor(trial)
   const roster = Ag.roster(o.bots && o.bots.length ? o.bots : [o.bot || 'ozo']), many = roster.length > 1, camp = o.campaign || null
   if (many && !camp) throw new Error('two agents play only in a campaign (bed.js campaign create NAME --bot ozo,smeo)')
@@ -184,6 +185,12 @@ async function runScenario(o) {
       base.project = monitor.data
       base.project.setup = PT.prepare(trial, runDir, envs.ozo)
       base.project.lifecycle = lifecycle
+      const arm = manifest.profile?.flags?.OFFLINE_PROJECT_ARM
+      if (arm) {
+        envs.ozo.OFFLINE_PROJECT_ARM = arm
+        base.project.modelEnabled = arm === 'model'
+        base.project.provider = arm === 'model' ? 'fake-last-v1' : 'none'
+      }
     }
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
@@ -256,6 +263,11 @@ async function runScenario(o) {
     await sleep(500)
     if (boardOn) { Bd.settle(boardDir); boardAtStop = Bd.summarize(boardDir) }          // a bot killed while it held the board's lock leaves the lock behind: gone with its owner
     await srv.stop(); srv = null
+    if (trial && envs.ozo.OFFLINE_PROJECT_ARM) {
+      const file = path.join(A[0].stateDir,'project-decisions.jsonl')
+      base.project.strategy = require('./project-comparison').evidence(file, envs.ozo.OFFLINE_PROJECT_ARM)
+      if (fs.existsSync(file)) fs.copyFileSync(file,path.join(runDir,'project-decisions.jsonl'))
+    }
     if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted', ...(many ? { lifecycle } : {}) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
     // ---- judge, from the saved world, the server's stats and each bot's own records
