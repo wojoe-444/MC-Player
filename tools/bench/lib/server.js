@@ -34,7 +34,7 @@ const PROPS = (o) => [
 // dir: the server folder (world/ inside it). Starts, waits for "Done", returns { rcon, stop, log }.
 // Options used by tools/offline (each defaults to the bench's old behaviour): java (the java(w) executable; default javaw/java on PATH), serverIp, generatorSettings,
 // motd, xmx, and jarInPlace (run the jar where it is instead of copying 58 MB into every folder; the bundler unpacks its libraries once, into bundlerDir).
-async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false, java = null, serverIp = null, generatorSettings = null, motd = null, xmx = '1G', jarInPlace = false, bundlerDir = null }) {
+async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false, java = null, serverIp = null, generatorSettings = null, motd = null, xmx = '1G', jarInPlace = false, bundlerDir = null, onChild = null }) {
   fs.mkdirSync(dir, { recursive: true })
   const others = readRegistry().filter(e => alive(e.pid) && path.resolve(e.dir) !== path.resolve(dir))
   if (others.length && !force) throw new Error(`another trial server is running (pid ${others[0].pid} in ${others[0].dir}); stop it first`)
@@ -46,7 +46,7 @@ async function start({ jar, dir, port, rconPort, seed, difficulty, structures = 
   fs.rmSync(path.join(dir, 'logs'), { recursive: true, force: true })
   const out = fs.openSync(path.join(dir, 'server.log'), 'w')
   const child = spawn(java || (process.platform === 'win32' ? 'javaw' : 'java'), ['-Xmx' + xmx, '-XX:ActiveProcessorCount=2', '-XX:+UseSerialGC', ...(bundlerDir ? ['-DbundlerRepoDir=' + bundlerDir] : []), '-jar', jarInPlace ? jar : 'server.jar', 'nogui'], { cwd: dir, detached: process.platform !== 'win32', stdio: ['ignore', out, out], windowsHide: true })   // javaw and no 'detached' on Windows: no console window ever opens; the output goes to server.log
-  child.unref()
+  if (onChild) { fs.closeSync(out); onChild(child) } else child.unref()
   try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL) } catch {}
   fs.writeFileSync(path.join(dir, 'server.pid'), String(child.pid))
   writeRegistry(readRegistry().filter(e => alive(e.pid)).concat([{ dir: path.resolve(dir), pid: child.pid }]))
@@ -55,19 +55,23 @@ async function start({ jar, dir, port, rconPort, seed, difficulty, structures = 
   let watchdog = null
   const stop = async () => {
     clearTimeout(watchdog)
-    if (!alive(child.pid)) return
+    const running = () => onChild ? child.exitCode == null && child.signalCode == null && !!child.pid : alive(child.pid)
+    if (!running()) return
     try { const c = await rcon.connect({ port: rconPort, password: rconPassword, timeoutMs: 4000 }); await c.cmd('save-all flush').catch(() => {}); await c.cmd('stop').catch(() => {}); c.close() } catch {}
-    for (let i = 0; i < 40 && alive(child.pid); i++) await sleep(500)      // a clean stop writes the world
-    if (alive(child.pid)) { try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F']); else process.kill(child.pid, 'SIGTERM') } catch {} }
+    for (let i = 0; i < 40 && running(); i++) await sleep(500)      // a clean stop writes the world
+    if (onChild && running()) child.kill('SIGKILL')
+    else if (!onChild && running()) { try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F']); else process.kill(child.pid, 'SIGTERM') } catch {} }
     writeRegistry(readRegistry().filter(e => e.pid !== child.pid))
   }
   if (minutes > 0) { watchdog = setTimeout(() => { stop() }, minutes * 60000); if (watchdog.unref) watchdog.unref() }
   for (let i = 0; i < 240; i++) {
     await sleep(500)
+    if (onChild && (!child.pid || child.exitCode != null || child.signalCode != null)) throw new Error('server exited, see ' + logPath)
     if (/Done \(/.test(log())) {
       // "Done" can be logged a moment before the RCON listener is up
       let lastErr = null
       for (let k = 0; k < 40; k++) {
+        if (onChild && (child.exitCode != null || child.signalCode != null)) break
         try { const c = await rcon.connect({ port: rconPort, password: rconPassword, timeoutMs: 180000 }); return { rcon: c, stop, log, pid: child.pid, dir } } catch (e) { lastErr = e; await sleep(500) }
       }
       await stop(); throw new Error('rcon did not come up: ' + (lastErr && lastErr.message))
