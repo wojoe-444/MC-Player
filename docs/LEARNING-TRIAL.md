@@ -2,6 +2,10 @@
 
 **Preregistration and executable protocol, no field results.** Zero Minecraft days, zero observed pairs, no engineering repeat and no effect estimate. The synthetic tests exercise the recorder and failure paths. They say nothing about player performance. This is a development experiment under #439. It does not close #470 or establish that #453 or #465 passed.
 
+## Protocol version
+
+`settled-base-learning-v2` changes probe eligibility and retires ambitions as a score after [audit findings F1, F4 and F5](AUDIT-SETTLEMENT-LEARNING.md). Start a separate study for v2. Keep v1 ledgers, checkpoints, reports and their original frozen checkout together. Use that checkout to inspect v1. The policy check rejects v1 ledgers under v2, including for report and resume. Do not relabel, rewrite or pool them. Gametime alone cannot reconstruct the missing daylight observations.
+
 ## Field card (PowerShell, from a clean committed checkout)
 
 These first two commands are offline and need no bed.
@@ -9,7 +13,8 @@ These first two commands are offline and need no bed.
 ```powershell
 $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node tools/offline/learning.js design
-node --test test/offline.learning.test.js test/offline.experience-route.test.js
+node --test --test-concurrency=1 test/offline.learning.test.js test/offline.experience-route.test.js
+node --test --test-concurrency=1 --test-name-pattern='(CONTROL|REGRESSION) L' test/offline.audit-cooperation-learning.test.js
 ```
 
 Only after the bed is released, review the fixture, code and permissions. Use an already provisioned default offline bed, Java 21, 1.21.6 jar and trusted local dependencies. Close Minecraft and live play. Reserve up to 30 GiB plus 6,000 MiB free. No scheduler, live world, held-out set, account token, model key or services are needed. Do not use an external driver, give advice or inject commands. The solo sandbox authorizes ordinary autonomous survival and home work in the work zone. Keep the bot's own choices, free time, safety checks, property and permission limits. No agreement with another player is a treatment variable.
@@ -42,6 +47,12 @@ A stop file persists until explicit resume. During play it is checked at RCON bo
 * After each block both clients exit. Both keep their own whole world including inventory, equipment, position, stats, terrain, containers and builds. Retained restores every byte of brain/state including world observations, routes, costs, episodes, goals, mission state, interests, campaign-shared files and logs. Reset replaces the whole folder with first-life profile.json, zone.json, goals.json and strategy.md **before every block**, including probes. Both receive the same empty shared directory if absent. No other runtime files carry over. Thus this is five-day forgetting of all private state, including operational context. A specific memory module cannot take sole credit. Both can relearn within blocks and infer history from physical evidence.
 * After days 25, 50, 75 and 100 replay **two disposable copies of that retained checkpoint** for 6,000 ticks each, seed 471000 plus day, alternating first arm by probe index. Only private state differs. Neither probe feeds either campaign. This conditions on retained terrain, which may favor familiarity. World and state hashes are checked on installation, the map must match the world and player, and RCON must verify the bag, position, survival mode and continuing clock. A live start discrepancy between probe arms or absent memory contrast disqualifies the pair. Same save bytes do not ensure identical random updates or startup delay. Keep clock records with the result.
 
+### Probe clocks
+
+While frozen before play, record gametime (`zero`), day number and daytime separately. Each arm must start 0–600 ticks after the same saved gametime. The starts must be on the same day, at most **20 ticks apart**, with the same signed difference in daytime as in gametime. Missing or invalid clock readings disqualify the pair.
+
+Both starts must fall in the same phase. Apply the same test at the projected 6,000-tick endpoints, including day rollover. Phase starts in ticks are 0, 1800, 2000, 9001, 11500, 12000, 12542, 12700, 13000, 22000, 23000, 23301 and 23460. These cover dawn, leisure, work, dusk, sleep and night safety windows. This screen cannot equalize every action deadline, random update or sampling overshoot. Project without sleep so an arm's subsequent choice to sleep cannot decide eligibility. Keep both arm observations for a disqualified pair, mark it confounded and leave all probe deltas null. Do not rerun to improve coverage.
+
 ## Limits and interruption
 
 49 scheduled sessions including origin and probes, maximum 54 attempts, 120 reserved server hours including failed attempts. Active limits are 7,500 seconds per block and 480 per probe. The session deadline adds 240 seconds for setup and shutdown, with 180 + 240 seconds for origin. The deadline initiates cleanup, which can take longer. One server at a time with 1 GiB Java heap and two active processors, one bot, zero paid calls. The default bed lock, registry, resource/port checks, localhost binding and 30-second live guard apply. Disk checks sample usage and cannot guarantee a hard quota. Budget, guard, lost observations, unclean server stop or invalid save prevent advancement.
@@ -58,7 +69,9 @@ Report every five-day point and every probe, including attempts, skips, ticks, c
 | Independence | Fraction of unassisted samples with health at least 16 and food at least 14 | Measures self-maintenance. Idleness can score well. |
 | Navigation | Returns within five blocks of home (3,64,3) per observed excursion reaching 16 blocks | Three-dimensional sampled distance, no route optimality or intent claim. |
 | Recovery | Episodes at or below 10 health followed by at least 18, divided by episodes | Unresolved episodes count against recovery. Death ends play. |
-| Ambitions | Newly completed voluntary interest idea IDs per active day | Bot-reported revisits, not verified major construction. Missing interests give null. |
+| Ambitions (retired) | Both arm scores and all deltas are null in every window. The summary retains four planned windows, zero observations, zero ties and a null mean. | A first-life probe cannot ripen a revisit in 6,000 ticks. In longer blocks, forgetting lets the same work appear new again. |
+
+Keep `counts.ideas` as raw evidence only. It counts done IDs in the final interests record absent from that arm's starting done IDs. First life starts empty. A missing or unreadable final record or unknown retained baseline gives null. Zero means a measured absence of new IDs. Reset can show one and retained zero for the same repeated visit. The bounded interests queue can also evict IDs. These counts cannot establish world-wide novelty, physical completion or learning.
 
 Samples are roughly three seconds apart, faster near the boundary. Short events may be missed. Excursions and injuries start afresh in each window. Inspect raw traces, saved stats, interest records and logs alongside curves.
 
