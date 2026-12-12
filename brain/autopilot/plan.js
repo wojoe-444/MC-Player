@@ -1010,7 +1010,7 @@ module.exports = function plan(G, S, M, api, log) {
       // through the deep caves, and zombies killed the bot at y-8 (00:17)
       // (no nextGearCost stop here: with no shield it is 1, so the stop was already true and the trip rode down and up with nothing dug, flag-custom-shaft-round-trip.
       // The climb after the tunnel still banks the iron and goes up.)
-      const length = trip && shaft ? 12 : (st.mine?.path || []).length > 3 ? 32 : 20
+      let length = trip && shaft ? 12 : (st.mine?.path || []).length > 3 ? 32 : 20
       // Only the opt-in expedition keeps a bounded history. A completed
       // corridor is a last resort when there is no unworked safe heading.
       const history = trip && shaft ? (st.ironViews ||= []) : null
@@ -1019,13 +1019,35 @@ module.exports = function plan(G, S, M, api, log) {
       // "unworked" heading, even if the local return went unverified.
       const terminal = d => history?.some(r => r.level === level && r.dir === d && r.floor?.some(e => e.cut))
       const worked = d => terminal(d) || history?.some(r => r.level === level && r.dir === d && r.len >= length)
-      if (worked(st.mineDir)) {
+      const adaptive = history && process.env.AUTOPILOT_IRON_SEARCH === '1'
+      const verifiedFoot = () => {
+        const foot = v(...shaft.bottom), current = LD.shafts().find(r => r.id === shaft.id)
+        return current?.bottom && !current.digging && foot.equals(v(...current.bottom)) &&
+          current.entry?.every((n, i) => n === shaft.entry[i]) && current.wall?.every((n, i) => n === shaft.wall[i]) &&
+          LD.inColumn(shaft) && S.flo(bot.entity.position).equals(foot) && S.block(foot)?.name === 'ladder'
+      }
+      const propose = () => require('./iron-search').choose({
+        shaft, history, ladders: cnt('ladder'), now: Date.now(),
+        remaining: S.stepDeadline ? S.stepDeadline - Date.now() : Infinity,
+        headings: [0, 1, 2, 3].map(k => (st.mineDir + k) % 4).filter(d => !badHeading(d, v(...shaft.bottom)))
+      })
+      const search = adaptive && propose()
+      if (adaptive) {
+        if (search.dir != null) st.mineDir = search.dir
+        else if (shaft.bottom[1] - 8 < 4) return route.fail('no fresh safe heading at depth limit')
+      } else if (worked(st.mineDir)) {
         const choices = [0, 1, 2, 3].map(k => (st.mineDir + k) % 4).filter(d => !badHeading(d) && !terminal(d))
         if (!choices.length) return route.fail('no safe tunnel heading')
         st.mineDir = choices.find(d => !worked(d)) ?? choices[0]
       }
       let fresh = 0
-      const branch = async () => {
+      const branch = async (decision) => {
+        if (adaptive) {
+          if (!verifiedFoot() || badHeading(st.mineDir) || terminal(st.mineDir)) {
+            return { len: 0, mined: 0, reason: 'unverified-foot' }
+          }
+          length = decision.length
+        }
         const views = new Set(), ores = new Set()
         const onView = history ? (b, scan) => {
           const { x, y, z } = b.position, key = [x, y, z].join(',')
@@ -1046,14 +1068,21 @@ module.exports = function plan(G, S, M, api, log) {
             }
           }
           const seen = new Set(history.filter(r => r.level === level).flatMap(r => r.views))
-          if (result.len >= length && !worked(st.mineDir) && [...views].some(key => !seen.has(key))) fresh++
-          history.push({ level, dir: st.mineDir, len: result.len, reason: result.reason, views: [...views], ores: [...ores], floor: floor.events })
+          const novel = [...views].filter(key => !seen.has(key)).length
+          if (result.len >= length && !worked(st.mineDir) && novel) fresh++
+          const evidence = adaptive ? { at: Date.now(), y: shaft.bottom[1], pickup: trip.cargo, novel, decision } : {}
+          history.push({ level, dir: st.mineDir, len: result.len, reason: result.reason, views: [...views], ores: [...ores], floor: floor.events, ...evidence })
           if (history.length > 24) history.shift()
           G.save()
         }
         return result
       }
-      let t = await branch(), branches = 1
+      // A pickup may have ended the last fresh heading. Do not pay for
+      // another empty walk just to trigger the existing extension gate.
+      const exhausted = adaptive && search.dir == null
+      let t = exhausted ? { len: 0, mined: 0, reason: 'exhausted' } : await branch(search)
+      let branches = exhausted ? 0 : 1
+      if (t.reason === 'unverified-foot') return route.fail(t.reason)
       let empty = t.len >= length ? 1 : 0
       // One more heading before handing back to the picker. Only start from
       // the actual foot, never from wherever collecting drops left us.
@@ -1063,11 +1092,13 @@ module.exports = function plan(G, S, M, api, log) {
         if (!LD.inColumn(shaft)) await S.goto(new goals.GoalBlock(foot.x, foot.y, foot.z), { dig: false, escalate: false, ms: 20000, maxMs: 20000 })
         route.pickup(trip)
         if (!trip.cargo && LD.inColumn(shaft) && Math.floor(bot.entity.position.y) === foot.y && S.block(foot)?.name === 'ladder') {
-          const next = [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !worked(d) && !badHeading(d, foot))
+          const nextSearch = adaptive && propose()
+          const next = adaptive ? nextSearch.dir : [1, 2, 3].map(k => (st.mineDir + k) % 4).find(d => !worked(d) && !badHeading(d, foot))
           if (next != null) {
             note(`mine: empty branch ${st.mineDir} (${t.reason}), back at foot, trying ${next}`)
             st.mineDir = next
-            const other = await branch()
+            const other = await branch(nextSearch)
+            if (other.reason === 'unverified-foot') return route.fail(other.reason)
             branches++
             if (other.len >= length) empty++
             t = { ...other, len: t.len + other.len, mined: t.mined + other.mined }
@@ -1089,23 +1120,38 @@ module.exports = function plan(G, S, M, api, log) {
       if (ironUnits() > before) st.mineEmpty = 0
       else if (trip && shaft) st.mineEmpty = (st.mineEmpty || 0) + empty
       else if (t.len >= 16) st.mineEmpty = (st.mineEmpty || 0) + 1
+      if (adaptive) {
+        const next = propose()
+        if (next.dir == null) st.mineEmpty = Math.max(st.mineEmpty || 0, 2)
+        else if (next.stay) st.mineEmpty = 0
+        G.save()
+      }
       // not below y4: the deepslate caves under that killed the bot at y-8 (two skeleton arrows, 23:26), and iron is best around y16
       if ((st.mineEmpty || 0) >= 2 && st.mine && st.mine.ladder && st.mine.bottom && st.mine.bottom[1] - 8 >= 4) {
         if (trip && cnt('ladder') < 8) {
-          await LD.up(ladderShaft())
+          const up = await LD.up(ladderShaft())
+          if (adaptive && !up) return route.fail('blocked returning for ladders')
           route.mark(trip, 'prepare', 'need eight ladders before extending')
           return route.fail('short of ladders for extension')
         }
         const sh = LD.shafts().find(s => s.id === st.mine.shaft)
         if (sh) {
           const bb = v(...sh.bottom)
-          if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: trip ? 20000 : 90000, escalate: false })
+          if (adaptive) {
+            if (!LD.inColumn(shaft)) await S.goto(new goals.GoalBlock(bb.x, bb.y, bb.z), { dig: false, ms: 20000, maxMs: 20000, escalate: false })
+            route.pickup(trip)
+            if (trip.cargo) return route.exit(trip, shaft)
+            if (!verifiedFoot() || !bb.equals(v(...shaft.bottom)) || reserve() ||
+                S.freeSlots() <= 4 || cnt('torch') < 4 || bot.food <= 8 || bot.health < 14 || S.hostilesNear(8).length) {
+              return route.fail('extension foot, supplies or return unsafe')
+            }
+          } else if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: trip ? 20000 : 90000, escalate: false })
           if (S.dist(bb.offset(0.5, 0, 0.5)) < 2) {
             if (trip && sh.digging && sh.by !== bot.username) return route.fail('shaft in use by another player')
             // Two fresh, full misses: sample the next disjoint section
             // (two high, plus its own floor and ceiling). Keep the eight
             // ladder supply gate, depth limit and normal extension fallback.
-            const drop = fresh === 2 && ironUnits() === before ? 4 : 8
+            const drop = (fresh === 2 || (adaptive && propose().support > 0)) && ironUnits() === before ? 4 : 8
             const r = await LD.dig(bb, sh.bottom[1] - drop, { into: sh, expedition: !!trip })
             if (r?.bottom) {
               st.mine.bottom = r.bottom; st.mineEmpty = 0; G.save()
@@ -1135,7 +1181,7 @@ module.exports = function plan(G, S, M, api, log) {
         note('mine: dusk, heading home from the far mine (' + up + ')')
         if (h && S.skyVisible() !== null) await S.goto(new goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, ms: 120000 })
       }
-      if (trip && t.len === 0) return route.fail('tunnel blocked: ' + t.reason)
+      if (trip && t.len === 0 && !(exhausted && st.mine.bottom[1] < shaft.bottom[1])) return route.fail('tunnel blocked: ' + t.reason)
       return true } }
   ]
 
