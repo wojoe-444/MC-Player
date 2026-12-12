@@ -177,6 +177,34 @@ async function scheduled() {
 
 // a baseline: one commit (resolved to its sha and pinned: never a folder, never a moving ref), the chosen scenarios x worlds x repeats, with the client closed (the guard stays on,
 // and --ignore-world is refused). The report says, for the runs that count, the stage timings, and keeps unreachable fixtures and infrastructure errors apart from bot failures.
+// Dedicated, uncached development command. No world selector, overrides, campaigns
+// or comparison/scheduled entry point. Borrow dependencies via MC_OFFLINE_MODULES.
+async function projectRun() {
+  const PT = require('./lib/project-trial')
+  if (argv.length > 3) throw Error('project accepts only a project and optional control')
+  const sc = PT.scenario(argv[1], argv[2])
+  if (git('status', '--porcelain', '--untracked-files=normal')) throw Error('project requires a clean, committed checkout')
+  const release = St.lock(bedDir)
+  if (!release) throw Error('another offline bed run holds the lock')
+  try {
+    const e = await env()
+    if (!e.ok) throw Error('missing ' + e.missing.join(', '))
+    const pf = await G.preflight({ bedDir })
+    if (!pf.ok) throw Error(pf.reason)
+    const { dir: codeDir, sha: commit } = C.fromCommit(bedDir, REPO, 'HEAD')
+    const world = Wd.LEGACY_WORLD, bot = 'ozo', botRandom = 7
+    const profile = { ...M.profileInfo(codeDir, bot), flags: PT.FLAGS,
+      effective: PT.profile(JSON.parse(fs.readFileSync(path.join(codeDir,'bots',bot,'profile.json')))) }
+    const cond = M.conditions({ sc, world, plan: Fx.plan(sc,world), timeLimitSec: sc.minutes * 60 })
+    cond.project = { version: 1, mode: sc.projectTrial.mode, budgetUSD: 0, permit: sc.projectTrial.permit }
+    const manifest = M.runManifest({ cond, code: { commit, label: 'HEAD' }, profile, world, botRandom, fresh: true,
+      deps: M.depsInfo({ codeDir, ...e }), bedVersion: VERSION + '-' + M.fileSha(require.resolve('./lib/project-trial')) })
+    const r = await runScenario({ sc, codeDir, commit, bedDir, ...e, log, world, manifest, botRandom, bot })
+    console.log(JSON.stringify({ result: path.join(bedDir,'runs',r.id,'result.json'), outcome: r.outcome, failed: r.failed, error: r.error, aborted: r.aborted }))
+    return r.pass ? 0 : r.outcome === 'bot-failure' ? 1 : 2
+  } finally { release() }
+}
+
 async function manualRun() {
   const release = St.lock(bedDir)
   if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
@@ -329,6 +357,7 @@ async function status() {
     if (cmd === 'list') { for (const s of opt('suite') ? pickScenarios() : scenarios) console.log(`${s.name.padEnd(24)} ${String(s.minutes).padStart(2)} min  ${s.about}`); process.exit(0) }
     if (cmd === 'curriculum') { curriculumCmd(); process.exit(0) }
     if (cmd === 'run') process.exit(await manualRun())
+    if (cmd === 'project') process.exit(await projectRun())
     if (cmd === 'compare') {
       const candidate = opt('candidate-dir') ? { dir: opt('candidate-dir') } : opt('candidate') ? { commit: opt('candidate') } : null
       if (!candidate) throw new Error('compare needs --candidate REF or --candidate-dir PATH')

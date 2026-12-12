@@ -36,6 +36,7 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$)/i.test(k)) env[k] = v
+  delete env.OFFLINE_PROJECT_TRIAL
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
@@ -79,13 +80,19 @@ async function waitLoaded(rc, pts, ms = 60000) {
 //    worldUp / guardEveryMs (tests: the "is Walter's game up" probe and how often it runs; default guard.worldUp every 30 s) }
 async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
+  const trial = sc.projectTrial, PT = trial && require('./project-trial')
+  if (trial) PT.validate(o)
+  const monitor = trial && PT.monitor(trial)
   const roster = Ag.roster(o.bots && o.bots.length ? o.bots : [o.bot || 'ozo']), many = roster.length > 1, camp = o.campaign || null
   if (many && !camp) throw new Error('two agents play only in a campaign (bed.js campaign create NAME --bot ozo,smeo)')
   const worldUp = o.worldUp || G.worldUp, guardMs = o.guardEveryMs || 30000
-  const id = `${sc.name}-${stamp()}`, runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server')
+  const id = trial ? 'project-' + require('crypto').randomUUID() : `${sc.name}-${stamp()}`
+  const runDir = path.join(bedDir, 'runs', id), serverDir = path.join(bedDir, 'server')
   const folders = Ag.botFolders(runDir, roster)
   const A = roster.map(a => ({ ...a, botDir: folders[a.id], stateDir: Ag.stateDirOf(folders[a.id]) }))     // the agents of this run, each with its own folder
   const minutes = sc.minutes * (o.minutesScale || 1)
+  const checkpoint = () => readJson(path.join(A[0].stateDir, 'autopilot-projects.json'), null)
+  if (trial && fs.existsSync(runDir)) throw Error('project trial needs a fresh run directory')
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
   const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
@@ -118,7 +125,8 @@ async function runScenario(o) {
     let startCounts = null, startPillars = null, resumeCheck = null, stopReason = null, saved = null
     if (resumed) { startCounts = T.blockCounts(world, ...box); const w0 = W.blocks(world); startPillars = W.pillars(w0.at, box, { ground: SURF }); w0.close() }
     srv = await S.start({ jar: o.jar, java: o.java, dir: serverDir, port: ports.game, rconPort: ports.rcon, serverIp: '127.0.0.1', levelType: 'minecraft\\:flat', generatorSettings, structures: false,
-      difficulty: sc.difficulty || 'normal', motd: 'mc-player offline bed', minutes: minutes + 12, jarInPlace: true, bundlerDir: path.join(bedDir, 'bundler'), xmx: '1G', ...(camp ? { seed: wspec.seed } : {}) })
+      difficulty: sc.difficulty || 'normal', motd: 'mc-player offline bed', minutes: minutes + 12, jarInPlace: true, bundlerDir: path.join(bedDir, 'bundler'), xmx: '1G', ...(camp || trial ? { seed: wspec.seed } : {}),
+      ...(trial ? { onChild: child => { base.serverPid = child.pid } } : {}) })
     const rc = srv.rcon
     const c = async (cmd) => { const r = await rc.cmd(cmd); if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not/i.test(r)) log(`  ${sc.name}: "${cmd}" -> ${r.slice(0, 120)}`); return r }
     const [sx, sy, sz, syaw] = sc.start
@@ -142,11 +150,16 @@ async function runScenario(o) {
     await c('save-all flush')
     before = T.blockCounts(world, ...box)
     fx = Fx.verify(plan, before)
+    if (trial) {
+      const stage = W.blocks(world)
+      try { fx.problems.push(...PT.verifyStage(trial, stage.at)) } finally { stage.close() }
+      fx.ok = !fx.problems.length
+    }
     if (!fx.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid, the bot is not started: ${fx.problems.join('; ')}`); await srv.stop(); srv = null; cleanup(); return fixtureFail(fx.problems, { stage: 'world', ...fx }) }
     wb = W.blocks(world); pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     }
 
-    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id })
+    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id, omitJudge: !!trial })
     // no account, token or key file in any bot folder, whatever the checkout held (prepareBot leaves them out; this is the proof, before a bot starts)
     for (const a of A) { const s = Ag.findSecrets(a.botDir); if (s.length) throw new Error(`secret-looking file in the bot folder of ${a.id}: ${s.slice(0, 3).join(', ')}`) }
     // each bot's world memory (#448) is named by (world, player): the world is the campaign's, the player is the bot's profile name. What a resumed bot starts with is read here, before it runs.
@@ -167,9 +180,14 @@ async function runScenario(o) {
     }
     const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
     Ag.assertIsolated(envs, folders)
+    if (trial) {
+      base.project = monitor.data
+      base.project.setup = PT.prepare(trial, runDir, envs.ozo)
+      base.project.lifecycle = lifecycle
+    }
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
-      requests: () => camp ? camp.restartRequests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
+      requests: () => camp ? camp.restartRequests() : monitor ? monitor.requests() : [], ack: (r, out) => camp && camp.ackRestart(r, out) })
     const traceStart = Date.now()
     sup.startAll()
     const first = {}
@@ -198,6 +216,15 @@ async function runScenario(o) {
       await c(`tp ${a.username} ${sx} ${sy} ${sz} ${syaw || 0} 0`)
     }
     await c(`time set ${sc.time}`)
+    if (trial) {
+      const start = await sampleOnce(rc)
+      if (start?.pos?.length !== 3 || start.day !== sc.time || sc.items.some(([item,n]) => start.inv[item] !== n) ||
+          Object.keys(start.inv).length !== sc.items.length || start.pos.some((p,i) => p !== sc.start[i])) {
+        sup.stopAll(); await srv.stop(); srv = null; cleanup()
+        return fixtureFail(['player setup mismatch'], { stage: 'kit', ok: false, start })
+      }
+      base.project.start = start
+    }
     await c('tick unfreeze')
     }
     const t0 = Date.now(), end = t0 + minutes * 60000, after = resumed ? [] : [...(sc.after || [])]
@@ -205,7 +232,7 @@ async function runScenario(o) {
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
     let lastGuard = Date.now()
     while (Date.now() < end) {
-      await sleep(3000)
+      await sleep(trial ? 750 : 3000)
       const t = (Date.now() - t0) / 1000
       for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
       for (const a of A) {
@@ -214,6 +241,11 @@ async function runScenario(o) {
       }
       if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) { lastGuard = Date.now(); const w = worldUp({ bedDir }); if (w.up) { aborted = `Walter's world came up: ${w.reasons.join('; ')}`; break } }
       if (camp && !aborted) { const why = camp.stopRequested(); if (why) { stopReason = why; log(`  ${sc.name}: orderly stop (${why}); the checkpoint is next`); break } }
+      if (trial) {
+        if (Date.now() >= end) break
+        await monitor.sample(c, samplesBy.ozo.at(-1), Date.now() - t0, checkpoint())
+        if (monitor.data.completedMs) break
+      }
       for (const ev of sup.tick()) lifecycle.push({ ...ev, t: +((ev.at - t0) / 1000).toFixed(1) })        // a bot that exited starts again; a requested restart touches only the bot it names
       if (sup.allGone()) break
     }
@@ -258,7 +290,7 @@ async function runScenario(o) {
       const deaths = Math.max(0, ...samples.map(x => x.deaths || 0))
       const stall = Sc.stall(samples, steps, t0)
       const ctx = { samples, stats, flags, steps, loops, probes, multiplayer: many, placed: many ? {} : placed, newPillars, deaths, stallPct: stall.pct, world: plan }
-      const checks = resumed ? [] : sc.judge(ctx)                       // the scenario's checks are about its own start: a resumed life is recorded, not judged by them
+      const checks = resumed ? [] : trial ? PT.judge(trial, monitor.data, ctx, world, checkpoint(), lifecycle) : sc.judge(ctx)
       const stg = Stg.stageTimes(sc, ctx), stepSec = Stg.stepSeconds(steps, t0, t0 + seconds * 1000)
       const bench = BSc.analyze({ samples, seconds, stats, placedDelta: ctx.placed, deathLog: [] })
       const extra = { stall, restarts: rep[a.id].restarts, points: bench.points, milestones: Object.fromEntries(Object.entries(bench.milestones).filter(([, m]) => m.done).map(([k, m]) => [k, m.t])), steps: steps.length,

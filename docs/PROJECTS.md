@@ -207,29 +207,31 @@ The permit authorizes exact surface blocks, stations and storage. A survey point
 
 A fresh cell comparison supplies per-material counts. Occupied cells stop work. Unloaded cells give no credit. After construction the bot enters the shelter. The view test checks pitch, a ray to the glass overhead and clear loaded air to the world ceiling. Storage requires one free raw iron and checks the bag decrement and chest increment on reopen. Only samples from an active inspection accrue time. A restart or a gap over two seconds breaks the interval. Inspect `bot._ap.G.projects.status().receipt` for the latest use, position, evidence and eligible milliseconds. A saved deposit is checked again on resume. A crash between a server transfer and its first checkpoint can still require reconciliation.
 
-### Isolated bed reproduction, pending
+### Guarded development runs for #456 and #460
 
-Use the [guarded offline bed](../tools/offline/README.md) when free. This is a manual development scenario recipe. No scenario is registered with the evaluator.
+From a clean committed checkout with the [offline bed](../tools/offline/README.md) already set up, close the client and wait for the bed to be free. On a worktree without installed dependencies, point the bed at the borrowed modules. Each command runs **one** disposable trial.
 
-1. Use a disposable localhost-only 1.21.6 flat development world, legacy seed 7, fresh isolated state, profile `solo` with hillclimber role and explicit world ID `trial456`. Set both `AUTOPILOT_PROJECTS=on` and `AUTOPILOT_PROJECT_EXECUTE=on` for that child only. Keep the ordinary survival and sleep rules. Supply a separate established home, bed, survival kit, food and usable pickaxes. Start in daylight. Keep the approved plots outside protected home areas.
-2. In the bed setup prepare level solid ground at y=63, clear space above it, and an unobstructed approach from negative z. Use site [0,64,0]. The observatory occupies 5 by 6 blocks toward positive x and z, three high. Provide an adjacent solid face at [2,66,6] for the first canopy placement. Put an empty dedicated furnace at [-2,64,1]. Prepare exposed surface materials on the same flat ground, with no unsupported sand. The following setup code generates the exact permit and patch coordinates. Place the listed blocks during fixture setup and write the JSON to the isolated player state as `project-solo.json`. Reserve the patch centres as walkable survey points.
-
-```js
-const permit = { status: 'granted', project: 'observatory', world: 'trial456', player: 'solo',
-  dimension: 'overworld', site: [0,64,0], furnace: [-2,64,1], sources: {}, survey: {} }
-for (const [name, n, x] of [['sand',12,10], ['oak_log',4,16], ['stone',40,23], ['coal_ore',2,32]]) {
-  const list = permit.sources[name] = []
-  permit.survey[name] = [x,64,0]
-  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
-    if ((dx || dz) && dx*dx + dz*dz <= 13 && list.length < n) list.push([x+dx,64,dz])
-  }
-}
+```powershell
+$env:MC_OFFLINE_MODULES = 'C:/Users/walte/Downloads/MC-Player/node_modules'
+$env:MC_OFFLINE_VENDOR_MODULES = 'C:/Users/walte/Downloads/MC-Player/vendor/node_modules'
+node tools/offline/bed.js project observatory stocked
+node tools/offline/bed.js project mining-base restart
+node tools/offline/bed.js project observatory shortage
+node tools/offline/bed.js project mining-base detour
 ```
 
-3. In the isolated bot's eval channel use `const X = bot._ap.G.projects`, then `X.begin('observatory', { physical: true, site: [0,64,0] })`. Confirm the step waits until `X.grant('observatory','build-observatory','fixture')`. Let the picker work. Restart the isolated child with the same state and world after furnace loading and again mid-roof. Check 40 cobblestone, 8 oak planks and 12 glass placed once each. An opaque block at [2,90,2] should produce a broken verdict. Remove it through the fixture and expect a clear view and at least 10000 eligible ms. Record the actual commit, seed, profile, step logs, receipt, setbacks and elapsed time.
-4. For a second fresh run use project `mining-base`, a 4 by 4 plot, backing at [2,66,4], `permit.table = [-2,64,2]` with a crafting table there and `permit.storage = [1,64,2]` authorizing only that new chest. Supply one raw iron. Begin with the same physical option and grant both `build-mining-base` and `build-storage-room`. Expect 20 cobblestone, 8 installed planks, one chest crafted from another 8 planks and an ore increase of one.
+Either project accepts any one control. Omitting the control selects `stocked`. No project is in a default, scheduled, comparison, campaign or held-out suite. This command takes no flags. It uses the shared lock, preflight, loopback server, periodic live-game guard, pinned HEAD archive and fresh run folder. Exit 0 means pass, 1 means gameplay failure and 2 means unavailable, aborted or invalid. Reruns do not use the result cache.
+
+* The 15-minute clock starts after staging. Legacy flat seed 7, bot random seed 7, clear fixed noon, no mob spawning. The normal survival, sleep, cooldown and free-time checks remain. The Ozo offline account uses an isolated hillclimber profile named `solo`. Model planning, model briefs and proposals are off. The declared spend ceiling is $0. The developer focus offers the approved step through the real picker's focus logic. This measures a chosen project, not spontaneous selection.
+* An established lit shelter at the west end keeps the shelter job from consuming the exact kit. The observatory starts with 40 cobblestone, two logs, 12 sand and two coal for a dedicated furnace. Its 60 placements include 12 glass and eight planks. The mining base starts with 20 cobblestone, four logs and one raw iron. A dedicated table serves the chest recipe. Of 16 crafted planks, eight are installed and eight go into the one chest, for 29 placements total.
+* `shortage` removes all logs from the kit and permits just the required exposed logs at the survey patch. `detour` blocks the straight route after movement begins, with space around both ends. The judge requires a subsequent crossing and the intact barrier. `restart` asks the supervisor to restart the child once after the first roof block is present and before a corner wall is built. The world, account and state survive. The judge requires new supervisor and brain PIDs, subsequent samples and completion. A missed intervention cannot pass.
+* The runner creates the graph and scoped approvals through the normal template and graph library, tied to a fresh offline identity and exact plot. No eval command, answer key, future intervention or score goes to the bot. The kit, plot, backing, stations, home and patch are checked before play. The server save supplies the exact shell, required air cells, sky column or single stored ore. Server stats check crafting, placement quantities and mining. A step log and matching completion receipt with at least ten eligible seconds are required. Independent 750 ms samples must span at least eight seconds inside with the ore present or the player looking up through the glass. This allows for sampling at both ends. Gaps over two seconds break the observed interval. Changing the bot process resets the measured duration. Restart trials count only the replacement bot. Death, high-severity flags or unexpected mining fail the run. These checks do not detect every possible rule breach.
+
+The command prints the result path. Keep the manifest, result (including setup, intervention, lifecycle, use times and checks), samples, steps, decisions, flags and logs together. Commit, fixture hash, version, effective profile, seeds, dependencies and budget identify the run. Development controls are not a matched strategy comparison. No server, held-out, confidence, cost-per-success or model improvement result is established here.
 
 ### Evidence and lessons
+
+Guarded trial development on 6438e0f with Node 22.23.5 on Windows adds two full picker simulations with the staged profile, kit, timber shortage, competing jobs and reload. The runner integration tests substitute RCON, process handles and saves. They exercise setup, intervention, cleanup and negative scoring controls. Run `node --test test/project.solo.test.js test/offline.project-trial.test.js`. No server was started for these tests. Real movement, packet timing, saved statistics and guard behavior during a Minecraft run still need a free bed.
 
 On base 056aacf, Node 22 on Windows, the deterministic solo v1 tests use no seed, network, model calls or server. Run `node --test test/project.solo.test.js` with the checkout dependencies available. The six tests use the real picker, plan registration, graph, recipes and Prismarine raycaster. Movement, block updates, inventory, furnace timing and container transactions are simulated. Other chores are marked satisfied except when testing preemption. The focused project, forward, memory, scheduler and whimsy suites passed 143 tests with zero skipped. No bed or held-out runs were attempted. Real navigation, drops, packet timing, contention with other chores and sustained operation remain unverified.
 
