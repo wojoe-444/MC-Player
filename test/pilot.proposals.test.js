@@ -331,7 +331,8 @@ test('caps: the ledger survives a restart, so a restart does not give the day\'s
   assert.equal(b.request('event', { trigger: 'death', key: 'z', facts: FACTS() }).reason, 'cap-calls-day')
   fs.writeFileSync(path.join(a.dir, 'proposals-ledger.json'), '{ not json')
   const c = createProposals({ provider: {}, now: () => a.clock.t, enabled: () => true, ledgerFile: path.join(a.dir, 'proposals-ledger.json') })
-  assert.equal(c.status().usage.callsToday, 0, 'a corrupt ledger starts empty rather than throwing (documented gap: that resets the day)')
+  assert.equal(c.status().usage.ledgerBlocked, true)
+  assert.equal(c.request('event', { trigger: 'death', key: 'z', facts: FACTS() }).reason, 'ledger-unavailable')
 })
 
 test('caps: a real usage report replaces the estimate; the day\'s spend never goes below zero', async () => {
@@ -449,4 +450,17 @@ test('wiring: autopilot/index.js loads advise.js last and hot-reloads it; think.
   assert.match(th, /G\.advisor && G\.advisor\.onEvent\('danger'/); assert.match(th, /G\.advisor && G\.advisor\.onEvent\('stall'/); assert.match(th, /proposals: G\.advisor \? G\.advisor\.status\(\)/)
   for (const f of ['advise.js', 'think.js', 'index.js']) new (require('vm').Script)(fs.readFileSync(path.join(root, f), 'utf8'), { filename: f })
   const D = require('../tools/deployer'); assert.equal(D.classify(['brain/autopilot/advise.js']).action, 'reload', 'a change to advise.js is hot-reloaded like the other autopilot files')
+})
+
+test('hourly limits survive midnight and a failed budget write prevents dispatch', async () => {
+  const r = rig({ config: { maxCallsPerHour: 1 } })
+  r.clock.t = Date.parse('2026-12-11T23:59:30Z')
+  await ask(r).done
+  r.clock.t += 60000
+  assert.equal(r.P.status().usage.callsToday, 0)
+  assert.equal(ask(r).reason, 'cap-calls-hour')
+  const b = rig()
+  fs.mkdirSync(path.join(b.dir, 'proposals-ledger.json.tmp'))
+  assert.equal(ask(b).reason, 'ledger-unavailable')
+  assert.equal(b.calls.length, 0)
 })

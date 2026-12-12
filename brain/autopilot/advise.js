@@ -72,7 +72,7 @@ module.exports = function makeAdvisor(G, S, api, log, deps = {}) {
   const lessonsFile = () => api.statePath('lessons.md')
   const readLessons = (n) => { try { return fs.readFileSync(lessonsFile(), 'utf8').split(/\r?\n/).filter(l => l.trim() && !/^# /.test(l)).slice(-n).map(l => l.slice(0, 300)) } catch { return [] } }
   // who can run an event proposal: think.js's runAction (its gates, kit rules and danger reflex stay in force), or a test's own. No executor = no question asked (nothing to spend money on).
-  const executor = () => deps.exec || (bot._ap && bot._ap.T && bot._ap.T.runAction) || null
+  const executor = () => deps.exec || (bot._ap && !bot._ap.thinkOff && bot._ap.T && bot._ap.T.enabled !== false && bot._ap.T.runAction) || null
 
   // ---------------------------------------------------------------- asking
   function ask(kind, trigger, key, extra = {}) {

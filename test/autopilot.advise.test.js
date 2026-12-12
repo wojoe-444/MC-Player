@@ -288,3 +288,10 @@ test('with the real step picker: a model that never answers changes nothing abou
   assert.ok(plain.runs.includes('eat') && plain.runs.includes('whimsy'), 'survival and free time ran: ' + plain.runs.slice(0, 8).join())
   assert.equal(withAdv.called >= 1, true); assert.equal(withAdv.inflight, 1, 'the call was still out, and the bot never waited for it')
 })
+
+test('a disabled planner left over from a reload cannot request an event', async () => {
+  const r = rig({ noExec: true, answers: { event: EAT } })
+  r.bot._ap = { thinkOff: true, T: { runAction: async () => assert.fail('disabled planner ran') } }
+  r.respawn(); await r.step(); await r.P.idle()
+  assert.equal(r.P.status().stats.byKind.event?.requested || 0, 0)
+})

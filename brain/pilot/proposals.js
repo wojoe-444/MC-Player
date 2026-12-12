@@ -84,17 +84,24 @@ function createProposals(opts = {}) {
   }
 
   // ------------------------------------------------------------------ the ledger (calls and money, per hour and per day, survives a restart)
+  let ledgerBlocked = false
   const loadLedger = () => {
     if (!ledgerFile) return
-    try { const j = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')); if (j && j.v === 1 && typeof j.day === 'string' && Number.isFinite(j.calls) && Number.isFinite(j.costUsd) && Array.isArray(j.stamps)) ledger = { v: 1, day: j.day, calls: j.calls, costUsd: j.costUsd, stamps: j.stamps.filter(Number.isFinite).slice(-400), byKind: j.byKind && typeof j.byKind === 'object' ? j.byKind : {} } } catch { /* none or unreadable: start empty (the day's cap then restarts, which is the safe side only for a corrupt file; documented) */ }
+    try {
+      const j = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'))
+      if (j?.v !== 1 || typeof j.day !== 'string' || day(Date.parse(j.day)) !== j.day ||
+          !Number.isSafeInteger(j.calls) || j.calls < 0 || !Number.isFinite(j.costUsd) || j.costUsd < 0 ||
+          !Array.isArray(j.stamps) || !j.stamps.every(Number.isFinite)) throw new Error('invalid proposal ledger')
+      ledger = { ...j, byKind: j.byKind || {} }
+    } catch (e) { if (e.code !== 'ENOENT') ledgerBlocked = true }
   }
   const saveLedger = () => {
-    if (!ledgerFile) return
-    try { fs.mkdirSync(path.dirname(ledgerFile), { recursive: true }); const tmp = ledgerFile + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(ledger)); fs.renameSync(tmp, ledgerFile) } catch { /* the in-memory ledger still holds */ }
+    if (!ledgerFile || ledgerBlocked) return
+    try { fs.mkdirSync(path.dirname(ledgerFile), { recursive: true }); const tmp = ledgerFile + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(ledger)); fs.renameSync(tmp, ledgerFile) } catch { ledgerBlocked = true }
   }
   const roll = () => {
     const t = now(), d = day(t)
-    if (ledger.day !== d) ledger = { v: 1, day: d, calls: 0, costUsd: 0, stamps: [], byKind: {} }
+    if (ledger.day < d) ledger = { v: 1, day: d, calls: 0, costUsd: 0, stamps: ledger.stamps, byKind: {} }
     ledger.stamps = ledger.stamps.filter(s => t - s < HOUR)
   }
   loadLedger()
@@ -122,6 +129,7 @@ function createProposals(opts = {}) {
       if (lastAsk != null && t - lastAsk < cfg.dedupMs[kind]) return fallback(kind, 'duplicate', { trigger, key, why: `asked ${Math.round((t - lastAsk) / 1000)} s ago` })
       if (lastStart[kind] != null && t - lastStart[kind] < cfg.minGapMs[kind]) return fallback(kind, 'gap', { trigger, key, why: `last ${kind} call ${Math.round((t - lastStart[kind]) / 1000)} s ago` })
       roll()
+      if (ledgerBlocked || ledger.day > day(now())) return fallback(kind, 'ledger-unavailable')
       if (ledger.calls >= cfg.maxCallsPerDay) return fallback(kind, 'cap-calls-day', { trigger, key })
       if (ledger.stamps.length >= cfg.maxCallsPerHour) return fallback(kind, 'cap-calls-hour', { trigger, key })
       const id = `${kind}-${++seq}`
@@ -131,6 +139,7 @@ function createProposals(opts = {}) {
       if (ledger.costUsd + est > cfg.maxCostUsdPerDay) return fallback(kind, 'cap-cost-day', { trigger, key, cost: est, spent: round6(ledger.costUsd) })
       // go: charge the estimate now (a call that never answers still cost something), reconcile when it settles
       ledger.calls++; ledger.stamps.push(t); ledger.costUsd = round6(ledger.costUsd + est); ledger.byKind[kind] = (ledger.byKind[kind] || 0) + 1; saveLedger()
+      if (ledgerBlocked) return fallback(kind, 'ledger-unavailable')
       asked.set(key, t); lastStart[kind] = t
       for (const [k, at] of asked) if (t - at > 24 * HOUR) asked.delete(k)
       const entry = { id, kind, trigger, key, basedOn: { ...o.facts }, at: t, est, steps: o.steps || [], day: o.day != null ? o.day : o.facts.day, prompt: p }
@@ -178,7 +187,7 @@ function createProposals(opts = {}) {
 
   // a charge of null keeps the estimate already taken; a number replaces it (0 = the call never reached the model)
   function fail(entry, reason, o = {}) {
-    if (o.charge === 0) { ledger.costUsd = Math.max(0, round6(ledger.costUsd - entry.est)); saveLedger() }
+    if (o.charge === 0 && ledger.day === day(entry.at)) { ledger.costUsd = Math.max(0, round6(ledger.costUsd - entry.est)); saveLedger() }
     if (!o.noBreaker) { breaker.fails++; if (breaker.fails >= cfg.breaker.failures) { breaker.openUntil = now() + cfg.breaker.cooldownMs; breaker.fails = 0; writeLog({ ev: 'breaker-open', until: new Date(breaker.openUntil).toISOString() }) } }
     fallback(entry.kind, reason, { id: entry.id, trigger: entry.trigger, ms: o.ms, why: o.why, action: o.action })
   }
@@ -187,7 +196,7 @@ function createProposals(opts = {}) {
     if (r.usage && Number.isFinite(r.usage.inTokens) && Number.isFinite(r.usage.outTokens)) actual = cost(r.usage.inTokens, r.usage.outTokens)
     else if (Number.isFinite(r.costUsd)) actual = round6(Math.max(0, r.costUsd))
     else if (typeof r.content === 'string') actual = Math.min(entry.est, cost(tokens(entry.prompt.system.length + entry.prompt.user.length), tokens(r.content.length)))
-    if (actual == null) return
+    if (actual == null || actual < 0 || !Number.isFinite(actual) || ledger.day !== day(entry.at)) return
     ledger.costUsd = Math.max(0, round6(ledger.costUsd - entry.est + actual)); entry.cost = actual; saveLedger()
   }
   function summarize(p) {
@@ -237,7 +246,7 @@ function createProposals(opts = {}) {
     return {
       enabled: enabled(), switchedOn: (() => { try { return !!switchOn() } catch { return false } })(), provider: !!provider, model: cfg.model,
       caps: { maxCallsPerHour: cfg.maxCallsPerHour, maxCallsPerDay: cfg.maxCallsPerDay, maxCostUsdPerCall: cfg.maxCostUsdPerCall, maxCostUsdPerDay: cfg.maxCostUsdPerDay, timeoutMs: { ...cfg.timeoutMs } },
-      usage: { day: ledger.day, callsToday: ledger.calls, callsThisHour: ledger.stamps.length, costUsdToday: round6(ledger.costUsd), byKind: { ...ledger.byKind } },
+      usage: { ledgerBlocked, day: ledger.day, callsToday: ledger.calls, callsThisHour: ledger.stamps.length, costUsdToday: round6(ledger.costUsd), byKind: { ...ledger.byKind } },
       breaker: { open: breaker.openUntil > now(), fails: breaker.fails }, inflight: inflight.size, ready: Object.keys(ready),
       stats: { ...stats, byReason: { ...stats.byReason }, byKind: JSON.parse(JSON.stringify(stats.byKind)) }, recent: recent.slice(-6),
     }
