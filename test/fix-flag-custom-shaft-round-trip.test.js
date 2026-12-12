@@ -829,3 +829,142 @@ test('446: completed pursue extension feeds iron the observed new foot without c
   assert.equal(trip.cargo, 1)
   assert.equal(trip.stage, 'deliver')
 })
+
+// Same registered foot and two dry walks. Only the previous pickup and
+// the opt-in differ. Movement and the observation stream are scripted.
+function searchRig(t, enabled = true) {
+  const r = expedition(t)
+  const old = process.env.AUTOPILOT_IRON_SEARCH
+  process.env.AUTOPILOT_IRON_SEARCH = enabled ? '1' : '0'
+  t.after(() => {
+    if (old == null) delete process.env.AUTOPILOT_IRON_SEARCH
+    else process.env.AUTOPILOT_IRON_SEARCH = old
+  })
+  const { G, S, bag, M, bot } = r
+  const shaft = M.LD.shafts()[0]
+  bag.ladder = 12
+  S.hostilesNear = () => []
+  const walks = [], drops = []
+  M.tunnel = async (dir, len, opts) => {
+    assert.ok(M.LD.inColumn(shaft))
+    assert.equal(opts.stop(), false)
+    walks.push([dir, len])
+    const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][dir]
+    for (let i = 1; i <= len; i++) {
+      opts.onView({ name: 'stone', position: new Vec3(i * dx, 57, i * dz) })
+    }
+    bot.entity.position = new Vec3(0.5 + dx * len, 55, 0.5 + dz * len)
+    return { len, mined: 0, reason: 'length' }
+  }
+  M.LD.dig = async (p, target, opts) => {
+    assert.equal(opts.into.id, shaft.id)
+    drops.push(target)
+    shaft.bottom = [0, target, 0]
+    bot.entity.position = new Vec3(0.5, target, 0.5)
+    return shaft
+  }
+  G.state.ironViews = [{ level: JSON.stringify(['shared', 0, 55, 0]), dir: 3, len: 4,
+    reason: 'stop', views: ['1,55,-4'], ores: ['1,55,-4'], at: Date.now(), y: 55, pickup: 1 }]
+  return { ...r, walks, drops, shaft }
+}
+
+for (const enabled of [false, true]) test('446: two misses after pickup, adaptive=' + enabled, async t => {
+  const { iron, G, walks, drops, trip } = searchRig(t, enabled)
+  assert.ok(await iron.run())
+  assert.deepEqual(walks, enabled ? [[1, 20], [2, 20]] : [[1, 12], [2, 12]])
+  assert.deepEqual(drops, enabled ? [] : [51])
+  if (enabled) {
+    assert.equal(G.state.ironViews.at(-1).novel, 20)
+    assert.equal(G.state.mineEmpty, 0)
+    assert.ok(await iron.run())
+    assert.deepEqual(walks.at(-1), [3, 20])
+    assert.deepEqual(drops, [51])
+  }
+  assert.equal(trip.delivered, 0)
+})
+
+test('446: dry samples without a pickup still explore deeper', async t => {
+  const { G, iron, walks, drops } = searchRig(t)
+  G.state.ironViews[0].pickup = 0
+  assert.ok(await iron.run())
+  assert.deepEqual(walks, [[1, 12], [2, 12]])
+  assert.deepEqual(drops, [51])
+})
+
+test('446: reload observed pickup, blocked return stays return and blocks new mining', async t => {
+  const { G, iron, bag, M, trip, dir, S } = searchRig(t)
+  G.state.ironViews = []
+  M.tunnel = async (d, len, opts) => {
+    assert.equal(len, 12)
+    opts.onView({ name: 'iron_ore', position: new Vec3(1, 55, 1) }, true)
+    bag.raw_iron++
+    opts.onPickup()
+    return { len: 1, mined: 1, reason: 'stop' }
+  }
+  M.LD.up = M.LD.repair = async () => false
+  assert.equal(await iron.run(), false)
+  assert.equal(trip.stage, 'return')
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-state.json')))
+  assert.equal(saved.ironViews[0].pickup, 1)
+  assert.equal(require('../brain/autopilot/iron-search').choose({
+    history: saved.ironViews, headings: [1, 2, 3], shaft: M.LD.shafts()[0],
+    now: Date.now(), remaining: 300000, ladders: 8
+  }).length, 20)
+  M.tunnel = () => assert.fail('never mine during blocked return')
+  S.freeSlots = () => 1
+  assert.equal(await iron.run(), false)
+  assert.equal(trip.delivered, 0)
+})
+
+test('446: opposite vertical distributions, stale sites, diminishing returns, supply and time cost', () => {
+  const { choose } = require('../brain/autopilot/iron-search')
+  const now = 2000000
+  const row = (y, pickup, at = now) => ({ level: JSON.stringify(['mine', -5, y, 6]), y, at,
+    dir: 1, len: 12, novel: 45, reason: pickup ? 'stop' : 'length', pickup, ores: pickup ? ['-4,' + y + ',6'] : [] })
+  const rank = (y, history, opts = {}) => choose({ shaft: { id: 'mine', bottom: [-5, y, 6], entry: [-5, 75, 6] },
+    history, now, headings: [1, 2, 3], ladders: 8, remaining: 300000, ...opts })
+  for (const [rich, poor] of [[60, 28], [28, 60]]) {
+    const history = [row(rich, 2), row(poor, 0)]
+    assert.equal(rank(rich, history).length, 20)
+    assert.equal(rank(poor, history).length, 12)
+    assert.equal(rank(rich - 4, history).stay, true)
+    assert.equal(rank(rich, history, { remaining: 150000 }).length, 12)
+    assert.equal(rank(rich, [row(rich, 2, 0)]).support, 0)
+    assert.equal(rank(rich, [{ ...row(rich, 2), level: 'another' }]).support, 0)
+    assert.ok(rank(rich, [...history, row(rich, 0)]).value < rank(rich, history).value)
+    assert.equal(rank(poor, history, { ladders: 2 }).stay, true)
+    assert.equal(rank(rich, [{ ...row(rich, 2), floor: [{ cut: true }] }], { headings: [1] }).dir, undefined)
+  }
+})
+
+
+test('446: changed registry and blocked walk cannot start an extension', async t => {
+  const { G, S, M, iron, walks, drops, trip, shaft } = searchRig(t)
+  G.state.ironViews = []
+  const go = S.goto
+  S.goto = async (goal, opts) => {
+    if (walks.length < 2) return go(goal, opts)
+    assert.equal(opts.dig, false)
+    assert.equal(opts.escalate, false)
+    return { ok: false }
+  }
+  assert.equal(await iron.run(), false)
+  assert.deepEqual(drops, [])
+  assert.equal(trip.delivered, 0)
+  S.goto = go
+  M.LD.dig = () => assert.fail('pending shaft cannot be extended')
+  shaft.digging = true
+  shaft.by = 'someone-else'
+  assert.equal(await iron.run(), false)
+  assert.equal(walks.length, 2)
+})
+
+test('446: repeated exposed faces add no dry evidence, lower return cost favours local search', () => {
+  const { choose } = require('../brain/autopilot/iron-search')
+  const sample = { y: 40, at: 100, level: JSON.stringify(['mine', 0, 40, 0]), dir: 1, len: 12, reason: 'length', novel: 0 }
+  const rank = top => choose({ shaft: { id: 'mine', bottom: [0, 40, 0], entry: [0, top, 0] },
+    history: [sample], now: 101, headings: [1, 2, 3], ladders: 8, remaining: 300000 })
+  assert.equal(rank(60).dry, 0)
+  assert.ok(rank(60).value > rank(85).value)
+  assert.equal(rank(60).dir, 2)
+})

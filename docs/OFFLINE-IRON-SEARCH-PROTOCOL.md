@@ -1,0 +1,15 @@
+# Iron expedition search protocol on 82091f9
+
+Freeze before play. One development observation, compared descriptively with the [retained hour](OFFLINE-IRON-1AA6092-HOUR.md). Success requires 16 verified ingots in one expedition. Keep the scenario verdict separate. Do not combine roots, count excavations or inventory conversions, change the intervention during play, or infer a rate.
+
+## Decision
+
+Enable AUTOPILOT_IRON_SEARCH=1 with missions. Unset it to revert. Only use the registered ladder foot and existing safe straight headings. Never substitute an intermediate rung for a landing. Use the bot's last 24 branch records. Require a branch with both sighted iron and a raw pickup to infer productivity. This is evidence about the branch, not attribution to an individual block. A full walk with novel visible solids and no pickup is a dry sample. Score observations from this shaft within two four-block sections, discount by vertical distance and linearly expire after 30 minutes. Keep physical exclusions separate from yield. Prefer least walked headings, excluding completed, hazardous and cut lines.
+
+Discount pickup support by dry samples. Add 0.4 for a ladder shortage and subtract the climb in blocks divided by 120. With positive support, score above 0.15 and at least 180 seconds remaining, allow 20 blocks instead of 12. After two misses allow remaining fresh headings when score exceeds 0.05, extension supplies are short or depth is exhausted. Otherwise explore down. Use four rungs near observed productivity or after two fresh full misses, otherwise eight. Keep the eight-ladder and depth gates. Do not reset mission budgets. At most two branches per step. Floor recovery beyond its existing reach can decline and end a longer branch. Old corridors may cost walking time. This strategy cannot revisit an upper level once the shaft deepens.
+
+## Measurement
+
+Run one fresh kept dev-01 iron-shaft-round-trip baseline at scale 4 with the candidate commit, missions on, retry shadow and normal guards. Leave the scheduled slot clear. No reroll. Compare with the previous three checked ingots. Record the condition, run, profile, code and elapsed cost. At 15, 30, 45 and 60 minutes use the latest state and server observation at or before each boundary. Poll the isolated run for mission and branch changes because terminal history drops shipment counters. Reconcile per-root delivery with successful checked smelts. Report selected levels, requested and actual length, branch novelty (distinct visible solid positions), pickups, return failures, extension costs, stalls, deaths, pillars, flags and guard outcomes. Record gaps and missing observations.
+
+The paired real-step fixture gives the old planner a prior pickup followed by two full misses. It descends while a third heading still has new rock. The candidate uses that heading, then leaves. The dry control still descends. Swapping the productive and dry heights reverses preference. Saved observation reload, time, blocked return and ownership checks are covered. Targeted Node tests passed 235/235 before play.
