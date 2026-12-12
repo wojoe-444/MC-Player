@@ -178,12 +178,99 @@ module.exports = function ladder(bot, S, goals, v, log) {
     }
     return L.inColumn(sh)
   }
+  const movementContext = () => 'ctx' in S ? S.ctx : null
+  function freeToMove(ctx) {
+    S.check()
+    const api = bot._ap?.api, nav = api?.nav?.nav, safety = api?.safety?.status?.()
+    return movementContext() === ctx && !S.aborted?.() && !bot.pathfinder?.goal && !bot.pathfinder?.isMoving?.() &&
+      !nav?.current && !nav?.digDepth && !bot._combat?.engaged?.() && !bot._reflexes?.holder('body') &&
+      !(bot._breathBusyUntil > Date.now()) && !(bot._ap?.dangerUntil > Date.now()) &&
+      !safety?.recovering && !safety?.entombed && !safety?.wantEntomb && (!safety?.action || safety.action === 'none') &&
+      bot.heldItem?.name !== 'lava_bucket' && !(bot.health < 14 || bot.food <= 8) && !S.hostilesNear?.(8)?.length &&
+      !['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'].some(k => bot.controlState?.[k])
+  }
+
+  // A 50 ms sleep can span several catch-up ticks. Release on the first
+  // physics step, with a wall-clock fallback for pauses and cancellation.
+  async function pulse(slow) {
+    let active = true
+    const release = () => {
+      if (!active) return
+      active = false
+      bot.setControlState('forward', false)
+      if (slow) bot.setControlState('sneak', false)
+    }
+    try {
+      bot.prependOnceListener?.('physicsTick', release)
+      if (slow) bot.setControlState('sneak', true)
+      bot.setControlState('forward', true)
+      await S.wait(50)
+    } finally {
+      bot.off?.('physicsTick', release)
+      release()
+    }
+  }
+
+  const entryHazard = b => !b || S.isLiquid(b) || S.isWaterish(b) ||
+    /sculk|fire|magma|cactus|powder_snow|sweet_berry|wither_rose|dripstone/.test(b.name)
+  async function surface(sh, end, approach, ctx) {
+    const c = v(...sh.entry), [dx, dz] = sh.wall || [1, 0]
+    const aim = c.offset(0.5 - dx * 0.1, 1.6, 0.5 - dz * 0.1)
+    const safe = () => {
+      const p = bot.entity.position
+      if (Date.now() >= end || p.y < c.y || p.y >= c.y + 1 ||
+          (!approach && !L.inColumn(sh)) || Math.hypot(p.x - c.x - 0.5, p.z - c.z - 0.5) > 1.6) return false
+      const rung = c.offset(0, -1, 0)
+      if (approach && !L.inColumn(sh) && !safeLanding(p.floored())) return false
+      if (S.block(rung)?.name !== 'ladder' || !solid(rung.offset(dx, 0, dz)) || liquidNear(rung) ||
+          !passable(c) || !passable(c.offset(0, 1, 0))) return false
+      for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) {
+        if (entryHazard(S.block(c.offset(x, y, z)))) return false
+      }
+      return true
+    }
+    let pulses = 0
+    for (let i = 0; i < 50 && Date.now() < end; i++) {
+      if (!freeToMove(ctx)) return false
+      const p = bot.entity.position
+      if (approach && L.inColumn(sh)) return true
+      if (p.y < c.y) return L.inColumn(sh) && S.block(p.floored())?.name === 'ladder'
+      if (!safe()) return false
+      const d = Math.hypot(aim.x - p.x, aim.z - p.z)
+      const u = bot.entity.velocity
+      // Coast toward the opening, but counter outward momentum immediately.
+      if (d < 0.04 || (u && (aim.x - p.x) * u.x + (aim.z - p.z) * u.z > d * 0.025)) {
+        await S.wait(50)
+        continue
+      }
+      const from = p.clone()
+      await bot.lookAt(aim, true)
+      if (!freeToMove(ctx) || !safe()) return false
+      if (from.distanceTo(bot.entity.position) > 0.03) continue
+      if (++pulses > 16) return false
+      await pulse(d < 0.24)
+    }
+    S.check()
+    return false
+  }
+
   // Into the column from the surface: to a floored cell beside the shaft top, then step in (the entry cell has no floor of its own)
   L.enterTop = async (sh, { expedition = false } = {}) => {
+    const ctx = movementContext()
+    if (expedition && !freeToMove(ctx)) return false
     if (L.inColumn(sh)) return true
     const ex = L.exits(sh)[0], far = !expedition && S.dist(v(...sh.entry)) > 6
-    if (ex) await S.goto(new goals.GoalBlock(ex.x, ex.y, ex.z), { dig: false, ms: 90000, escalate: far }).catch(() => {})
-    else await S.goto(new goals.GoalNear(sh.entry[0], sh.entry[1], sh.entry[2], 1), { dig: false, ms: 90000, escalate: far }).catch(() => {})
+    if (expedition && ex && (ex.y !== sh.entry[1] || !safeLanding(ex) ||
+        [-1, 0, 1].some(y => entryHazard(S.block(ex.offset(0, y, 0)))))) return false
+    const goal = ex ? new goals.GoalBlock(ex.x, ex.y, ex.z) : new goals.GoalNear(...sh.entry, 1)
+    const walk = S.goto(goal, { dig: false, ms: 90000, escalate: far })
+    if (expedition) {
+      const r = await walk
+      S.check()
+      if (r?.ok === false) return false
+      return surface(sh, Date.now() + 2500, true, ctx)
+    }
+    await walk.catch(() => {})
     const c = v(...sh.entry), t0 = Date.now()
     try { while (Date.now() - t0 < 2500 && !L.inColumn(sh)) { await bot.lookAt(c.offset(0.5, 0.5, 0.5), true); bot.setControlState('forward', true); await sleep(50) } } catch {} finally { bot.setControlState('forward', false) }
     return L.inColumn(sh)
@@ -213,40 +300,33 @@ module.exports = function ladder(bot, S, goals, v, log) {
   // for an east wall). Release between pulses so gravity can take over.
   async function slide(sh, target, ms, drop = false) {
     const [x, , z] = sh.entry, [dx, dz] = sh.wall || [1, 0]
-    const end = Date.now() + ms
+    const end = Date.now() + ms, ctx = movementContext()
+    if (!drop && bot.entity.position.y >= sh.entry[1] &&
+        !await surface(sh, Math.min(end, Date.now() + 2500), false, ctx)) return
     let best = bot.entity.position.y, since = Date.now(), pulses = 0
-    bot.clearControlStates()
-    try {
-      while (Date.now() < end && L.inColumn(sh)) {
-        S.check()
-        const p = bot.entity.position
-        if (drop ? Math.floor(p.y) <= target : p.y <= target + 0.1) break
-        if (best - p.y >= 0.2) { best = p.y; since = Date.now() }
-        if (Date.now() - since >= 500) {
-          const below = v(x, Math.floor(p.y) - 1, z)
-          const clear = () => {
-            const b = S.block(below)
-            return b && (drop ? S.isAir(b) && safeLanding(below) : b.name === 'ladder' && !liquidNear(below))
-          }
-          if (++pulses > 3 || !clear()) break
-          bot.clearControlStates()
-          const aim = v(x + 0.5 - dx * 0.1, p.y + 1.6, z + 0.5 - dz * 0.1)
-          if (Math.hypot(aim.x - p.x, aim.z - p.z) > 0.04) {
-            await bot.lookAt(aim, true)
-            S.check()
-            if (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== below.y + 1 || !clear()) break
-            // A delayed control release can carry us across the narrow
-            // opening. Slow only the correction on the surface plate.
-            if (!drop && p.y >= sh.entry[1] && Math.hypot(aim.x - p.x, aim.z - p.z) < 0.22) bot.setControlState('sneak', true)
-            bot.setControlState('forward', true)
-            await S.wait(50)
-            bot.clearControlStates()
-          }
-          since = Date.now()
+    while (Date.now() < end && L.inColumn(sh)) {
+      if (!freeToMove(ctx)) return
+      const p = bot.entity.position
+      if (drop ? Math.floor(p.y) <= target : p.y <= target + 0.1) break
+      if (best - p.y >= 0.2) { best = p.y; since = Date.now() }
+      if (Date.now() - since >= 500) {
+        const below = v(x, Math.floor(p.y) - 1, z)
+        const clear = () => {
+          const b = S.block(below)
+          return b && (drop ? S.isAir(b) && safeLanding(below) : b.name === 'ladder' && !liquidNear(below))
         }
-        await S.wait(50)
+        if (++pulses > 3 || !clear()) break
+        const aim = v(x + 0.5 - dx * 0.1, p.y + 1.6, z + 0.5 - dz * 0.1)
+        if (Math.hypot(aim.x - p.x, aim.z - p.z) > 0.04) {
+          await bot.lookAt(aim, true)
+          if (!freeToMove(ctx) || Date.now() >= end || !L.inColumn(sh) || Math.floor(bot.entity.position.y) !== below.y + 1 || !clear()) break
+          await pulse(false)
+        }
+        since = Date.now()
       }
-    } finally { bot.clearControlStates() }
+      await S.wait(50)
+    }
+    S.check()
   }
   L.rideTo = async (sh, y, ms = 40000, { existingOnly = false } = {}) => {
     // A side trip can use only an intact column. No approach, repair or
