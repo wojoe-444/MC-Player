@@ -28,9 +28,14 @@ async function historical(fn) {
       const src = /^brain\/autopilot\/retr(y|ies)\.js$/.test(file)
         ? path.join(__dirname, 'fixtures/retry-5386a8e', path.basename(file)) : path.join(root, file)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
-      // Undo the two matcher-related edits only in the disposable control.
+      // Undo the matcher and wood observation edits only in the disposable control.
       if (file === 'brain/autopilot/skills.js') {
-        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace("const { LOG_RE } = require('./timber')", 'const LOG_RE = /_(log|stem|hyphae|wood)$/'))
+        fs.writeFileSync(dest, fs.readFileSync(src, 'utf8')
+          .replace(/\r\n/g, '\n')
+          .replace('  S.inReach = reachOk\n\n', '')
+          .replace('    S.chopNatural = false\n', '')
+          .replace('      S.chopNatural = !pol || !!pol.natural\n', '')
+          .replace("const { LOG_RE } = require('./timber')", 'const LOG_RE = /_(log|stem|hyphae|wood)$/'))
       } else if (file === 'tools/offline/lib/blindspot-challenge.js') {
         fs.writeFileSync(dest, fs.readFileSync(src, 'utf8').replace(" 'brain/autopilot/timber.js',", ''))
       } else fs.copyFileSync(src, dest)

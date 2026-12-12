@@ -1,7 +1,6 @@
 'use strict'
 // Independent tests of the retry follow-up e67b08c (docs/experiments/retry-445-follow-up-validation.md): the pure policy at exact restart/expiry boundaries,
 // false log sightings followed by real timber, and isolation of other steps. Pure: an injected clock, snapshot()/restore() as the restart. About a second.
-// Findings that the follow-up does not meet are written as `todo` tests: they print, they do not fail the suite.
 const test = require('node:test')
 const assert = require('node:assert')
 const { createPolicy } = require('../brain/autopilot/retry')
@@ -133,8 +132,7 @@ test('B4 other steps are never held or delayed by the wood record; exempt steps 
   assert.deepStrictEqual(p.status().held.map((h) => h.step), ['wood'])
 })
 
-// Added after reading the fix (not prespecified): the real gather contract passes its preflight when a log is in view, so a false sighting most likely fails as
-// "ran, nothing gained" (no-effect), not as no-target. A code switch starts a new record; past the 2-hour episode window, a fresh, unescalated one.
+// Synthetic code alternation. Actual chop paths are covered in autopilot.retry.wood.test.js.
 function alternation(p, hours) {
   escalate(p)
   const start = clock.t
@@ -153,7 +151,7 @@ function alternation(p, hours) {
   }
   return runs / hours
 }
-test('B5 false sightings that fail as "ran, nothing gained": wood runs per hour stay <= 2 over 8 h', { todo: 'objection O1 if this prints a failure' }, () => {
+test('B5 false sightings that fail as "ran, nothing gained": wood runs per hour stay <= 2 over 8 h', () => {
   clock.t = T0
   const p = pol()
   const perHour = alternation(p, 8)
@@ -161,8 +159,8 @@ test('B5 false sightings that fail as "ran, nothing gained": wood runs per hour 
   assert.ok(perHour <= 2, `${perHour.toFixed(2)} wood runs per hour`)
 })
 
-// Added after reading the fix: the log-gain wake is keyed to codes no-target / unreachable. A wood record whose last failure was "ran, nothing gained" ignores a log in the bag.
-test('B6 escalated wood whose last failure was "ran, nothing gained" reopens on a log gain', { todo: 'objection O2 if this prints a failure' }, () => {
+// A code change used to disable the inventory wake.
+test('B6 escalated wood whose last failure was "ran, nothing gained" reopens on a log gain', () => {
   clock.t = T0
   const p = pol(); escalate(p)
   clock.t = p.keys.wood.until + MIN

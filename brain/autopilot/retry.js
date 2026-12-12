@@ -17,6 +17,9 @@
 const { LOG_RE } = require('./timber')
 
 const MIN = 60000
+const wood = id => id === 'wood' || id === 'wood-stock'
+const MAX_SITES = 24
+const sites = xs => Array.isArray(xs) ? xs.slice(0, MAX_SITES).filter(x => typeof x === 'string' && /^-?\d{1,8},-?\d{1,8}$/.test(x)) : []
 const LIMITS = Object.freeze({
   routeBlocks: 16, routeDy: 8, nearBlocks: 3,            // moved this far from where the failure ended = a different route
   maxKeys: 24, ring: 30, maxCycle: 6, cycleWindowMs: 60 * MIN,
@@ -64,7 +67,7 @@ function trim(fp) {
     pos: Array.isArray(fp.pos) && fp.pos.length >= 3 && fp.pos.every(finite) ? fp.pos.slice(0, 3).map(n => Math.round(n * 10) / 10) : null,
     dim: typeof fp.dim === 'string' ? cut(fp.dim, 40) : null,
     terrain: typeof fp.terrain === 'string' ? cut(fp.terrain, 40) : null,
-    visibleLog: fp.visibleLog === true,
+    visibleLog: fp.visibleLog === true, logSites: sites(fp.logSites), natural: fp.natural !== false,
     free: finite(fp.free) ? fp.free : null,
     inv: fp.inv ? inv : null, tier,
   }
@@ -147,9 +150,10 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     const a = r.fp || {}, deps = r.deps || []
     if (!cur) return null
     if (a.dim && cur.dim && a.dim !== cur.dim && r.code !== 'forbidden') return 'dimension'
-    const woodTarget = r.step === 'wood' && (r.code === 'no-target' || r.code === 'unreachable')
+    const woodTarget = wood(r.step) && r.code !== 'forbidden'
     // Use the step and code here so v1 checkpoints without a watch list work too.
     if (woodTarget) {
+      if (a.free != null && a.free <= 1 && cur.free > 1) return 'inventory: free slots'
       if (a.inv && cur.inv) for (const k of Object.keys(cur.inv)) {
         if ((LOG_RE.test(k) || /_planks$/.test(k)) && cur.inv[k] > (a.inv[k] || 0)) return 'inventory: ' + k
       }
@@ -161,7 +165,13 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     if (deps.includes('inv')) { const x = invChange(r, a, cur); if (x) return 'inventory: ' + x }
     if (deps.includes('terrain') && a.terrain && cur.terrain && a.terrain !== cur.terrain && a.pos && cur.pos && Math.hypot(a.pos[0] - cur.pos[0], a.pos[2] - cur.pos[2]) <= L.nearBlocks && Math.abs(a.pos[1] - cur.pos[1]) <= 2) return 'terrain'
     // A sighting can justify a probe, but cannot renew the route budget.
-    if (allowSighting && woodTarget && cur.visibleLog && !a.visibleLog && !(r.escalated && r.logTried)) return 'visible log'
+    if (allowSighting && woodTarget && cur.visibleLog && a.natural !== false) {
+      if (!cur.logSites?.length) {
+        if (!a.visibleLog && !(r.escalated && r.logTried)) return 'visible log'
+      } else if ((r.failedSites || []).length < MAX_SITES &&
+        cur.logSites.some(site => !r.failedSites?.includes(site)) &&
+        (r.probes?.length !== 2 || now() - r.probes[0] >= 60 * MIN)) return 'visible log'
+    }
     return null
   }
   function invChange(r, a, cur) {
@@ -176,15 +186,18 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     return null
   }
 
+  const escalates = r => r.reopens >= L.maxReopens || r.episodes >= L.maxEpisodes
   function suspend(r, t, why) {
     const base = (CLASS[r.cls] || CLASS['no-effect']).ttl
-    r.escalated = r.reopens >= L.maxReopens || r.episodes >= L.maxEpisodes
+    r.escalated = escalates(r)
     if (r.escalated) { r.deps = ['inv']; stats.escalated++ }
     const ttl = r.escalated ? L.escalatedTtlMs : Math.min(L.maxTtlMs, (TTL_CODE[r.code] || base) * (1 + Math.min(r.reopens, 2)))
     r.blocked = true; r.until = t + ttl; r.explored = false; r.skips = 0
+    // A second failed probe close to the first also delays the clock probe.
+    if (r.probes?.length === 2) r.until = Math.max(r.until, r.probes[0] + 60 * MIN)
     r.promote = prereqSteps(r.recover)
     const what = r.cls === 'unavailable' ? `cannot run (${r.code}: ${cut(r.why, 90)})` : r.cls === 'cycle' ? why : r.escalated ? `failed in ${r.episodes} attempts (${r.code}${r.why ? ': ' + cut(r.why, 60) : ''})` : `ran ${r.fails} time(s) with nothing changing (${r.code}${r.why ? ': ' + cut(r.why, 70) : ''})`
-    r.reason = cut(`${r.step} ${what}; waits for ${r.escalated ? 'a relevant resource' : r.deps.length ? r.deps.join(' / ') + ' to change' : 'the rule to lift'} or ${Math.round(ttl / MIN)} min`, L.reason)
+    r.reason = cut(`${r.step} ${what}; waits for ${r.escalated ? 'a relevant resource' : r.deps.length ? r.deps.join(' / ') + ' to change' : 'the rule to lift'} or ${Math.round((r.until - t) / MIN)} min`, L.reason)
     stats.suspended++
   }
   function reopen(r, why) {
@@ -192,7 +205,10 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
     stats.reopened++; const k = String(why).split(':')[0]; stats.reopenedBy[k] = (stats.reopenedBy[k] || 0) + 1
   }
   const mk = (id, c, a, t, prev) => {
-    const fresh = !prev || t - prev.since >= L.episodeWindowMs          // a failing history older than the window is forgotten
+    // Changing the failure label is not new evidence. Preserve an escalated
+    // wood episode through clock probes, even beyond the episode window.
+    const continuing = wood(id) && prev?.escalated && !changed(prev, trim(a.fp0 || a.fp1), false)
+    const fresh = !prev || (!continuing && t - prev.since >= L.episodeWindowMs)
     return {
       step: id, cls: c.cls, code: c.code, why: cut(c.why, 120), watch: (c.watch || []).slice(0, L.watch), deps: (c.cls === 'cycle' ? DEPS_CYCLE : UNAVAIL.has(c.code) ? DEPS[c.code] : DEPS_ANY).slice(), recover: c.recover ? { kind: c.recover.kind, item: c.recover.item } : null,
       fp: trim(a.fp1) || trim(a.fp0), fails: 1, episodes: fresh ? 1 : prev.episodes + 1, reopens: fresh ? 0 : prev.reopens, since: fresh ? t : prev.since, at: t,
@@ -221,11 +237,18 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
         let r = keys[id]
         const same = r && r.code === c.code && r.cls === cls && !changed(r, trim(a.fp0 || a.fp1), false)
         // Charge failed views even on clock probes. Picker reads alone spend nothing.
-        const logTried = id === 'wood' && (r?.logTried || r?.reopenedBy === 'visible log' || a.fp0?.visibleLog || a.fp1?.visibleLog)
+        const previous = r
+        const logTried = wood(id) && (r?.logTried || r?.reopenedBy === 'visible log' || a.fp0?.visibleLog || a.fp1?.visibleLog)
         if (same) { r.fails++; r.at = t; r.fp = trim(a.fp1) || r.fp; if (r.blocked) r.blocked = false }
         else r = keys[id] = mk(id, c, a, t, r)
         if (logTried) r.logTried = true
-        if (r.fails > (CLASS[cls] || CLASS['no-effect']).free || r.episodes > L.maxEpisodes) { suspend(r, t); res.held = r.reason }
+        if (wood(id)) {
+          r.failedSites = [...new Set([...(previous?.failedSites || []), ...sites(a.fp0?.logSites), ...sites(a.fp1?.logSites)])].slice(0, MAX_SITES)
+          if (escalates(r)) {
+            r.probes = [...(previous?.probes || []), t].slice(-2)
+          }
+        }
+        if ((wood(id) && escalates(r)) || r.fails > (CLASS[cls] || CLASS['no-effect']).free || r.episodes > L.maxEpisodes) { suspend(r, t); res.held = r.reason }
       }
     }
     const cy = detectCycle(t)
@@ -288,7 +311,7 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
   // routine steps that could supply what a held step lacks, in the order the held steps were held (the picker keeps only the ones that are eligible)
   function promoted() { const out = []; for (const r of Object.values(keys).sort((x, y) => x.at - y.at)) if (r.blocked && now() < r.until) for (const p of r.promote || []) if (!out.includes(p)) out.push(p); return out }
 
-  const slim = (r) => ({ step: r.step, cls: r.cls, code: r.code, why: r.why, watch: r.watch, deps: r.deps, recover: r.recover, fp: r.fp, fails: r.fails, episodes: r.episodes, reopens: r.reopens, since: r.since, at: r.at, blocked: r.blocked, until: r.until, explored: r.explored, promote: r.promote, reason: r.reason, escalated: r.escalated, logTried: r.logTried })
+  const slim = (r) => ({ step: r.step, cls: r.cls, code: r.code, why: r.why, watch: r.watch, deps: r.deps, recover: r.recover, fp: r.fp, fails: r.fails, episodes: r.episodes, reopens: r.reopens, since: r.since, at: r.at, blocked: r.blocked, until: r.until, explored: r.explored, promote: r.promote, reason: r.reason, escalated: r.escalated, logTried: r.logTried, failedSites: r.failedSites, probes: r.probes })
   function snapshot() { prune(now()); return { v: 1, keys: Object.values(keys).sort((x, y) => x.at - y.at).slice(-L.maxKeys).map(slim), explores: explores.filter(x => now() - x < 3600000), streaks: { ...streaks } } }
   // a checkpoint is a hypothesis: bad records are dropped, expired holds are not revived, strings are cut
   function restore(s) {
@@ -306,6 +329,10 @@ function createPolicy({ now = Date.now, exempt = new Set(), limits = {} } = {}) 
         deps: (Array.isArray(r.deps) ? r.deps : []).filter(x => ['inv', 'route', 'terrain'].includes(x)), recover: r.recover && typeof r.recover === 'object' ? { kind: cut(r.recover.kind, 16), item: r.recover.item ? cut(r.recover.item, 40) : undefined } : null,
         fp: trim(r.fp), fails: Math.max(0, Math.min(99, r.fails | 0)), episodes: Math.max(1, Math.min(99, r.episodes | 0)), reopens: Math.max(0, Math.min(99, r.reopens | 0)), since: r.since, at: r.at,
         blocked: r.blocked === true, until: r.until, explored: r.explored === true, promote: (Array.isArray(r.promote) ? r.promote : []).filter(x => typeof x === 'string' && STEP_RE.test(x)).slice(0, 4), skips: 0, reason: cut(r.reason, L.reason), escalated: r.escalated === true, logTried: r.logTried === true,
+      }
+      if (wood(r.step)) {
+        keys[r.step].failedSites = sites(r.failedSites)
+        keys[r.step].probes = Array.isArray(r.probes) ? r.probes.slice(-2).filter(x => finite(x) && x <= t && t - x < 60 * MIN) : []
       }
       n++
     }
