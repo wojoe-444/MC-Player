@@ -74,3 +74,9 @@ test('learning off: the order is the caller\'s, nothing is scored, the gate stil
   const r = SL.rules.recommend([poor, good, { ...good, id: 'x', flags: { forbidden: true } }], { estimate: (c) => m.estimate(c), enabled: false })
   assert.strictEqual(r.advice, 'learning-off'); assert.deepStrictEqual(r.order, ['depleted-mine', 'level-mine']); assert.strictEqual(r.excluded[0].id, 'x')
 })
+
+test('a broken estimator cannot rank a candidate or crash the caller', () => {
+  const result = require('../brain/skilllearn/rules').recommend([{ id: 'broken', skill: 'goto' }], { estimate() { throw Error('offline') } })
+  assert.deepStrictEqual(result.order, [])
+  assert.deepStrictEqual(result.excluded[0].reasons, ['estimate-failed'])
+})

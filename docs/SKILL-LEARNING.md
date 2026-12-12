@@ -60,6 +60,8 @@ lifted only by `permission: 'granted'` from the caller), `freeTime` (the bot's o
 (tool, room, work zone, "private chest: never", "ask first": the same `spec.check` the skill runs). An excluded candidate is not scored and not ranked; a check that throws excludes it (advice is optional; the skills themselves
 still fail open). Permission never lifts `forbidden`, `private`, `freeTime` or `unsafe`.
 
+The installed advisor excludes unknown skills and candidates missing skill arguments. If estimation fails, the candidate is excluded.
+
 What survives is ordered by a cautious value per minute (`successLow x expected yield / msHigh`), and the advice is `prefer` only when the best has at least 4 effective measured attempts and beats the next by 25%;
 otherwise `no-preference` and **the caller's order is kept**, so deterministic play is unchanged under sparse evidence. Learning off: `learning-off`, caller's order, gate still applied.
 

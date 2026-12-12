@@ -101,6 +101,9 @@ test('recommend: the skill\'s own preflight and the immutable rules decide befor
   const crop = [{ name: 'bread', count: 2 }], gems = [{ name: 'diamond', count: 1 }]
   t.S.contract.env.container = () => ({ name: 'chest', inReach: true, canSee: true, dist: 2 })
   t.S.contract.env.isPrivate = (p) => p[0] === 9
+  const invalid = t.S.learn.recommend([{ id: 'missing', skill: 'fetch' }, { id: 'unknown', skill: 'unknown', args: {} }])
+  assert.deepStrictEqual(invalid.order, [])
+  assert.equal(invalid.advice, 'none-allowed')
   const r = t.S.learn.recommend([
     { id: 'shared-bread', skill: 'fetch', subject: 'bread', args: { pos: [1, 64, 1], items: crop, shared: true } },
     { id: 'private-bread', skill: 'fetch', subject: 'bread', args: { pos: [9, 64, 9], items: crop, shared: true } },

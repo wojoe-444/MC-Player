@@ -58,10 +58,11 @@ function recommend(candidates, { estimate, check = null, enabled = true } = {}) 
     if (!g.allowed) { excluded.push({ id: c.id, reasons: g.reasons }); continue }
     let e = null
     try { e = enabled ? estimate(c) : null } catch { e = null }
+    if (enabled && !e) { excluded.push({ id: c.id, reasons: ['estimate-failed'] }); continue }
     kept.push({ c, e, score: e ? scoreOf(e) : 0 })
   }
   const original = kept.map(k => k.c.id)
-  if (!kept.length) return { advisory: true, advice: list.length ? 'none-allowed' : 'no-candidates', order: [], ranked: [], excluded }
+  if (enabled && !kept.length) return { advisory: true, advice: list.length ? 'none-allowed' : 'no-candidates', order: [], ranked: [], excluded }
   if (!enabled) return { advisory: true, advice: 'learning-off', order: original, ranked: kept.map((k, i) => ({ id: k.c.id, rank: i + 1, score: null })), excluded }
   const byScore = kept.map((k, i) => ({ ...k, i })).sort((a, b) => b.score - a.score || a.i - b.i)
   const top = byScore[0], next = byScore[1]

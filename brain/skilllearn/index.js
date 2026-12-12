@@ -1,6 +1,6 @@
 // brain/skilllearn: learns skill cost, reliability and yield from verified attempts (issue #451, roadmap #439, R2 Experience; depends on #443 skill contracts and #448 world identity).
 // A plain library like brain/skillcontract (not a module folder: no meta.json, no scheduler task). autopilot/skills.js builds one learner per bot and hands its `observer` to the contract.
-// Estimates are ADVISORY: no skill, step or goal reads them to decide anything yet. See docs/SKILL-LEARNING.md and brain/INTERFACE.md section 17.
+// Estimates are ADVISORY: no skill, step or goal reads them to decide anything yet. See docs/SKILL-LEARNING.md and brain/INTERFACE.md section 18.
 'use strict'
 const path = require('path')
 const { createLearner } = require('./learner')

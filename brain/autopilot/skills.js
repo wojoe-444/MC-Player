@@ -1047,7 +1047,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     // estimate({ skill, subject?, terrain?, richness?, siteId?, units? }) and recommend(candidates) are advisory data; recommend runs every candidate through the immutable rules and the skill's own preflight
     // (work zone, private chest, "ask first", tool, room ...) BEFORE scoring, so a good estimate can never admit what a rule refused.
     S.learn = { off: false, VERSION: SL.VERSION, handle: learner, estimate: (q) => learner.estimate(q), status: () => learner.status(), reset: (o) => learner.reset(o), siteChanged: (id, o) => learner.siteChanged(id, o),
-      recommend: (candidates) => learner.recommend(candidates, { check: (c) => (c.args && specs[c.skill] ? specs[c.skill].check(c.args) : null) }) }
+      recommend: (candidates) => learner.recommend(candidates, { check: (c) => (c.args && Object.hasOwn(specs, c.skill) ? specs[c.skill].check(c.args) : { ok: false, code: 'missing-preflight' }) }) }
     const caller = () => { try { return (bot._ap && bot._ap.G && bot._ap.G.lastStep) || undefined } catch { return undefined } }
     const via = async (id, args, exec) => (await contract.run(id, args, exec, { caller: caller() })).value
 
