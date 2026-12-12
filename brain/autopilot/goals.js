@@ -18,7 +18,8 @@ module.exports = function makeGoals(S, M, api, log) {
   const note = (m) => { G.log.push(`${new Date().toISOString().slice(11, 19)} ${m}`); if (G.log.length > 80) G.log.shift(); log('GOAL', m) }
   // how a routine step ended, for observers (brain/journal sets G.onStepEnd). out: ok | explore | fail | timeout | error | aborted | parked. Never affects the step.
   // missions (#444) are told how a step ended, to charge its budget and checkpoint; an error there never reaches the step
-  const stepEnd = (id, out, t0) => { try { if (G.mission && G.mission.ready) G.mission.stepEnded(id, out, t0 ? Date.now() - t0 : 0) } catch (e) { try { G.mission.fault(e) } catch {} } try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
+  // the retry policy (#445) learns how every step ended; it never affects the step and fails open (retries.js guards itself)
+  const stepEnd = (id, out, t0) => { try { if (G.retry) G.retry.stepEnded(id, out, t0) } catch { /* fail open */ } try { if (G.mission && G.mission.ready) G.mission.stepEnded(id, out, t0 ? Date.now() - t0 : 0) } catch (e) { try { G.mission.fault(e) } catch {} } try { if (typeof G.onStepEnd === 'function') G.onStepEnd({ step: id, out, ms: t0 ? Date.now() - t0 : 0, why: G.stepWhy || undefined }) } catch { /* an observer must not break play */ } }
   G.note = note
   const milestone = (id, text) => { if (st.said[id]) return; st.said[id] = Date.now(); G.save(); S.say(text) }
   G.milestone = milestone
@@ -278,6 +279,7 @@ module.exports = function makeGoals(S, M, api, log) {
     const assistant = G.role === 'assistant'
     // the dawn brief (brain/memory): null without a fresh one, and then nothing below differs from the plain list
     const brief = BRIEF.active(G.brief, { now: t, day: bot.time && bot.time.day })
+    const held = []                                                      // steps that wanted to run and were held by the retry policy, in list order (#445)
     const eligible = (s) => {
       if (exclude && exclude.has(s.id)) return false
       if ((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(s.id) || DAWN_SKIP.has(s.id))) return false
@@ -289,18 +291,36 @@ module.exports = function makeGoals(S, M, api, log) {
       try { need = !!s.need() } catch (e) { log('GOAL_NEED_ERR', `${s.id}: ${e.message}`) }
       if (Date.now() - nt > 500) log('SLOW', `need() of ${s.id} took ${Date.now() - nt} ms`)
       if (!need) return false
+      // the retry policy (#445): the last attempt failed and nothing it depended on has changed since (a held step is never a survival step or free time; see retries.js).
+      // Asked before the cooldown, so the distinct approach for a held step can start at once instead of after its cooldown.
+      if (G.retry && !URGENT.has(s.id)) { let b = null; try { b = G.retry.blocks(s.id) } catch { b = null } if (b) { if (!held.includes(s)) held.push(s); return false } }
       if ((G.cool[s.id] || 0) > t) return false
       // committed to a step that the picker keeps leaving for this one (A,B,A,B): let it finish before this one comes back
-      if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && b.need() })) return false
+      // (a committed step that the retry policy holds does not want to run: the other one is not kept waiting for it)
+      if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && !(G.retry && G.retry.holds(id)) && b.need() })) return false
       return true
     }
-    return { t, night, dawn, assistant, brief, eligible }
+    return { t, night, dawn, assistant, brief, eligible, held }
+  }
+  // The retry policy's two distinct approaches (#445), for a step it holds that would otherwise have been picked: first the step that supplies what the failure named
+  // (a pickaxe, planks, room in the bag), else one walk somewhere new for failures that depend on place. Never over a survival step or the bot's free time; null = no change.
+  const retryAdjust = (first, held, eligible) => {
+    if (!G.retry || !held.length) return first
+    try {
+      const keep = (x) => x && (URGENT.has(x.id) || BRIEF.SURVIVAL.has(x.id) || x.id === 'whimsy')
+      if (keep(first)) return first
+      for (const id of G.retry.promoted()) { const s = steps.find(x => x.id === id); if (s && s !== first && !keep(s) && eligible(s)) return s }
+      const ap = G.retry.approachFor(held[0].id)
+      if (ap) return ap
+    } catch (e) { try { G.retry.fault(e) } catch {} }
+    return first
   }
   const plainPick = (opts = {}) => {
-    const { brief, eligible } = pickCtx(opts)
+    const { brief, eligible, held } = pickCtx(opts)
     G.briefJump = null
     let first = null
     for (const s of steps) if (eligible(s)) { first = s; break }
+    first = retryAdjust(first, held, eligible)
     if (!brief || !first || BRIEF.SURVIVAL.has(first.id)) return first
     // The brief may bring one step forward: the bot's free time (once a day, its own slot) or a focus step. Only a step that wants to run anyway
     // (its own need() is true), and never while a survival step is waiting anywhere in the list.
@@ -347,7 +367,7 @@ module.exports = function makeGoals(S, M, api, log) {
       // down in its own mine with the iron step only cooling down: wait there, not walk the 100 blocks home to light ground and back
       // (09:11, after a tunnel at y21 under 213,-388)
       { const ir = steps.find(x => x.id === 'iron')
-        if (ir && G.role !== 'assistant' && st.mine && bot.entity.position.y < 56) { let ok = false; try { ok = !!ir.need() } catch {} if (ok) { G.lastStep = 'iron'; await S.wait(5000); return } } }
+        if (ir && G.role !== 'assistant' && st.mine && bot.entity.position.y < 56) { let ok = false; try { ok = !!ir.need() && !(G.retry && G.retry.holds('iron')) } catch {} if (ok) { G.lastStep = 'iron'; await S.wait(5000); return } } }
       // idle by day: extend the lit area around home (dark ground is where the creepers and skeletons come from) before wandering off
       const lh = steps.find(x => x.id === 'light-home')
       // (only when the step's own need() holds: 16 torches, near home, rest over. At 8-13 torches its routine places nothing and only computed,
@@ -390,6 +410,7 @@ module.exports = function makeGoals(S, M, api, log) {
     if (SURFACE.has(s.id) && st.home && bot.entity.position.y < st.home[1] - 10 && !S.skyVisible()) {
       const up = await (M.goSurface ? M.goSurface() : M.surface()); note(`${s.id}: up from the mine first (${typeof up === 'string' ? up : JSON.stringify(up)})`)
     }
+    if (!s.synthetic) { try { if (G.retry) G.retry.begin(s.id) } catch { /* fail open */ } }
     const t0 = Date.now(); let out = null
     try { r = await s.run() } catch (e) {
       if (e && e.name === 'StepTimeout') { note(`${s.id}: time budget used up, moving on`); r = false; out = 'timeout' }
@@ -409,11 +430,13 @@ module.exports = function makeGoals(S, M, api, log) {
 
   const onDeath = () => { const p = bot.entity.position; st.death = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), t: Date.now(), done: false }; G.save(); note('DIED') }
   bot.on('death', onDeath)
-  G.dispose = () => { bot.removeListener('death', onDeath); try { G.mission && G.mission.dispose() } catch {} }
+  G.dispose = () => { bot.removeListener('death', onDeath); try { G.mission && G.mission.dispose() } catch {} try { G.retry && G.retry.dispose() } catch {} }
 
   // Persistent missions (#444, docs/MISSIONS.md): opt-in and bounded; with the flag off this changes nothing. Own modules are re-read on a hot reload here
   // (index.js re-reads only its own FILES list).
   try { for (const f of ['./mission', './missions']) delete require.cache[require.resolve(f)]; G.mission = require('./missions')(G, S, api, log, { urgent: URGENT, M }) } catch (e) { G.mission = null; log('MISSION_LOAD_ERR', e.message) }
+  // The retry policy (#445, docs/RETRY.md): off unless AUTOPILOT_RETRY=on|shadow (or brain/state/retry-on|retry-shadow); with it off nothing is read, held or written.
+  try { for (const f of ['./retry', './retries']) delete require.cache[require.resolve(f)]; G.retry = require('./retries')(G, S, api, log, { urgent: URGENT, M }) } catch (e) { G.retry = null; log('RETRY_LOAD_ERR', e.message) }
 
   return G
 }

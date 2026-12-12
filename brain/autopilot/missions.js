@@ -20,6 +20,7 @@ const SAVE_EVERY = 30000
 const START_GAP = 10 * 60000         // after a mission ends well, the next one of the same kind waits this long
 const TRACE_EVERY = 30000            // one alternatives record per held step per this long (the recorder has its own caps too)
 const MAX_FAULTS = 3
+const STALL_MS = 10 * 60000          // the retry policy (#445) holds every step of the current prerequisite for this long: the mission cannot go on and ends, naming it
 
 module.exports = function makeMissions(G, S, api, log, deps = {}) {
   const bot = S.bot, st = G.state
@@ -59,6 +60,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
       return h == null ? null : Array.isArray(h) ? h.join(':') : String(h)
     } catch { return null }
   }
+  X.worldId = worldId                                                 // the retry policy's checkpoint is tagged with the same world identity
   const homePos = () => (Array.isArray(st.home) ? st.home.map(Number) : null)
   const botName = () => bot.username || null
   const posArr = () => { const p = bot.entity && bot.entity.position; return p ? [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.z * 10) / 10] : null }
@@ -265,6 +267,9 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     const jumped = pick && G.briefJump === pick.id
     const info = h.info()
     const serving = G.steps.find(s => leafSteps.includes(s.id) && h.eligible(s)) || null
+    // the retry policy (#445) holds every step of the current goal because nothing it depends on has changed: nothing here is worth a run. The mission is not charged for
+    // the wait as failed runs (none happens); it ends, naming the held step and why, once the hold has lasted STALL_MS, and the plain picker plays on.
+    if (stalled(root, leaf, leafSteps, serving, t)) return first
 
     // 1. survival and free time are never held, bent or counted against the mission (except as an interruption it will resume from)
     if (pick && URGENT.has(pick.id)) { pause(root, 'survival', pick.id, true); return pick }
@@ -273,6 +278,8 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if ((info.night || info.dawn) && !serving) { pause(root, 'sleep', pick && pick.id, false); return pick }
     // 3. the mission's own work, or its allies, as picked
     if (pick && (leafSteps.includes(pick.id) || treeSteps.has(pick.id))) { activate(root, leaf); return pick }
+    // the retry policy's distinct approach for one of the mission's own held steps (a walk somewhere new) is the mission's work too; for any other held step it is incidental
+    if (pick && pick.id === 'retry-explore' && pick.for && (leafSteps.includes(pick.for) || treeSteps.has(pick.for))) { activate(root, leaf); return pick }
     if (!pick && serving) { activate(root, leaf); return serving }
     if (!pick) { const home = retEx && homeStep(); if (home) { activate(root, leaf); return home } return maybeHold(root, leaf, leafSteps, t) || null }
     // 4. an incidental step has won the pick: it gets its turn, or the mission goes on
@@ -301,6 +308,21 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
       excl.add(p.id)
     }
     return null
+  }
+
+  let stall = null
+  function stalled(root, leaf, leafSteps, serving, t) {
+    const R = G.retry
+    if (!R || !R.holds || !leafSteps.length || serving) { stall = null; return false }
+    const hold = leafSteps.map(id => R.holds(id))
+    if (!hold.every(Boolean)) { stall = null; return false }
+    if (!stall || stall.leaf !== leaf.id) stall = { leaf: leaf.id, since: t }
+    if (t - stall.since < STALL_MS) return false
+    const why = `its step ${leafSteps[0]} is held: ${Mi.cut(hold[0].reason, 100)}`
+    stall = null
+    if (leaf === root) finish(root, 'failed', `impossible for now: ${why}`)
+    else { leaf.status = 'failed'; leaf.why = Mi.cut(why, 150); finish(root, 'abandoned', `prerequisite "${leaf.title}" is impossible: ${why}`) }
+    return true
   }
 
   // the way home with the iron: when nothing else is the mission's and the incidental steps have had their turns, walk home (up the shaft first) instead of
