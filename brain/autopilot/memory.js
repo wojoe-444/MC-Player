@@ -1,6 +1,11 @@
 // brain/autopilot/memory.js: the bot's persistent world memory. What a player who lives at the base simply knows:
 // where the structures are, what is in each chest (refreshed whenever a chest is really opened), where it has walked underground,
 // where it died, and where it must never dig (the property). Saved to brain/state/base-memory.json, survives restarts and hot reloads.
+//
+// Issue #448: this file is one of the sources of the per-world, per-player map in brain/memory/world (docs/WORLD-MEMORY.md). What it learns from a real look (a chest opened,
+// a death, a named place) is also handed to that map, which knows the world and the player; what it reads from the older index files comes back as weak 'legacy'
+// beliefs. The map is found through brain/memory/world lookup(<state>/memory); with none running (a test, a bot without the memory module) nothing changes.
+// mem.world() is the handle: recall({resource}), stock({item}), hazardsNear(pos), travelCost(a, b).
 const fs = require('fs')
 const path = require('path')
 
@@ -9,7 +14,8 @@ const SEED = { anchor: { x: 0, y: 64, z: 0 }, boxes: [], allow: [], keep: [], pl
 
 const num = (x) => typeof x === 'number' && Number.isFinite(x)
 
-function createMemory({ file, dir, log = () => {}, reserved = null }) {
+function createMemory(opts) {
+  const { file, dir, log = () => {}, reserved = null } = opts
   let M = null
   // the reset-gear and junk chests of the storage room (brain/storage-model.js): never offered as a source to fetch from
   const reservedSet = reserved || require('../storage-model').makeReserved(process.env.BOT_REGISTRY || path.join(__dirname, '..', '..', '..', 'bot-shared', 'registry.json'))
@@ -23,6 +29,15 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
   M.trail = M.trail || {}
   M.lessons = M.lessons || []
   let dirty = true, saveTimer = null
+  // the per-world map for this bot folder, when brain/memory has started one; policy (property, reserved chests) is handed to it once so its answers follow Walter's rules
+  let wmLinked = null
+  const world = () => {
+    if (opts.world !== undefined) return opts.world
+    let w = null; try { w = require('../memory/world').lookup(path.join(path.dirname(file), 'memory')) } catch { /* no world memory in this process */ }
+    if (w && w !== wmLinked) { wmLinked = w; try { w.setPolicy({ noDig: (p, n) => noDig(p, n), reserved: () => reservedSet() }) } catch { /* handle without policy */ } }
+    return w
+  }
+  const mirror = (fn) => { try { const w = world(); if (w) fn(w) } catch (e) { log('MEM_WORLD_ERR', e.message) } }
   const save = () => { dirty = false; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(M)); fs.renameSync(file + '.tmp', file) } catch (e) { log('MEM_SAVE_ERR', e.message) } }
   const touch = () => { dirty = true; if (!saveTimer) { saveTimer = setTimeout(() => { saveTimer = null; if (dirty) save() }, 4000); if (saveTimer.unref) saveTimer.unref() } }
 
@@ -49,8 +64,9 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
   function setChest(pos, items, slots) {
     M.chests[key(pos)] = { items: items || {}, slots: slots || null, at: Date.now() }
     touch()
+    mirror(w => w.observeContainer({ pos, items: items || {}, slots, via: 'opened' }))
   }
-  function forgetChest(pos) { delete M.chests[key(pos)]; touch() }
+  function forgetChest(pos) { delete M.chests[key(pos)]; touch(); mirror(w => w.observeBlock({ pos, name: 'air', via: 'self' })) }
   // pick up what the other modules (furnace, crafting, mining) learned about chests: chest-index.json, crafting-chests.json, stations.json
   let lastMerge = 0
   function mergeIndex() {
@@ -67,6 +83,7 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
     const cc = rd(path.join('brain', 'state', 'crafting-chests.json')); if (cc) for (const [k, c] of Object.entries(cc)) take(k, c)
     const st = rd('stations.json'); if (Array.isArray(st)) for (const s of st) for (const c of s.chests || []) { if (c.at && c.items && !c.error) take(c.at, { items: c.items, slots: c.slots, at: 0 }) }
     if (dirty) touch()
+    mirror(w => w.refreshLegacy && w.refreshLegacy())
   }
   // chests grouped so that the two halves of a double chest count once
   function chestList(from) {
@@ -123,7 +140,7 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
   }
 
   // ---------- deaths ----------
-  function addDeath(p, cause) { M.deaths.push({ x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), t: Date.now(), cause: cause || null }); if (M.deaths.length > 20) M.deaths.shift(); touch() }
+  function addDeath(p, cause) { M.deaths.push({ x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), t: Date.now(), cause: cause || null }); if (M.deaths.length > 20) M.deaths.shift(); touch(); mirror(w => w.observeHazard({ h: 'death', pos: p, via: 'self', note: cause || undefined })) }
   function dangerZones() {
     const zones = []
     for (const d of M.deaths) {
@@ -154,7 +171,7 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
     const hit = Object.keys(M.places).find(k => k.includes(n) || n.includes(k))
     return hit ? { name: hit, ...M.places[hit] } : null
   }
-  function addPlace(name, p, kind, note) { M.places[String(name).toLowerCase()] = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), kind: kind || 'custom', note: note || '', learned: true }; touch() }
+  function addPlace(name, p, kind, note) { M.places[String(name).toLowerCase()] = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), kind: kind || 'custom', note: note || '', learned: true }; touch(); mirror(w => w.setPlace(name, p, { via: 'self', kind: kind || 'custom' })) }
   function nearestPlaces(from, n = 6) {
     return Object.entries(M.places).map(([name, p]) => ({ name, d: Math.round(Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z)), at: [p.x, p.y, p.z], kind: p.kind })).sort((a, b) => a.d - b.d).slice(0, n)
   }
@@ -167,7 +184,7 @@ function createMemory({ file, dir, log = () => {}, reserved = null }) {
     return opts.map(([dir, x, z]) => ({ dir, x, z, d: Math.round(Math.hypot(x - p.x, z - p.z)) })).sort((a, c) => a.d - c.d).slice(0, 3)
   }
 
-  return { M, exits, save, touch, noDig, inBase, setChest, forgetChest, mergeIndex, chestList, chestsWith, stock, chestFreshness, breadcrumb, trailSummary, addDeath, dangerZones, lastDeath, place, addPlace, nearestPlaces, key, parse, dispose() { if (saveTimer) clearTimeout(saveTimer); saveTimer = null; if (dirty) save() }, SEED }
+  return { M, world, exits, save, touch, noDig, inBase, setChest, forgetChest, mergeIndex, chestList, chestsWith, stock, chestFreshness, breadcrumb, trailSummary, addDeath, dangerZones, lastDeath, place, addPlace, nearestPlaces, key, parse, dispose() { if (saveTimer) clearTimeout(saveTimer); saveTimer = null; if (dirty) save() }, SEED }
 }
 
 module.exports = { createMemory, SEED }

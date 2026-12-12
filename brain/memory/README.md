@@ -48,6 +48,20 @@ Checked when the answer arrives (`brief.validate`) and again at every pick (`bri
 
 No brief, for any reason, means the step list plays exactly as it does without one.
 
+## The world map (issue #448)
+
+Also here, and independent of the brief and of the planner: `brain/memory/world/`, the persistent per-world, per-player map of what the bot has observed (resources with quantities, containers it opened, hazards, travel times, ownership and access rights). Full description, statuses, limits and evidence: `docs/WORLD-MEMORY.md`.
+
+| What | Where |
+| --- | --- |
+| the map, one file per world and player | `brain/state/memory/world/<world>/<player>.json` (not part of the folder's git history) |
+| the handle | `bot._memory.world` (`recall`, `stock`, `hazardsNear`, `travelCost`, `place`, `forBrief`, `digest`); `bot._memory.look()` takes one observation pass now |
+| the observation source | started by this module's `start()`: rays from the eye, containers the bot opens, its own digs and deaths, travel legs. No planner, brief or autopilot needed |
+| switch off | `BOT_WORLDMEM=0`, a file `brain/state/worldmem-off`, or `api.worldMemory = false`; delete `memory/world/` to reset |
+| world identity | `api.worldId` / `BOT_WORLD_ID`, else the `level.dat` of `MC_WORLD_DIR`. No identity, no map |
+
+The dawn brief's request carries `state.worldMap` (a few lines on iron, coal, wood, water and diamond: verdict, nearest, age), so it can ask for what the bot has never seen.
+
 ## Switch
 
 `planner.brief` in the bot's `profile.json`: `true` or `false`. Unset, the brief is on for a hillclimber and off for an assistant. `BOT_BRIEF=0` in the environment turns it off.

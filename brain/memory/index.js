@@ -10,12 +10,17 @@
 //      three in-game days), applies its memory edits under the caps (store.js), writes brief.json and hands it to the step picker as G.brief.
 //      goals.js then skips held steps, tries focus steps first and gives free time its own slot once a day.
 // If the job is not installed, is slow or fails, there is no brief and the step list plays exactly as it does today. A brief stops counting after three hours.
-// bot._memory = { store, brief(), request(reason), status() }
+// bot._memory = { store, brief(), request(reason), status(), world, look() }   look() takes one observation pass now (the observer does it every 2 s)
+//
+// Also (issue #448): the per-world, per-player map of what the bot has observed (./world, docs/WORLD-MEMORY.md). Its observation source starts here, with the module,
+// and does NOT depend on the brief, the planner or the autopilot: a planner-off profile, a hand-driven bot and the autopilot all feed it. bot._memory.world is the handle
+// (recall / stock / hazardsNear / travelCost). Off with BOT_WORLDMEM=0, a file brain/state/worldmem-off, or api.worldMemory === false; deleting memory/world/ resets it.
 'use strict'
 const fs = require('fs')
 const path = require('path')
 const { createStore } = require('./store')
 const B = require('./brief')
+const WM = require('./world')
 const { rulesText } = require('../gate/rules-text')
 const { rollup } = require('../journal/rollup')
 
@@ -63,8 +68,11 @@ module.exports = function register(api) {
       home: s.home || null, mine: (s.mine && s.mine.entry) || null, doing: (g && g.lastStep) || null,
       bag: Object.fromEntries(Object.entries(bag).sort((a, b) => b[1] - a[1]).slice(0, 16)),
       schematicJob: schematicJob(),
+      worldMap: worldBrief(p),
     }
   }
+  // what the world map holds on the main resources (issue #448), so the dawn brief can ask for what the bot does not know; null when the map is off
+  function worldBrief(p) { try { return wm ? wm.mem.forBrief(p ? { x: p.x, y: p.y, z: p.z } : null) : null } catch { return null } }
   // the blueprint being followed for a big build (brain/schematic), as the world reads it: the dawn brief can focus `schematic-build` while it is building, or hold it when stuck
   function schematicJob() {
     try {
@@ -146,20 +154,39 @@ module.exports = function register(api) {
   const onDeath = () => { died = true }
   const onSpawn = () => { if (died) { died = false; respawnAt = now() } }
 
+  // ---- the world map (issue #448): independent of enabled() and of the planner ----
+  let wm = null, wmTimer = null, wmWhy = null
+  const worldEnabled = () => { try { return api.worldMemory !== false && process.env.BOT_WORLDMEM !== '0' && !fs.existsSync(api.statePath('worldmem-off')) } catch { return false } }
+  function startWorld() {
+    if (wm || !worldEnabled()) return
+    try {
+      const r = WM.attach({ bot, api, dir, log: (m) => api.log && api.log('memory', m), cfg: api.worldMemoryCfg || {} })
+      if (r.mem) { wm = r; wmWhy = null; if (api.log) api.log('memory', `world memory on: ${r.identity.world.id} (${r.identity.world.source}) for ${r.identity.player}`) } else wmWhy = r.reason
+    } catch (e) { wmWhy = 'error: ' + e.message; if (api.log) api.log('memory', 'world memory did not start: ' + e.message) }
+    if (!wm && !wmTimer) { wmTimer = setInterval(() => { startWorld(); if (wm) { clearInterval(wmTimer); wmTimer = null } }, 10000); if (wmTimer.unref) wmTimer.unref() }
+  }
+  function stopWorld() {
+    if (wmTimer) clearInterval(wmTimer); wmTimer = null
+    if (wm) { try { wm.observer && wm.observer.stop() } catch { /* stopping */ } WM.unregister(dir, wm.mem); try { wm.mem.dispose() } catch { /* last save failed: next run starts from the last good file */ } wm = null }
+  }
+  const worldStatus = () => ({ enabled: worldEnabled(), running: !!wm, why: wmWhy, ...(wm ? { world: wm.identity.world, player: wm.identity.player, digest: wm.mem.digest(), observer: wm.observer && wm.observer.status(), legacy: wm.imported } : {}) })
+
   let timer = null
-  bot._memory = { v: 1, store, brief, request, status: () => status() }
-  function status() { const b = brief(); return { enabled: enabled(), dir, lastRequestAt: st.lastReqAt || null, waiting: !!(st.lastReqId && st.lastReqId !== st.appliedId), lastError, brief: b ? { intent: current.intent, at: current.at, focus: b.focus, holds: b.holds, freeTime: b.freeTime, ask: current.ask } : null, refused: st.refused } }
+  bot._memory = { v: 1, store, brief, request, status: () => status(), get world() { return wm ? wm.mem : null }, look: () => (wm && wm.observer ? wm.observer.sample() : null) }
+  function status() { const b = brief(); return { world: worldStatus(), enabled: enabled(), dir, lastRequestAt: st.lastReqAt || null, waiting: !!(st.lastReqId && st.lastReqId !== st.appliedId), lastError, brief: b ? { intent: current.intent, at: current.at, focus: b.focus, holds: b.holds, freeTime: b.freeTime, ask: current.ask } : null, refused: st.refused } }
   return {
     name: 'memory',
     start() {
       try { if (enabled()) store.ensure() } catch (e) { if (api.log) api.log('memory', 'could not set up the memory folder: ' + e.message) }
       current = readJson(briefFile)
+      startWorld()
       bot.on('death', onDeath); bot.on('spawn', onSpawn)
       timer = setInterval(() => { try { tick() } catch (e) { lastError = e.message; if (api.log) api.log('memory', 'tick failed: ' + e.message) } }, TICK_MS)
       if (timer.unref) timer.unref()
     },
     stop() {
       clearInterval(timer); timer = null
+      stopWorld()
       bot.removeListener('death', onDeath); bot.removeListener('spawn', onSpawn)
       const g = G(); if (g && g.brief === current) delete g.brief
       if (bot._memory && bot._memory.v === 1) delete bot._memory
