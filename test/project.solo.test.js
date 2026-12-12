@@ -222,7 +222,8 @@ test('real stick recipe respects remaining roof planks, permits surplus, and can
   await r.next()
   await r.next()
   assert.equal(r.S.fuelPlan(), null)
-  for (let i = 0; i < 50 && r.placed.size < 8; i++) await r.next()
+  // Roof order can change. Exercise the same three-plank reservation.
+  for (let i = 0; i < 60 && r.bag.oak_planks > 3; i++) await r.next()
   assert.equal(r.bag.oak_planks, 3)
   r.restart()
   const { bot, S, bag } = r
@@ -324,6 +325,57 @@ test('withdrawn permit cannot redirect shortages to ordinary mining or chest sea
   assert.equal(r.G.pick().id, 'restock')
   r.X.setMode('off')
   assert.equal(r.G.pick().id, 'restock')
+})
+
+for (const root of ['observatory','mining-base']) test(root + ' reuses visible supports across restart and leaves an exit', async t => {
+  const mine = root === 'mining-base'
+  const r = field(t, root, mine ? 'restart' : 'stocked')
+  const cells = require('../brain/autopilot/projectsolo').blueprint(root,v(0,64,0))
+  const path = points => points.slice(1).reduce((n,p,i) => n + p.distanceTo(points[i]),0)
+  const route = [], go = r.S.goto
+  r.S.goto = async (...args) => {
+    const result = await go(...args)
+    if (r.placed.size) route.push(r.bot.entity.position)
+    return result
+  }
+  for (let i = 0; i < 120 && r.placed.size < cells.length; i++) {
+    const before = r.placed.size
+    await r.next()
+    if (!r.placed.size) continue
+    assert.equal(r.placed.size, before + 1)
+    if (!before) {
+      route.push(r.bot.entity.position)
+      r.restart()
+    }
+  }
+  assert.equal(r.placed.size, cells.length)
+  for (const c of cells) assert.equal(r.S.block(c.pos).name, c.item)
+  for (const z of [0,1,2]) for (const y of [64,65]) assert.equal(r.S.block(v(2,y,z)).name,'air')
+  await r.next()
+  assert.equal(r.X.status().projects[0].state,'done')
+  const old = path([...cells.map(c => c.stand),v(2,64,2)])
+  t.diagnostic(JSON.stringify({old,travel:path(route)}))
+  assert.ok(path(route) < old / 2)
+})
+
+test('lost sight during equip prevents a click and a fresh scan resumes', async t => {
+  const r = field(t,'mining-base','restart')
+  const equip = r.bot.equip, raycast = r.bot.world.raycast
+  r.bot.equip = async (it, slot) => {
+    await equip.call(r.bot,it,slot)
+    if (it.name === 'oak_planks') r.bot.world.raycast = () => null
+  }
+  for (let i = 0; i < 10; i++) {
+    await r.G.step()
+    if (r.event.out !== 'ok') break
+  }
+  assert.match(r.event.why,/no visible support/)
+  assert.equal(r.placed.size,0)
+  r.bot.equip = equip
+  r.bot.world.raycast = raycast
+  r.restart()
+  await r.next()
+  assert.equal(r.placed.size,1)
 })
 
 for (const root of ['observatory','mining-base']) test(root + ' development stage reloads through the real picker with chores enabled', async t => {
