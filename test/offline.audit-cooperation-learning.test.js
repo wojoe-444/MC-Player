@@ -3,12 +3,7 @@
 // protocol. Offline only: no server, bed, live data, network or paid calls.
 // Evidence and interpretation: docs/AUDIT-SETTLEMENT-LEARNING.md.
 //
-// Two kinds of test:
-// * CONTROL  a falsification attempt that the current judge or harness defeats.
-//            These must pass.
-// * GAP      a synthetic negative control that the current code wrongly accepts.
-//            Marked `todo`, so they report "not ok ... # TODO" without failing
-//            the run. Each asserts the DESIRED behaviour; it passes once fixed.
+// Controls, documented limitations and mandatory regressions for all five original gaps.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
@@ -237,7 +232,7 @@ function environmental(seen) {
     }
     seen.push({ job, start: input.start })
     return { trace: job.from ? [live] : [], ticks: job.ticks, live, seconds: 1,
-      crafted: job.from ? next : null, ideas: null, clock: { zero: 0 } }
+      crafted: job.from ? next : null, ideas: null, clock: { saved: 0, zero: 0, day: 25, daytime: 3000 } }
   }
 }
 
@@ -273,8 +268,8 @@ test('CONTROL L3 null is not zero: a missing statistic in one probe arm leaves t
   assert.equal(r.curves.find(c => c.kind === 'probe' && c.day === 50).delta.efficiency, null)
 })
 
-test('GAP L4 probe pairs are "matched" even when their start clocks differ by the full 600-tick drift allowance',
-  { todo: 'report() compares world, state, memory and live bag/pos/hp/food, but not clock.zero' }, async t => {
+test('REGRESSION L4 reject probe pairs separated by the full 600-tick drift allowance',
+  async t => {
     const { step } = setup(t)
     const run = environmental([])
     let r
@@ -283,12 +278,32 @@ test('GAP L4 probe pairs are "matched" even when their start clocks differ by th
         const out = await run(base, job, input)
         // play() accepts zero - saved.time <= 600. A 600-tick (30 s) shift moves
         // a 6,000-tick probe across a time-of-day boundary (dusk, sleep window).
-        return job.kind === 'probe' && job.arm === 'reset' ? { ...out, clock: { zero: 600 } } : out
+        return job.kind === 'probe' && job.arm === 'reset' ? { ...out, clock: { ...out.clock, zero: 600, daytime: 3600 } } : out
       })
     }
     const probes = r.curves.filter(c => c.kind === 'probe')
+    assert.equal(probes.length, 4)
+    assert.equal(r.probeSummary.efficiency.observed, 0)
+    assert.ok(probes.every(c => c.delta.efficiency === null && c.retained && c.reset))
     assert.ok(probes.every(c => c.status !== 'matched'), JSON.stringify(probes.map(c => c.status)))
   })
+
+function analyzeIdeas(kind, counts) {
+  const rows = T.schedule().filter(j => j.kind === kind && j.day === 25).map(job => ({
+    job, live, ticks: job.ticks, clock: { saved: 0, zero: 0, day: 25, daytime: 3000 },
+    start: { world: 'same', state: job.arm, memoryFiles: job.arm === 'retained' ? ['memory/x'] : [] },
+    scores: T.score([live], job.ticks, 1, counts[job.arm])
+  }))
+  const report = T.report({ rows, attempts: [], plan: { policy: T.policy } })
+  const curve = report.curves.find(c => c.kind === kind && c.day === 25)
+  assert.equal(curve.status, kind === 'probe' ? 'matched' : 'confounded')
+  for (const arm of ['retained', 'reset']) {
+    assert.equal(curve[arm].counts.ideas, counts[arm])
+    assert.equal(curve[arm].ambitions, null)
+  }
+  assert.equal(curve.delta.ambitions, null)
+  assert.deepEqual(report.probeSummary.ambitions, { observed: 0, planned: 4, ties: 0, meanDelta: null, independentHistoryCI: null })
+}
 
 // Drive the real learning-bed run() with the server boundary stubbed, so the
 // production ambitions arithmetic (prior ideas subtracted per arm) is exercised.
@@ -324,8 +339,8 @@ const interests = (dir, ideas) => {
 
 // Campaign blocks only: 5 days exceed the ripen delay, so a reset arm can re-earn
 // an idea its retained twin already completed (in 6,000-tick probes see L6 instead).
-test('GAP L5 ambitions in campaign blocks: identical play (complete vantage A) earns 1 idea with memory reset and 0 with memory retained',
-  { todo: 'ambitions subtracts each arm\'s own remembered ideas, so forgetting is rewarded for repeating work' }, async t => {
+test('REGRESSION L5 repeating vantage A after forgetting changes raw counts but earns no campaign credit',
+  async t => {
     const root = fs.mkdtempSync(join(os.tmpdir(), 'learning-audit-bed-'))
     t.after(() => F.removeInside(os.tmpdir(), root))
     const world = join(root, 'cp-world'), fresh = join(root, 'fresh'), retained = join(root, 'retained')
@@ -343,7 +358,16 @@ test('GAP L5 ambitions in campaign blocks: identical play (complete vantage A) e
       const r = await B.run({ build: {} }, base + '-try', { ...job, arm }, input, () => {})
       counts[arm] = r.ideas
     }
-    assert.deepEqual(counts, { retained: 1, reset: 1 }, 'same play, different ambitions credit: ' + JSON.stringify(counts))
+    assert.deepEqual(counts, { retained: 0, reset: 1 })
+    analyzeIdeas('campaign', counts)
+    // Missing interests in a retained state are not a known empty baseline.
+    const unknown = join(root, 'unknown')
+    fs.mkdirSync(unknown)
+    const input = { world, state: fresh, start: { world: 'w', state: 'unknown', memoryFiles: ['memory/map'] } }
+    setInput(input)
+    const result = await B.run({ build: {} }, unknown, { ...job, arm: 'retained' }, input, () => {})
+    assert.equal(result.ideas, null)
+    analyzeIdeas('campaign', { retained: result.ideas, reset: 0 })
   })
 
 // The real interests module: a revisit idea needs a memory older than the
@@ -360,10 +384,12 @@ function probeIdeas(t, player, history) {
   X.observe({ pos: { x: -40, y: 80, z: -40 }, day: D, tags: ['height', 'wide'], score: 1, away: 40 })
   return [D, D + 1].reduce((n, day) => n + X.propose({ day }).filter(i => i.kind === 'revisit').length, 0)
 }
-test('GAP L6 ambitions in probes: a first-life arm has no opportunity, so retained minus reset is non-negative by construction',
-  { todo: 'probe ambitions is a memory-presence detector, not an improvement measure; it is not null for the reset arm' }, t => {
+test('REGRESSION L6 first-life probes cannot propose revisits and neither arm scores ambitions',
+  t => {
     for (const player of ['ozogo444', 'ozooffline']) {
       assert.ok(probeIdeas(t, player, true) >= 1, 'retained can propose from an old memory')
-      assert.ok(probeIdeas(t, player, false) >= 1, player + ': first-life probe can never propose a revisit idea within 6,000 ticks')
+      assert.equal(probeIdeas(t, player, false), 0, player + ': no ripe memory in a first-life probe')
     }
+    analyzeIdeas('probe', { retained: 1, reset: 0 })
+    analyzeIdeas('probe', { retained: 0, reset: null })
   })

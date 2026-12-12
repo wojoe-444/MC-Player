@@ -167,11 +167,14 @@ test('IPC worker success needs RCON arrival, and an inventory mismatch refuses p
         const server = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
         o.onChild(server)
         const rcon = { close() {}, async cmd(c) {
+          if (c === 'save-all flush') return 'Saved the game'
+          if (c === 'stop') { server.stdin.end(); return 'Stopping the server' }
           if (c.endsWith(' Inventory')) return '[{id: "minecraft:bread", count: ' + count + '}]'
           if (c.endsWith(' Pos')) return '[' + (samples++ ? x : -27.5) + 'd, 64.0d, 0.5d]'
           return 'Test passed'
         } }
-        return { rcon, async stop() { server.stdin.end(); await new Promise(resolve => server.once('exit', resolve)) } }
+        return { rcon, log: () => '[Server thread/INFO]: Stopping server\nSaving players\nSaving worlds\nThreadedAnvilChunkStorage: All dimensions are saved',
+          async stop() { if (server.exitCode == null) { server.stdin.end(); await new Promise(resolve => server.once('exit', resolve)) } } }
       }
     })
   }
