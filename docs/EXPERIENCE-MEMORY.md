@@ -124,3 +124,7 @@ Reverting the commit is safe: nothing else reads these files, and `reflect.js` a
 * **Half-lives, the 3-failure rule and the caps are first guesses**, not tuned. The journal keeps 30 days; the consolidated records outlive it (decaying), so a very old answer rests on the record alone.
 * Promises are never inferred from chat; they are made explicitly or by a `promise` event. Breaking one is a decision for the player, not a timeout.
 * Not measured: whether recall changes any outcome. That is #453 (retained versus reset memory).
+
+## Promise `need` and re-made promises (issue #463)
+`promise.make` takes an optional `need: { item, n }`: the units that promise commits. Whoever offers that item (brain/negotiate) subtracts the open promises' `need` from what it may give away, so a player's earlier commitments are never traded away. A malformed `need` is dropped, not guessed.
+A promise that was closed and is made again (same person, same words apart from numbers) now takes the **new text** and need when it reopens; before, it kept the old numbers.

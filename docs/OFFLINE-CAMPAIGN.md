@@ -10,7 +10,7 @@ the clock, the configuration and a provenance record (seed, profile, commit, ver
 Code: `tools/offline/lib/campaign.js` (the store and its API), `campaign-fs.js` (safe copy, hash, delete), `campaign-lock.js` (one writer), `campaign-identity.js` (reads
 `level.dat` and the saved player), `campaign-run.js` (a segment: resume or start, verify, save, stop request), the hooks in `lib/runner.js` and the `campaign` command in `bed.js`.
 Tests: `test/offline.campaign.test.js` (store, 25 tests) and `test/offline.campaign-run.test.js` (segments, keys, locks, CLI guards, 10 tests); both use synthetic temp folders only (no server, no Minecraft, no network).
-Shared board (issue #462): `--board` on `campaign create` gives two bots one board folder that is checkpointed with the world; see "Shared board" below and `docs/SHARED-BOARD.md`.
+Shared board (issue #462): `--board` on `campaign create` gives two bots one board folder that is checkpointed with the world; see "Shared board" below and `docs/SHARED-BOARD.md`. `--board --negotiate` (issue #463) also gives each bot `BOT_NEGOTIATE=1`, so they trade through it (`docs/NEGOTIATE.md`); the flag is part of the campaign config.
 Two agents (issue #461): `lib/agents.js` (roster, folders, environment isolation, memory summary, restart evidence), `lib/supervisor.js` (one process per bot, restart one) and `test/offline.agents.test.js` (18 tests, same rules: synthetic folders and fake processes only). See "Two agents in one world" below.
 
 ## Layout

@@ -32,9 +32,10 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 // sharedDir (a campaign only): where the brain's shared files live. A disposable run keeps them in the run folder and drops them with it; a campaign puts them inside the bot's own state
 // folder, so they are checkpointed and restored with the bot's memory (placed blocks, ledgers) instead of starting empty on every resume.
 // board (issue #462, a campaign created with --board only): { dir, agent }: the bot gets the shared board's folder and its own writer id, and nothing else about it
-function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null } = {}) {
+// negotiate (issue #463): with a board only, BOT_NEGOTIATE=1 switches brain/negotiate on for this bot; an inherited BOT_NEGOTIATE is never passed on
+function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
-  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_BOARD(?:_|$)/i.test(k)) env[k] = v
+  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$)/i.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })
@@ -44,7 +45,7 @@ function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = n
     SURVIVAL_TIME_RESET: '0',
     // every shared file the brain knows of, inside this run (they resolve there anyway, relative to the bot folder; this makes it explicit)
     BOT_REGISTRY: path.join(shared, 'registry.json'), BOT_PLACED: path.join(shared, 'placed-blocks.json'), BOT_SHARED: shared, BOT_BASES_DIR: shared, BOT_LEDGER_DIR: path.join(shared, 'ledger'),
-    BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json'), ...(board ? Bd.envFor(board.agent, board.dir) : {}) }
+    BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json'), ...(board ? Bd.envFor(board.agent, board.dir) : {}), ...(board && negotiate ? { BOT_NEGOTIATE: '1' } : {}) }
 }
 function startBot(botDir, env) {
   const out = fs.openSync(path.join(botDir, 'join.log'), 'a')
@@ -164,7 +165,7 @@ async function runScenario(o) {
       boardAtResume = bp.summary
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
-    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a } } : {}) })]))
+    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
     Ag.assertIsolated(envs, folders)
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
     sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),

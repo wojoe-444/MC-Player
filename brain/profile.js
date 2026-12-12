@@ -11,6 +11,7 @@
 //   steps            the assistant's allowed routine step ids (null = built-in list)
 //   disabledModules  brain modules not to load (what disabled-modules.json did)
 //   persona          optional override of the planner's one-line self description
+//   trade            optional teammate-trading policy for brain/negotiate (opt-in module): keep (units never offered), never (extra items never traded), maxPerTrade, enabled
 //   router.mode / director.mode   defaults for the chat decision router and the pilot director (their own saved switches still win)
 //
 // Each field falls back to the file it replaced, so a bot folder with no profile.json behaves exactly as before:
@@ -68,6 +69,7 @@ function createProfile({ stateDir, env = process.env, botName = null, now = Date
       name, role, stance, steps, disabledModules,
       planner: { enabled: plannerEnabled, brief: pf.planner && typeof pf.planner.brief === 'boolean' ? pf.planner.brief : null },      // brief: the dawn brief (brain/memory); null = on for a hillclimber, off for an assistant
       persona: pf.persona || null,
+      trade: pf.trade && typeof pf.trade === 'object' && !Array.isArray(pf.trade) ? pf.trade : null,                  // brain/negotiate (issue #463): { keep: { item: n }, never: [items], maxPerTrade, enabled }; only read when the module is on
       router: { mode: pf.router && pf.router.mode || null },
       director: { mode: pf.director && pf.director.mode || null },
       hasFile: has, file, stanceSince: pf.stanceSince || modeJ.since || null, source: src

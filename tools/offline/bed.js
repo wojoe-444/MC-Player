@@ -13,7 +13,7 @@
 //   node tools/offline/bed.js worlds [--set dev|legacy|acceptance]    the world sets (the frozen acceptance set shows only its pin unless --allow-acceptance)
 //   node tools/offline/bed.js scheduled                                what Task Scheduler runs: stays out of the way while Walter's world is up, else judges main
 //   node tools/offline/bed.js install-task [--minutes 120] | uninstall-task | task-status       the "MC-Player Offline Tests" entry
-//   node tools/offline/bed.js campaign create NAME --scenario S [--set legacy|dev] [--world ID] [--bot ozo|smeo|ozo,smeo] [--board]      an opt-in named world (--board: two bots share one board folder checkpointed with the world, issue #462, docs/SHARED-BOARD.md) that can be stopped and resumed (docs/OFFLINE-CAMPAIGN.md); two bots play together (issue #461)
+//   node tools/offline/bed.js campaign create NAME --scenario S [--set legacy|dev] [--world ID] [--bot ozo|smeo|ozo,smeo] [--board [--negotiate]]      an opt-in named world (--board: two bots share one board folder checkpointed with the world, issue #462, docs/SHARED-BOARD.md; --negotiate: and trade through it, issue #463, docs/NEGOTIATE.md) that can be stopped and resumed (docs/OFFLINE-CAMPAIGN.md); two bots play together (issue #461)
 //   node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change]      one segment: resume the last checkpoint (or build the stage the first time), play, stop, checkpoint
 //   node tools/offline/bed.js campaign stop NAME | restart NAME --agent ID | status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
 // Worlds and caching (run, compare, baseline): --set legacy|dev|acceptance (default legacy: the original world), --world ids, --limit N (the first N worlds), --allow-acceptance (needed for the
@@ -259,7 +259,7 @@ async function campaignRun(store, name) {
     for (const b of bots) if (!fs.existsSync(path.join(codeDir, 'bots', b, 'profile.json'))) throw new Error('missing bot profile ' + b)
     const scale = opt('minutes') != null ? Number(opt('minutes')) / sc.minutes : Number(opt('scale', 1)), botRandom = opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
     if (!Number.isFinite(scale) || scale <= 0 || scale > 24 * 60 / sc.minutes || (botRandom !== null && !Number.isSafeInteger(botRandom))) throw new Error('invalid --minutes, --scale or --bot-random-seed')
-    const plan = Fx.plan(sc, world), config = CR.configOf({ sc, world, plan, bot: bots[0], bots, board: !!cfg.board })
+    const plan = Fx.plan(sc, world), config = CR.configOf({ sc, world, plan, bot: bots[0], bots, board: !!cfg.board, negotiate: !!cfg.negotiate })
     const opened = CR.openSegment(store, name, { agents, config, allowConfigChange: flag('allow-config-change') })
     if (!opened.ok) return refused(opened)
     const seg = opened.seg
@@ -296,9 +296,10 @@ async function campaignCmd() {
     if (worlds.length !== 1) throw new Error(`pick exactly one world (--set legacy, or --set dev --world dev-01); ${worlds.length} matched`)
     const bots = Ag.parseBots(opt('bot', 'ozo')), agents = Ag.roster(bots)       // one bot: the bed's historic account name; two: OzoOffline and SmeoOffline
     const board = flag('board'); if (board && bots.length < 2) throw new Error('--board is for two bots playing together: --bot ozo,smeo')
-    const { set: _s, ...world } = worlds[0], r = CR.create(store, name, { sc, world, plan: Fx.plan(sc, world), agents, bots, board })
+    const negotiate = flag('negotiate'); if (negotiate && !board) throw new Error('--negotiate needs --board: bots trade through the shared board (issue #463, docs/NEGOTIATE.md)')
+    const { set: _s, ...world } = worlds[0], r = CR.create(store, name, { sc, world, plan: Fx.plan(sc, world), agents, bots, board, negotiate })
     if (!r.ok) return refused(r)
-    show({ created: name, id: r.id, scenario: sc.name, world, bot: bots.length === 1 ? bots[0] : undefined, bots: bots.length > 1 ? bots : undefined, board: board || undefined, agents: agents.map(a => ({ id: a.id, username: a.username })), folder: r.dir, next: `node tools/offline/bed.js campaign run ${name} --minutes 2` }); return 0
+    show({ created: name, id: r.id, scenario: sc.name, world, bot: bots.length === 1 ? bots[0] : undefined, bots: bots.length > 1 ? bots : undefined, board: board || undefined, negotiate: negotiate || undefined, agents: agents.map(a => ({ id: a.id, username: a.username })), folder: r.dir, next: `node tools/offline/bed.js campaign run ${name} --minutes 2` }); return 0
   }
   if (sub === 'run') return campaignRun(store, name)
   if (sub === 'stop') { const r = CR.requestStop(store, name); if (!r.ok) return refused(r); console.log(r.running ? `stop requested: the segment (pid ${r.holder.pid}) checkpoints and ends within a few seconds` : r.reason); return 0 }

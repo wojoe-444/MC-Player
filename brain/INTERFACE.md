@@ -464,6 +464,14 @@ side-effect-free preflight BEFORE it scores anything; with sparse evidence or a 
 
 `brain/board` is a **service** that two or more bots of one world share through one folder: facts, offers, requests and time-limited holds (reservations of units, claims on requests), each owned by the writer that published it.
 Off unless the process has `BOT_BOARD_DIR` and `BOT_BOARD_WRITER` (the offline bed sets them in a campaign created with `--board`) and a world id (`BOT_WORLD_ID`); then `bot._board` is the only door, otherwise nothing is defined
-and a single-player bot is exactly what it was (`BOT_BOARD=0` forces off). It adds no scheduler task, no chat, no decision; nothing in the brain calls it yet. It reads the bot's clock (`bot.time.age`) and nothing else of the bot.
+and a single-player bot is exactly what it was (`BOT_BOARD=0` forces off). It adds no scheduler task, no chat, no decision; `brain/negotiate` (section 20, opt-in) is its first consumer. It reads the bot's clock (`bot.time.age`) and nothing else of the bot.
 Calls return `{ ok, ... }` or `{ ok: false, code, reason }`; every changing call takes `op`, a retry key (same op, same answer, nothing written twice). A hold is a note of intent and **never permission**: its answer says `permission: false`
 and `permission()` is always no; the rules in CLAUDE.md (ask first, no raiding, line of sight) are unchanged. Rules, wiring, evidence and gaps: `docs/SHARED-BOARD.md`.
+
+## 20. Negotiation: teammates trading through the board (v1; issue #463, roadmap #439 R4)
+
+`brain/negotiate` is the first **consumer** of the shared board (section 19). Opt-in twice: `BOT_NEGOTIATE=1` (the bed sets it for a campaign created with `--board --negotiate`) and `bot._board`; otherwise it defines nothing, registers no command and no pilot option.
+It answers the board on a 2 s tick that moves nothing and submits no scheduler task: a teammate's request gets a full offer, a **partial counteroffer** of what is really spare (bag minus the player's own promises, keep list and open offers), or a refusal; an offer addressed to it is accepted (a hold) when it covers its minimum, otherwise turned down.
+Each side writes one promise into its own memory (`bot._memory.experience.promise.make({ ..., need: { item, n } })`) and closes it kept, broken or released with a reason; no ledger, no agreement. The hand-over is counted by both bags (`trade.gave`, `trade.got`, then `fulfil`), a disagreement is a `trade.dispute` record.
+Doors: `bot._negotiate = { want, ask, offerTo, cancel, handover, status, tick, nextHandover, permission }`; chat commands (owner only) `trade status`, `ask <mate> for <n> <item>`, `offer <n> <item> to <mate>`, `cancel trade`, `trade handover`; pilot options `trade-ask` (instant) and `trade-handover` (idle only, through the director's gates).
+Speech is templates about the bot's own acts under a budget (one line per 8 s, 12 an hour, no repeats) on top of `api.say`. Rules, evidence and limits: `docs/NEGOTIATE.md`.
