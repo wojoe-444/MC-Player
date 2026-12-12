@@ -73,7 +73,7 @@ for (const root of ['observatory','mining-base']) {
     await monitor.sample(async c => { cmds.push(c); return 'Test passed' }, { pos: [-25,64,0] }, 800)
     assert.match(cmds[0], /unless entity .* run fill/)
     assert.equal(monitor.data.barrier.t,800)
-    for (const t of [1000,2000,12000,13000]) await monitor.sample(async () => 'Test passed', { hp: 20, food: 20, day: 6000, pos: [2,64,2] }, t)
+    for (const t of [1000,2000,12000,13000]) await monitor.sample(async () => 'Test passed', { hp: 20, food: 20, day: 6000, pos: [2,64,2] }, t, { pid: 102 })
     assert.equal(monitor.data.maxUseMs,1000)
   })
 
@@ -142,3 +142,15 @@ for (const root of ['observatory','mining-base']) {
     assert.equal(fs.existsSync(path.join(bedDir,'runs',result.id,'bot')),false)
   })
 }
+
+test('restart proof requires a continuous interval in the replacement bot', async () => {
+  const m = PT.monitor(PT.scenario('observatory', 'restart').projectTrial)
+  const sample = (t,pid) => m.sample(async () => 'Test passed', { pos: [2,64,2], hp: 20, food: 20, day: 6000 }, t, { pid })
+  for (let t = 0; t <= 9000; t += 1000) await sample(t, 101)
+  assert.equal(m.data.maxUseMs, 0)
+  for (let t = 10000; t <= 14000; t += 1000) await sample(t, 102)
+  for (let t = 15000; t <= 19000; t += 1000) await sample(t, 103)
+  assert.equal(m.data.maxUseMs, 4000)
+  for (let t = 20000; t <= 23000; t += 1000) await sample(t, 103)
+  assert.equal(m.data.maxUseMs, 8000)
+})

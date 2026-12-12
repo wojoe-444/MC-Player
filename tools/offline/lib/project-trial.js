@@ -98,7 +98,7 @@ function prepare(trial, runDir, env) {
 function monitor({ root, mode }) {
   const mine = root === 'mining-base'
   const data = { root, mode, observations: [], maxUseMs: 0, modelBudgetUSD: 0, modelEnabled: false }
-  let start, last, request
+  let start, last, request, observedPid
   const passed = async (cmd, condition) => /test passed/i.test(await cmd('execute if ' + condition))
   async function sample(cmd, row, t, checkpoint) {
     if (mode === 'detour' && !data.barrier && row?.pos?.[0] > -29 && row.pos[0] < -13) {
@@ -112,7 +112,15 @@ function monitor({ root, mode }) {
       data.interrupt = { t, pos: row.pos, pid: checkpoint?.pid, progress: checkpoint?.progress }
       request = { id: 'ozo', why: 'partial canopy, walls unfinished' }
     }
-    const inside = row?.pos?.map(Math.floor).join() === '2,64,2'
+    // Checkpoint pids belong to the bot, while the supervisor records its wrapper.
+    // Do not splice observations across bot lifetimes or count pre-restart use.
+    if (observedPid !== checkpoint?.pid) {
+      last = null
+      data.maxUseMs = 0
+      observedPid = checkpoint?.pid
+    }
+    const resumed = mode !== 'restart' || (data.interrupt && observedPid !== data.interrupt.pid)
+    const inside = observedPid && resumed && row?.pos?.map(Math.floor).join() === '2,64,2'
     const condition = mine ? 'block 1 64 2 minecraft:chest{Items:[{id:"minecraft:raw_iron",count:1}]}'
       : 'block 2 66 2 minecraft:glass if entity @a[name=OzoOffline,x_rotation=-90..-89]'
     if (inside && row.hp >= 16 && row.food >= 14 && row.day === 6000 &&
