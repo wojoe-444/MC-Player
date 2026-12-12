@@ -128,3 +128,50 @@ test('E1: a real log gain recovers quickly and the second dry spell stays bounde
     assert.ok(after.every(n => n <= 2), 'second dry spell: ' + after)
   }
 })
+
+// The five-hour E1 world crosses the exploration leash. Its getters carry
+// evaluator state, so construct a new world for every comparison.
+function replayE1(playerRandom) {
+  const w = L.world({ churn: 'new-kinds', returnHow: 'bag', returnAt: 5 * HOUR, goneAt: 330 * MIN })
+  return L.sim('repaired').play({ ...w.scenario, horizonMs: 570 * MIN }, {
+    seed: L.SEEDS[0].seed, playerRandom, restartEveryMs: 7 * MIN, maxSteps: 22800,
+  })
+}
+
+test('E1 replay ignores ambient draws and preserves the original duration stream across restarts', async () => {
+  const original = Math.random
+  try {
+    Math.random = () => 0
+    const a = await replayE1()
+    assert.ok(a.notes[0].reachedHorizon && a.notes[0].restarts > 0)
+    const ambient = Math.random = () => 0.25
+    assert.deepEqual(await replayE1(), a)
+    assert.equal(Math.random, ambient)
+    const zero = await replayE1(() => 0), quarter = await replayE1(() => 0.25)
+    const times = r => r.ledger.filter(x => x.step === 'wood').map(x => x.t)
+    assert.notDeepEqual(times(zero), times(quarter), 'control must exercise the leash')
+    const { physics } = L.world({ churn: 'new-kinds', returnHow: 'bag', returnAt: 5 * HOUR }).scenario
+    for (const r of [a, zero, quarter]) {
+      const rnd = L.sim('repaired').mulberry(L.SEEDS[0].seed)
+      for (const row of r.ledger) assert.equal(row.ms, Math.round(physics[row.step].cost * (1 + 0.1 * (rnd() * 2 - 1))))
+    }
+  } finally { Math.random = original }
+})
+
+test('E1 survives one busy retry checkpoint read in the second dry spell', async () => {
+  const fs = require('node:fs'), read = fs.readFileSync
+  let injected = false
+  try {
+    fs.readFileSync = function (file, ...args) {
+      if (!injected && path.basename(file) === 'autopilot-retry.json' && Date.now() - L.T0 >= 420 * MIN) {
+        injected = true
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      return read(file, ...args)
+    }
+    const r = await replayE1()
+    assert.ok(injected && r.notes[0].reachedHorizon)
+    assert.deepEqual(r.boundary.leaks, [])
+    assert.ok(L.worstWindow(r.ledger, 'wood', 'oak_log', 390 * MIN, 570 * MIN) <= 2)
+  } finally { fs.readFileSync = read }
+})

@@ -7,7 +7,8 @@
 //   EVALUATOR side: `truth` (the real bag, the real position, hidden flags, the response of each step to being run: cost, effect, failure) and the ledger. The brain never gets a
 //                  reference to them. The symptom is later read from the LEDGER, never from what the bot says about itself (its return values, G.stepWhy, retry status).
 //
-// Everything is deterministic given (scenario, seed): a seeded generator jitters each step's cost by a few percent, so repeats are different clocks over the same world.
+// Like the clock, Math.random is process-wide. Run plays serially, with fresh scenario state.
+// Keep player draws independent of duration jitter and continuous across segment restarts.
 'use strict'
 const fs = require('fs')
 const os = require('os')
@@ -34,24 +35,28 @@ function dueTest(due, S, seen, since) {
   })
 }
 
-// Plays the scenario. Returns { ledger, boundary, final, notes } and always restores everything it patched (Date.now, two environment variables, its temp folder).
+// Plays the scenario. Returns { ledger, boundary, final, notes } and restores its process globals.
 //   scenario: { world, steps[], physics{}, horizonMs, config: { retry, missions }, jitter }      (replay-scenario.js builds and validates it)
 //   opts.seed  the jitter's seed;   opts.canary  a string that must never appear in anything handed to the player (the evaluator's own marker)
+//   opts.playerRandom  optional deterministic draw function for sensitivity tests
 //   opts.restartEveryMs  (issue #469) play the horizon as campaign segments: every so often the brain is disposed and built again from its own state folder, as a
 //                        process restart between #452 campaign segments would; the world (truth), the clock and the ledger carry on. 0 (the default) = one segment.
 async function play(scenario, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-sim-'))
   const realNow = Date.now
+  const realRandom = Math.random
   const saved = { retry: process.env.AUTOPILOT_RETRY, registry: process.env.BOT_REGISTRY }
   try { return await playIn(scenario, opts, dir) } finally {
     Date.now = realNow
+    Math.random = realRandom
     for (const [k, val] of [['AUTOPILOT_RETRY', saved.retry], ['BOT_REGISTRY', saved.registry]]) { if (val === undefined) delete process.env[k]; else process.env[k] = val }
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the OS temp folder is cleaned by the OS */ }
   }
 }
 
-async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000, restartEveryMs = 0 }, dir) {
+async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxSteps = 4000, restartEveryMs = 0 }, dir) {
   const rnd = mulberry(seed)
+  Math.random = playerRandom ?? mulberry(seed ^ 0x9e3779b9)
   const T0 = scenario.world.t0
   const clock = { t: T0 }
   Date.now = () => clock.t
@@ -99,11 +104,25 @@ async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000, rest
     contract: { history: () => cross(results) },
   }
   const api = { statePath: (f) => path.join(dir, f), now: () => clock.t, pid: 100 }
-  let G = null
+  let G = null, retryError = null, expectCheckpoint = false
+  // The live picker fails open. A replay with a failed checkpoint cannot
+  // establish what the policy would do across a successful restart.
+  const log = (tag, message) => {
+    if (['RETRY_IO', 'RETRY_LOAD_ERR', 'RETRY_ERR'].includes(tag) && !retryError) {
+      retryError = new Error(`replay +${clock.t - T0}ms: ${tag} ${message}`)
+    }
+  }
   const boot = () => {
-    G = require('../../../brain/autopilot/goals')(S, { goSurface: async () => 'up' }, api, () => {})
+    G = require('../../../brain/autopilot/goals')(S, { goSurface: async () => 'up' }, api, log)
+    if (retryError) throw retryError
     G.state.home = [0, 64, 0]
     G.state.heading = 0
+  }
+  const dispose = () => {
+    const current = G
+    G = null
+    current.dispose()
+    if (retryError) throw retryError
   }
   try {
     boot()
@@ -151,16 +170,29 @@ async function playIn(scenario, { seed = 1, canary = null, maxSteps = 4000, rest
     while (clock.t < until && n < maxSteps) {
       // a restart between segments: whatever the brain keeps only in memory (cooldowns, fail counts, the commitment) is lost; its state files (the retry checkpoint,
       // the mission store, autopilot-state.json) are what the next segment starts from. Switches written as files (retry-on, missions-on) persist like on a real bot.
-      if (clock.t >= nextRestart) { try { G.dispose() } catch { /* nothing to undo */ } boot(); G.steps.length = 0; G.steps.push(...steps); restarts++; while (nextRestart <= clock.t) nextRestart += every }
+      if (clock.t >= nextRestart) {
+        expectCheckpoint ||= G.retry?.ready
+        dispose()
+        boot(); G.steps.length = 0; G.steps.push(...steps)
+        restarts++; while (nextRestart <= clock.t) nextRestart += every
+      }
       await G.step(); n++
+      if (retryError) throw retryError
+      if (expectCheckpoint && G.retry?.ready) {
+        // Zero restored holds is valid. Missing or unreadable state is not.
+        if (G.retry.lastLoad?.restored == null) throw new Error(`replay +${clock.t - T0}ms: retry checkpoint lost at restart ${restarts}`)
+        expectCheckpoint = false
+      }
     }
     events.push({ stepsPlayed: n, endedAt: clock.t - T0, reachedHorizon: clock.t >= until, ...(every ? { restarts, restartEveryMs: every } : {}) })
-    return {
+    const result = {
       ledger, boundary, notes: events,
       final: { bag: clone(truth.bag), tier: truth.tier, food: truth.food, pos: [truth.pos.x, truth.pos.y, truth.pos.z], flags: clone(truth.flags), t: clock.t - T0 },
       // what the bot says about itself: kept ONLY so a report can show it next to the ledger. No verdict is ever read from it.
       selfReport: (() => { try { return { retry: G.retry && G.retry.status ? { mode: G.retry.status().mode, held: (G.retry.status().held || []).map((h) => h.step) } : null, fails: clone(G.fails) } } catch { return null } })(),
     }
+    dispose()
+    return result
   } finally {
     try { G && G.dispose && G.dispose() } catch { /* nothing to undo */ }
   }

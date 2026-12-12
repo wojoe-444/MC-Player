@@ -1,5 +1,5 @@
 'use strict'
-// Run the unchanged #469 check twice with the same harness. The original files are
+// Run the unchanged #469 check with each revision's simulator. The frozen files are
 // verbatim from 5386a8e, so this also works in a shallow checkout. Keep separate
 // module trees so goals.js hot reloads and calibration fingerprints see real files.
 const fs = require('node:fs')
@@ -25,7 +25,7 @@ async function historical(fn) {
     for (const file of files) {
       if (file === 'brain/autopilot/timber.js') continue
       const dest = path.join(dir, file)
-      const src = /^brain\/autopilot\/retr(y|ies)\.js$/.test(file)
+      const src = file === 'tools/offline/lib/replay-sim.js' || /^brain\/autopilot\/retr(y|ies)\.js$/.test(file)
         ? path.join(__dirname, 'fixtures/retry-5386a8e', path.basename(file)) : path.join(root, file)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
       // Undo the matcher and wood observation edits only in the disposable control.

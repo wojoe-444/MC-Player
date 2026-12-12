@@ -100,8 +100,13 @@ Survival and free time are decided before either rule, exactly as in #444.
 | another bot, another world, another version | discarded, reported in `status().lastLoad` |
 | a record with a bad id, class, numbers, or a hold over an hour out | that record is dropped, the rest stay |
 | a hold that expired while the bot was away | eligible immediately. Keep non-stale escalated history for the probe and discard ordinary expired records |
-| corrupt file | renamed to `.corrupt`, start clean |
+| malformed JSON | attempt to rename to `.corrupt`, start clean |
+| missing file | start clean after a second read |
+| other read error | report `lastLoad.readError`, run in memory and leave the unread checkpoint untouched for the session |
+| write or rename error | report the failure and keep the state dirty for the next save |
 | a restart | holds persist; they reopen on any relevant change (a death resets the bag, and whatever it gains afterwards that a hold named, or a new kind before escalation, reopens it) |
+
+The runtime retries a checkpoint operation once immediately on EBUSY, EACCES, EPERM, EINTR or ENOENT. A persistent failure can still lose the restart bound. [Fault injection and replay limits](experiments/retry-445-replay.md) explain which errors invalidate a simulated campaign.
 
 ## The trace
 

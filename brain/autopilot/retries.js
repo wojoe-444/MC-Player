@@ -101,11 +101,30 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
   const contractSince = (t0) => { try { const h = S.contract && S.contract.history ? S.contract.history() : []; return h.filter(r => r && Number.isFinite(r.at) && r.at >= t0 - 1) } catch { return [] } }
 
   // ---------------------------------------------------------------- the checkpoint
+  // A sharing violation is not evidence of malformed JSON. Give a transient
+  // failure one more try, without sleeping in the picker.
+  function checkpointIO(run) {
+    try { return run() } catch (e) {
+      if (!['EBUSY', 'EACCES', 'EPERM', 'EINTR', 'ENOENT'].includes(e.code)) throw e
+      return run()
+    }
+  }
   function init() {
     if (X.ready) return
     X.ready = true
     policy = R.createPolicy({ now, exempt })
-    let l = null; try { l = JSON.parse(fs.readFileSync(file, 'utf8')) } catch (e) { if (e && e.code !== 'ENOENT') { X.lastLoad = { corrupt: true }; try { fs.renameSync(file, file + '.corrupt') } catch {} } }
+    let l
+    try { l = JSON.parse(checkpointIO(() => fs.readFileSync(file, 'utf8'))) } catch (e) {
+      if (e.code === 'ENOENT') return
+      if (e instanceof SyntaxError) {
+        X.lastLoad = { corrupt: true }
+        try { fs.renameSync(file, file + '.corrupt') } catch {}
+      } else {
+        X.lastLoad = { readError: e.code || 'unknown' }
+        log('RETRY_IO', 'checkpoint read failed: ' + X.lastLoad.readError)
+      }
+      return
+    }
     if (!l) return
     const w = worldId()
     if (l.v !== 1 || (l.bot && botName() && l.bot !== botName()) || ((l.world || w) && l.world !== w)) { X.lastLoad = { discarded: 'another bot, world or version' }; return }
@@ -113,10 +132,20 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     if (n) note(`retry policy: ${n} hold(s) restored from the checkpoint (they reopen on any relevant change)`)
   }
   function save(force) {
-    if (!policy) return false
+    if (!policy || X.lastLoad?.readError) return false
     const t = now(); if (!force && (!dirty || t - lastSave < SAVE_EVERY)) return false
-    lastSave = t; dirty = false
-    try { fs.writeFileSync(file + '.tmp', JSON.stringify({ v: 1, bot: botName(), world: worldId(), saved: t, policy: policy.snapshot() })); fs.renameSync(file + '.tmp', file); return true } catch { return false }
+    lastSave = t
+    try {
+      const data = JSON.stringify({ v: 1, bot: botName(), world: worldId(), saved: t, policy: policy.snapshot() })
+      checkpointIO(() => fs.writeFileSync(file + '.tmp', data))
+      checkpointIO(() => fs.renameSync(file + '.tmp', file))
+      dirty = false
+      return true
+    } catch (e) {
+      dirty = true
+      log('RETRY_IO', 'checkpoint save failed: ' + (e.code || 'unknown'))
+      return false
+    }
   }
 
   // ---------------------------------------------------------------- trace (brain/runlog): one short chain per hold, at most a few a minute
