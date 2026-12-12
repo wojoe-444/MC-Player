@@ -30,11 +30,19 @@ function conditions({ sc, world, plan, timeLimitSec, campaign }) {
 }
 
 // the bot profile the run plays with: which bot, and the hashes of its profile.json and seed files (a candidate that changes the profile is an intervention, and shows)
+// Runtime experiment switches affect play even when the commit and profile file match.
+function experimentFlags(env = process.env) {
+  const flags = {}
+  for (const key of ['AUTOPILOT_MISSIONS', 'BRAIN_SKILLCONTRACT', 'BOT_WORLDMEM', 'BRAIN_TRACE']) {
+    if (env[key] != null) flags[key] = /^(1|0|true|false|on|off)$/i.test(env[key]) ? env[key] : 'other'
+  }
+  return flags
+}
 function profileInfo(codeDir, bot = 'ozo') {
   const cfg = path.join(codeDir, 'bots', bot), files = []
   const walk = (d, rel) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const r = rel + '/' + e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (!/\.(key|local\.env)$/.test(e.name)) files.push([r, fileSha(path.join(d, e.name))]) } } catch { /* none */ } }
   walk(path.join(cfg, 'seed'), 'seed')
-  return { bot, profile: fileSha(path.join(cfg, 'profile.json')), seedFiles: files.length, seed: files.length ? hash(files, 12) : null }
+  return { bot, flags: experimentFlags(), profile: fileSha(path.join(cfg, 'profile.json')), seedFiles: files.length, seed: files.length ? hash(files, 12) : null }
 }
 
 let memoJar = null, memoJava = new Map()
@@ -66,4 +74,4 @@ function runManifest({ cond, code, profile, deps, repeatIndex = 0, botRandom = n
     timeLimitSec: cond.timeLimitSec, repeatIndex, botRandom, bedVersion, fresh: !!fresh, ...(cond.campaign ? { campaign: cond.campaign } : {}) }
 }
 
-module.exports = { SCHEMA, canonical, hash, conditions, profileInfo, depsInfo, runManifest, fileSha, jarSha, javaVersion }
+module.exports = { experimentFlags, SCHEMA, canonical, hash, conditions, profileInfo, depsInfo, runManifest, fileSha, jarSha, javaVersion }

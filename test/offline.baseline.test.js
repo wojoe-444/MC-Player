@@ -116,6 +116,9 @@ test('manifest: the conditions pair a baseline with a candidate; every other inp
   const other = M.runManifest({ ...base, code: { commit: 'b'.repeat(40), label: 'y' } })
   assert.strictEqual(other.conditionKey, m.conditionKey, 'another commit, the same initial conditions'); assert.notStrictEqual(other.runKey, m.runKey)
   const keyOf = (o) => M.runManifest({ ...base, ...o }).runKey
+  const withMissions = M.experimentFlags({ AUTOPILOT_MISSIONS: '1', UNRELATED: 'ignored' })
+  assert.deepStrictEqual(withMissions, { AUTOPILOT_MISSIONS: '1' })
+  assert.notStrictEqual(keyOf({ profile: { ...base.profile, flags: withMissions } }), m.runKey)
   for (const [what, o] of Object.entries({ repeat: { repeatIndex: 1 }, profile: { profile: { ...base.profile, profile: 'p2' } }, deps: { deps: { ...base.deps, resolved: { mineflayer: '4.40.0' } } }, java: { deps: { ...base.deps, java: 'j17' } },
     random: { botRandom: 5 }, bed: { bedVersion: 'v2' }, dirty: { code: { ...base.code, dirty: true } } })) assert.notStrictEqual(keyOf(o), m.runKey, what + ' is part of the run key')
   assert.notStrictEqual(M.runManifest({ ...base, cond: cond({ timeLimitSec: 450 }) }).conditionKey, m.conditionKey, 'the time limit is an initial condition')
