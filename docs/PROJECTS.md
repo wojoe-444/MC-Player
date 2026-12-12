@@ -231,8 +231,9 @@ for (const [name, n, x] of [['sand',12,10], ['oak_log',4,16], ['stone',40,23], [
 
 ### Evidence and lessons
 
-On base 056aacf, Node 22 on Windows, the deterministic solo v1 tests use no seed, network, model calls or server. Run `node --test test/project.solo.test.js` with the checkout dependencies available. The five tests use the real picker, plan registration, graph, recipes and Prismarine raycaster. Movement, block updates, inventory, furnace timing and container transactions are simulated. Other chores are marked satisfied except when testing preemption. The focused project, forward, memory, scheduler and whimsy suites passed 143 tests with zero skipped. No bed or held-out runs were attempted. Real navigation, drops, packet timing, contention with other chores and sustained operation remain unverified.
+On base 056aacf, Node 22 on Windows, the deterministic solo v1 tests use no seed, network, model calls or server. Run `node --test test/project.solo.test.js` with the checkout dependencies available. The six tests use the real picker, plan registration, graph, recipes and Prismarine raycaster. Movement, block updates, inventory, furnace timing and container transactions are simulated. Other chores are marked satisfied except when testing preemption. The focused project, forward, memory, scheduler and whimsy suites passed 143 tests with zero skipped. No bed or held-out runs were attempted. Real navigation, drops, packet timing, contention with other chores and sustained operation remain unverified.
 
+* Before a storage transfer, checkpoint both counts. After a disconnect, retry only when neither count changed. Confirm the transfer only when both deltas match. An ambiguous transfer pauses the project.
 * Count missing materials separately. A partly installed roof can use most of the glass before the first wall exists.
 * Exercise real visibility geometry in a deterministic test. Adjacent walls hid corner supports in the first layout. Building the corners first fixed both designs.
 * Verify the intended use after placement. A correct roof can still look straight at an obstruction.

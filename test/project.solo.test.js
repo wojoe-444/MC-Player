@@ -266,3 +266,28 @@ test('a hidden supply, occupied plot, foreign furnace and unacknowledged placeme
   assert.match(r.G.stepWhy, /placement delta/)
   assert.equal(r.placed.size, 0)
 })
+
+test('lost deposit acknowledgement survives restart without spending a second ore', async t => {
+  const r = rig(t, 'mining-base')
+  r.bag.raw_iron = 2
+  for (let i = 0; i < 70 && r.placed.size < 29; i++) await r.next()
+  const open = r.bot.openContainer
+  r.bot.openContainer = () => {
+    const w = open()
+    const deposit = w.deposit
+    w.deposit = () => { deposit(); throw Error('disconnected after transfer') }
+    return w
+  }
+  assert.equal(await r.step.run(), false)
+  assert.equal(r.bag.raw_iron, 1)
+  r.bot.openContainer = open
+  r.restart()
+  assert.equal(r.X.status().receipt.pending, true)
+  r.bag.raw_iron = 2
+  assert.equal(await r.step.run(), false, 'inconsistent counts cannot confirm or repeat a deposit')
+  assert.equal(r.bag.raw_iron, 2)
+  r.bag.raw_iron = 1
+  await r.next()
+  assert.equal(r.X.status().projects[0].status, 'done')
+  assert.equal(r.bag.raw_iron, 1)
+})

@@ -234,18 +234,21 @@ function make(G, S, context) {
         const count = w => w.containerItems().filter(i => i.name === ore).reduce((n,i) => n + i.count, 0)
         const qty = S.count(ore)
         const prior = job.deposit
+        const bagBefore = prior?.pending ? prior.bagBefore : qty
         const w = await bot.openContainer(chest)
         let before
         try {
           requireThat(w.inventoryStart === 27, 'needs own single chest')
           before = prior?.before ?? count(w)
-          if (!prior) {
+          const unchanged = count(w) === before && qty === bagBefore
+          if (!prior || (prior.pending && unchanged)) {
             requireThat(available(ore) > 0, 'needs unreserved raw iron')
+            requireThat(check().prepareDeposit(before, bagBefore), 'cannot checkpoint deposit')
             await w.deposit(bot.registry.itemsByName[ore].id, null, 1)
           }
         } finally { w.close() }
         check()
-        requireThat(visible(target, 'chest') && (prior || S.count(ore) === qty - 1), 'deposit not confirmed')
+        requireThat(visible(target, 'chest') && (prior?.got === 1 || S.count(ore) === bagBefore - 1), 'deposit not confirmed')
         const again = await bot.openContainer(chest)
         try {
           requireThat(count(again) === before + 1, 'ore not present on reopen')

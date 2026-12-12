@@ -296,8 +296,15 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     }
     const key = JSON.stringify([permit, p.createdAt])
     const deposit = root === 'mining-base' && receipt?.project === p.id && receipt.createdAt === p.createdAt &&
-      receipt.got === 1 && JSON.stringify(receipt.site) === JSON.stringify(permit.site) ? receipt : null
+      (receipt.got === 1 || receipt.pending === true) && JSON.stringify(receipt.site) === JSON.stringify(permit.site) ? receipt : null
     return { root, permit, key, now, deposit, origin: S.v(...permit.site), alloc: e.alloc, view: views[n.site.label],
+      prepareDeposit(before, bagBefore) {
+        const previous = receipt
+        receipt = { project: p.id, createdAt: p.createdAt, site: permit.site, pending: true, before, bagBefore }
+        if (save(true)) return true
+        receipt = previous
+        return false
+      },
       start() { elig[root].eligible = false },
       record(proof) {
         const entry = elig[root]
