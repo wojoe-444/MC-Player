@@ -18,6 +18,8 @@ Without `--suite` or a challenge name every command still means the five origina
 development worlds, flat or meadow terrain** (`fits()` refuses the hills terrain and the held-out acceptance set with a reason, before anything is logged or run). They never
 enter the deployer's verdict history (`standard` in `compareRun` excludes any list holding a challenge) and the scheduled job still judges the five.
 
+**Level 4 (retained versus reset memory, issue #453) is not in this file.** A level-4 trial starts from a checkpoint with a history, not from a fresh fixture, so it lives in `tools/offline/experience.js` and `docs/EXPERIENCE-EXPERIMENT.md` (matched pairs forked from campaign checkpoints; built and tested on synthetic fixtures only).
+
 ## Why a separate file, and how the cache stays whole
 
 `bed.js` hashes `scenarios.js` and four library files into `VERSION`, which is part of every run key and every cached suite. Editing `scenarios.js` would have invalidated every

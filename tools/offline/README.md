@@ -118,6 +118,18 @@ node tools/offline/bed.js curriculum assess out.json                   pass and 
 Challenges run on the legacy and development worlds (flat or meadow terrain), never on the held-out acceptance set, and never enter the deployer's verdict history. A control that fails means the stage or the bot's
 basics are broken: the challenge result is then not read. Nothing in the curriculum has been played by a bot yet (see its Limits).
 
+## Matched experience experiment: retained versus reset memory (issue #453, opt-in, standalone)
+
+`experience.js` is its own command (`bed.js` does not know it): it plans, forks, runs and reads **paired arms from one checkpoint of a campaign**, the same frozen build and the same world and bag in both, the bot's memory kept in one (retained) and first-life in the other (reset).
+It reads source campaigns **read only**, writes only inside its own experiment folder, proves from the disk that the reset arm holds nothing learned, and reports paired differences with uncertainty, every null and negative reading, and every missing pair. Design, validity rules, the executor contract, reproduction and gaps: `docs/EXPERIENCE-EXPERIMENT.md`.
+
+```
+node tools/offline/experience.js design | demo [--effect positive|null|negative]       the probes; the whole pipeline on SYNTHETIC temp fixtures only
+node tools/offline/experience.js plan --out DIR --source a,b,c --build-dir CODE --commit SHA40 [--probes ..] [--repeats 3] [--placebo 1]   then: fork | audit | run | report
+```
+
+**Nothing has played a real arm** (no executor starts the bed yet); the tooling is tested on synthetic fixtures (`test/offline.experience.test.js`) and no result says anything about the bot.
+
 ## Differences from the live world (what an offline pass does not prove)
 
 Vanilla server, no Fabric mods (Walter's world runs Fabric with mods the bed does not have), a flat world with placed trees and ores instead of real terrain, one bot alone,
