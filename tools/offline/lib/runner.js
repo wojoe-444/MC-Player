@@ -288,7 +288,7 @@ async function runScenario(o) {
     if (aborted) { log(`  ${sc.name}: ABORTED (${aborted})`); const r = { ...base, aborted, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: Math.round(seconds), outcome: 'aborted', ...(many ? { lifecycle } : {}) }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); cleanup(); return r }
 
     // ---- judge, from the saved world, the server's stats and each bot's own records
-    const trial = settlement && {
+    const settlementEvidence = settlement && {
       interventions: Settlement.interventions(prior?.interventions, lifecycle, samplesBy, t0, stopReason, boardAtResume, boardAtStop),
       observations: Settlement.observations(samplesBy, prior?.observations)
     }
@@ -300,7 +300,7 @@ async function runScenario(o) {
         const deathsOf = (a) => ({ start: d0(a) ? d0(a).deaths : null, end: Math.max(0, ...samplesBy[a.id].map(x => x.deaths || 0)) })
         for (const a of A) a.memoryAtStop = Ag.memorySummary(a.stateDir, worldId, a.player)
         saved = camp.save({ worldDir: world, ...(many ? { stateDirs: Object.fromEntries(A.map(a => [a.id, a.stateDir])) } : { stateDir: A[0].stateDir }), ...(boardOn ? { boardDir } : {}),
-          run: { id, seconds, ...(trial ? { settlement: trial } : {}), startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
+          run: { id, seconds, ...(settlementEvidence ? { settlement: settlementEvidence } : {}), startedAtMs: t0, endedAtMs: t0 + seconds * 1000, minutes, scale: o.minutesScale || 1, botRandom: o.botRandom != null ? o.botRandom : null, scenario: sc.name, world: base.world,
           bedVersion: manifest && manifest.bedVersion, code: manifest && manifest.code, profile: manifest && manifest.profile, deps: manifest && manifest.dependencies && manifest.dependencies.resolved, stop: stopReason || 'time',
           deaths: many ? Object.fromEntries(A.map(a => [a.id, deathsOf(a)])) : deathsOf(A[0]), inventory: pds[A[0].id].ok ? pds[A[0].id].inventory : null,
           ...(many ? { inventories: Object.fromEntries(A.map(a => [a.id, pds[a.id].ok ? pds[a.id].inventory : null])) } : {}), memory: Object.fromEntries(A.map(a => [a.id, a.memoryAtStop])), ...(boardOn ? { board: { seq: boardAtStop.seq, head: boardAtStop.head, world: boardAtStop.world, events: boardAtStop.seq } } : {}), blocks: afterCounts, manifest } })
@@ -333,7 +333,7 @@ async function runScenario(o) {
     const J = A.map(judgeOne)
     if (settlement) {
       base.settlement = require('./settlement-score').measure({ fixture: settlement, world, agents: A, boardDir, board: boardAtStop,
-        ...trial, resumeCheck, saved })
+        ...settlementEvidence, resumeCheck, saved })
       for (const j of J) j.checks.push(...base.settlement.players[j.a.id].checks)
       J[0].checks.push(...base.settlement.shared)
     }
