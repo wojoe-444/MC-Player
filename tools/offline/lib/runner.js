@@ -34,7 +34,7 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 // board (issue #462, a campaign created with --board only): { dir, agent }: the bot gets the shared board's folder and its own writer id, and nothing else about it
 function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null } = {}) {
   const env = {}
-  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k)) env[k] = v
+  for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_BOARD(?:_|$)/i.test(k)) env[k] = v
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
   fs.mkdirSync(shared, { recursive: true })

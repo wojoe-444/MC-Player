@@ -205,3 +205,15 @@ test('restart of one bot does not touch the board: the others\' records stay, th
   assert.strictEqual(after.seq, before.seq + 1); assert.strictEqual(after.writers.smeo.hellos, 2); assert.strictEqual(after.writers.ozo.hellos, 1, 'ozo was not restarted'); assert.strictEqual(again.view().records.length, 1)
   a.seg.close({ outcome: 'aborted' })
 })
+
+test('an ordinary run cannot inherit a shell board or another writer', () => {
+  const vars = { BOT_BOARD_DIR: 'elsewhere', BOT_BOARD_WRITER: 'someone', BOT_BOARD: '1' }
+  const old = Object.entries(vars).map(([key]) => [key, process.env[key]])
+  try {
+    Object.assign(process.env, vars)
+    const env = R.botEnv(os.tmpdir(), 25630)
+    assert.deepStrictEqual(Object.keys(env).filter(k => /^BOT_BOARD/i.test(k)), [])
+  } finally {
+    for (const [k, v] of old) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+})

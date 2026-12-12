@@ -144,6 +144,8 @@ class Handle {
   // one write: validate against the journal as it is NOW, under the lock, and append. args: { t, op?, ...fields }
   write(t, args = {}) {
     if (!this.writer) return fail('read-only', 'this handle has no writer')
+    // Only the handle may set journal metadata or the writer identity.
+    if (['seq', 'at', 'w', 't', 'res', 'prev', 'h'].some(k => Object.hasOwn(args, k))) return fail('invalid', 'reserved board field')
     const generated = args.op === undefined
     const op = generated ? `auto-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}` : args.op
     const lk = acquire(path.join(this.dir, LOCK), { waitMs: this.lockWaitMs, alive: this.alive }); if (!lk.ok) return fail('locked', `the board is locked by another process${lk.holder ? ` (pid ${lk.holder.pid})` : ''}; try again`)

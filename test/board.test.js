@@ -257,3 +257,13 @@ test('a board without a clock refuses to write instead of guessing the time', ()
   assert.strictEqual(b.fact({ lid: 'a', topic: 'note', op: 'a' }).code, 'no-clock')
   assert.ok(b.view().ok, 'reading needs no clock')
 })
+
+test('direct writes cannot override the writer or journal metadata', () => {
+  const { h } = setup()
+  const args = { kind: 'offer', lid: 'coal', item: 'coal', quantity: 1, op: 'p1' }
+  for (const [k, v] of Object.entries({ w: 'smeo', at: 90000, seq: 7, t: 'hello', prev: 'x', res: {}, h: 'x' })) {
+    assert.strictEqual(h.ozo.write('publish', { ...args, [k]: v }).code, 'invalid')
+  }
+  assert.strictEqual(h.ozo.summary().seq, 0)
+  assert.ok(h.ozo.offer(args).ok)
+})
