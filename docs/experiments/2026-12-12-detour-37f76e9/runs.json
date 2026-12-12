@@ -1,0 +1,184 @@
+{
+ "reset-1": {
+  "status": "completed",
+  "start": {
+   "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "files": {
+    "goals.json": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2",
+    "profile.json": "9d76710f87627adb097b4256ffbff0b0c90e42f62dfb990a8742f3598fd83af3",
+    "strategy.md": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096",
+    "zone.json": "32ca4db2292a64ee69d0deeb3c077d0bbf5bc16640ebf61150c44d174b135d61"
+   },
+   "pos": [
+    -27.5,
+    64,
+    0.5
+   ],
+   "inventory": {
+    "bread": 8
+   },
+   "worldId": "campaign:1f662a7184ed7370:1",
+   "player": "ozogo444"
+  },
+  "seconds": 3.6429832000000006,
+  "verified": [],
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "digestAfter": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+  }
+ },
+ "reset-2": {
+  "status": "completed",
+  "start": {
+   "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "files": {
+    "goals.json": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2",
+    "profile.json": "9d76710f87627adb097b4256ffbff0b0c90e42f62dfb990a8742f3598fd83af3",
+    "strategy.md": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096",
+    "zone.json": "32ca4db2292a64ee69d0deeb3c077d0bbf5bc16640ebf61150c44d174b135d61"
+   },
+   "pos": [
+    -27.5,
+    64,
+    0.5
+   ],
+   "inventory": {
+    "bread": 8
+   },
+   "worldId": "campaign:1f662a7184ed7370:1",
+   "player": "ozogo444"
+  },
+  "seconds": 3.650352600000002,
+  "verified": [],
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "digestAfter": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+  }
+ },
+ "training": {
+  "status": "completed",
+  "start": {
+   "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "files": {
+    "goals.json": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2",
+    "profile.json": "9d76710f87627adb097b4256ffbff0b0c90e42f62dfb990a8742f3598fd83af3",
+    "strategy.md": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096",
+    "zone.json": "32ca4db2292a64ee69d0deeb3c077d0bbf5bc16640ebf61150c44d174b135d61"
+   },
+   "pos": [
+    -27.5,
+    64,
+    0.5
+   ],
+   "inventory": {
+    "bread": 8
+   },
+   "worldId": "campaign:1f662a7184ed7370:1",
+   "player": "ozogo444"
+  },
+  "seconds": 160.3444211,
+  "verified": [
+   "68aee36c53564540cc615f0563a39ce9738dec55a577e6f3ab392130cbafe9d3",
+   "6202b81b2cf01c4fd5881ba3b1ffa65f70d049ed74726ee8e76b3193b0c33d03",
+   "4a4210a98a50183bd5535050a3c88f0e862339a3a86f2f9f273d9ce3c85d578a",
+   "209313034df3ccb945e598dac3404c6019ad0dc6e52acd560f723e825da15487",
+   "1dc2f82cb81d8edbd4a1e4194e51a57c49c8abaa5c825bbb577b27b830f839ec",
+   "52d435350fe7771a9d2c589bde24a35898c5660993845ca4e1cc432a06c6f23e"
+  ],
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "digestAfter": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+  }
+ },
+ "retained": {
+  "schema": 1,
+  "pairId": "route-revisit.route-1.r1",
+  "arm": "retained",
+  "probe": "route-revisit",
+  "limitSeconds": 480,
+  "status": "completed",
+  "start": {
+   "stateTreeHash": "1038f081e70529f4e458fd20417ee20596bf8795db2ec20e4f0f6e470812fe0b",
+   "worldKey": "world:da0fb85e620c9eb976150b4be81ad1da3f6514cf377c7d98c1a0f401e590e608",
+   "files": {
+    "goals.json": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2",
+    "memory/travel/campaign-1f662a7184ed7370-1-cb7751cde9/ozogo444-727f97956f/travel-network.json": "fc7398907d595a0758ffb89e762425071186fbf327975d980639296c7c1f9cd4",
+    "profile.json": "9d76710f87627adb097b4256ffbff0b0c90e42f62dfb990a8742f3598fd83af3",
+    "strategy.md": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096",
+    "zone.json": "32ca4db2292a64ee69d0deeb3c077d0bbf5bc16640ebf61150c44d174b135d61"
+   },
+   "pos": [
+    -28.5,
+    64,
+    0.49999999999039874
+   ],
+   "inventory": {
+    "bread": 8
+   },
+   "worldId": "campaign:1f662a7184ed7370:1",
+   "player": "ozogo444"
+  },
+  "reuse": true,
+  "seconds": 83.2611292,
+  "verified": [],
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "digestAfter": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+  },
+  "harness": {
+   "startedAt": "2026-12-12T06:11:19.263Z",
+   "endedAt": "2026-12-12T06:12:53.095Z",
+   "stateTreeHashBeforeRun": "1038f081e70529f4e458fd20417ee20596bf8795db2ec20e4f0f6e470812fe0b",
+   "worldTreeHashBeforeRun": "da0fb85e620c9eb976150b4be81ad1da3f6514cf377c7d98c1a0f401e590e608",
+   "buildDigestAfterRun": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "executor": "minecraft-route-pocket-v1"
+  }
+ },
+ "reset": {
+  "schema": 1,
+  "pairId": "route-revisit.route-1.r1",
+  "arm": "reset",
+  "probe": "route-revisit",
+  "limitSeconds": 480,
+  "status": "completed",
+  "start": {
+   "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "worldKey": "world:da0fb85e620c9eb976150b4be81ad1da3f6514cf377c7d98c1a0f401e590e608",
+   "files": {
+    "goals.json": "51a922e0c4294e4e3ce90a4d604e66c2a1504946b3d706f0cd2b7546b2e6dfa2",
+    "profile.json": "9d76710f87627adb097b4256ffbff0b0c90e42f62dfb990a8742f3598fd83af3",
+    "strategy.md": "5c5588273c89bcdc6be7fdcea0d359f44f75ceda6f3aa49f1c1e89dd65c70096",
+    "zone.json": "32ca4db2292a64ee69d0deeb3c077d0bbf5bc16640ebf61150c44d174b135d61"
+   },
+   "pos": [
+    -28.5,
+    64,
+    0.49999999999039874
+   ],
+   "inventory": {
+    "bread": 8
+   },
+   "worldId": "campaign:1f662a7184ed7370:1",
+   "player": "ozogo444"
+  },
+  "seconds": 2.7326569000000016,
+  "verified": [],
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "digestAfter": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+  },
+  "harness": {
+   "startedAt": "2026-12-12T06:12:53.404Z",
+   "endedAt": "2026-12-12T06:13:06.225Z",
+   "stateTreeHashBeforeRun": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "worldTreeHashBeforeRun": "da0fb85e620c9eb976150b4be81ad1da3f6514cf377c7d98c1a0f401e590e608",
+   "buildDigestAfterRun": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "executor": "minecraft-route-pocket-v1"
+  }
+ }
+}

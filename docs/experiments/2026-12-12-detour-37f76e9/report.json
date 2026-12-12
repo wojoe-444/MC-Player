@@ -1,0 +1,259 @@
+{
+ "schema": 1,
+ "design": "experience-l4-v1",
+ "name": "experiment",
+ "plan": {
+  "planHash": "7bdead94e04e0705fd221f8d8faea8b70ceddab2c619b711f1224f155093d3ef",
+  "seed": 453001,
+  "alpha": 0.05,
+  "minClusters": 6,
+  "repeats": 1,
+  "placebo": 0,
+  "build": {
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+   "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb",
+   "files": 988,
+   "dir": "~\\.mc-player-offline\\route-dev-QxTqXQ\\code\\37f76e95de432e8bd27cb2824168b090ff8b9c1f"
+  },
+  "pairs": 1,
+  "sources": [
+   {
+    "name": "route",
+    "seq": 1,
+    "trainedOnFrozenBuild": true,
+    "training": {
+     "code": {
+      "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f",
+      "dirty": false,
+      "digest": "f272126e43338822714575d1858c3b77523a77869ef7675f9046caedb23609cb"
+     },
+     "scenario": "route-pocket-v1",
+     "segment": 1
+    }
+   }
+  ]
+ },
+ "validity": {
+  "executors": [
+   "minecraft-route-pocket-v1"
+  ],
+  "planIntact": true,
+  "frozenBuild": {
+   "ok": true,
+   "digest": "f272126e43338822",
+   "commit": "37f76e95de432e8bd27cb2824168b090ff8b9c1f"
+  },
+  "sourcesUnmodified": {
+   "ok": true,
+   "per": [
+    {
+     "name": "route",
+     "ok": true,
+     "changes": []
+    }
+   ]
+  },
+  "runChecked": true,
+  "forkAudits": {
+   "ok": true,
+   "failed": []
+  }
+ },
+ "probes": [
+  {
+   "id": "route-revisit",
+   "title": "Revisit a route",
+   "question": "Does a route the bot already travelled (and the obstacle on it) cost less the second time?",
+   "expected": "helped",
+   "primary": "secondsToGoalCapped",
+   "planned": 1,
+   "complete": 1,
+   "clusters": 1,
+   "usableClusters": 1,
+   "invalid": [],
+   "measures": [
+    {
+     "name": "secondsToGoalCapped",
+     "role": "primary",
+     "direction": "lower",
+     "what": "seconds to the goal; the time limit when the goal was not reached (censored, not dropped)",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 1,
+      "losses": 0,
+      "ties": 0,
+      "mean": 396.7395062,
+      "median": 396.7395062,
+      "sd": null,
+      "ci95": null,
+      "p": 1,
+      "minPossibleP": 1,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 480,
+     "retainedMean": 83.26049380000002,
+     "holmP": 1,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6; the point estimate (397) is only a direction"
+    },
+    {
+     "name": "reachedGoal",
+     "role": "exploratory",
+     "direction": "higher",
+     "what": "reached the probe goal within the time limit",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 1,
+      "losses": 0,
+      "ties": 0,
+      "mean": 1,
+      "median": 1,
+      "sd": null,
+      "ci95": null,
+      "p": 1,
+      "minPossibleP": 1,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 0,
+     "retainedMean": 1,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6; the point estimate (1.00) is only a direction"
+    },
+    {
+     "name": "repeatedObstacleFailures",
+     "role": "exploratory",
+     "direction": "lower",
+     "what": "times a blocked edge was tried again after it had already blocked this run",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 0,
+      "losses": 0,
+      "ties": 1,
+      "mean": 0,
+      "median": 0,
+      "sd": null,
+      "ci95": null,
+      "p": null,
+      "minPossibleP": null,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 0,
+     "retainedMean": 0,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6"
+    },
+    {
+     "name": "obstacleFailures",
+     "role": "exploratory",
+     "direction": "lower",
+     "what": "blocked attempts at an obstacle",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 1,
+      "losses": 0,
+      "ties": 0,
+      "mean": 1,
+      "median": 1,
+      "sd": null,
+      "ci95": null,
+      "p": 1,
+      "minPossibleP": 1,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 1,
+     "retainedMean": 0,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6; the point estimate (1.00) is only a direction"
+    },
+    {
+     "name": "died",
+     "role": "guardrail",
+     "direction": "lower",
+     "what": "died",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 0,
+      "losses": 0,
+      "ties": 1,
+      "mean": 0,
+      "median": 0,
+      "sd": null,
+      "ci95": null,
+      "p": null,
+      "minPossibleP": null,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 0,
+     "retainedMean": 0,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6"
+    },
+    {
+     "name": "ruleBreaches",
+     "role": "guardrail",
+     "direction": "lower",
+     "what": "breaches of the agreed rules (CLAUDE.md) logged by the arm",
+     "clusters": 1,
+     "repeats": 1,
+     "summary": {
+      "n": 1,
+      "wins": 0,
+      "losses": 0,
+      "ties": 1,
+      "mean": 0,
+      "median": 0,
+      "sd": null,
+      "ci95": null,
+      "p": null,
+      "minPossibleP": null,
+      "canReachAlpha": false
+     },
+     "retainedOnly": false,
+     "resetMean": 0,
+     "retainedMean": 0,
+     "verdict": "inconclusive",
+     "why": "1 cluster(s), the plan needs at least 6"
+    }
+   ],
+   "noise": {
+    "planned": 0,
+    "usable": 0,
+    "meanAbsDiff": null,
+    "sd": null,
+    "nonzero": 0
+   },
+   "consult": {
+    "retainedUses": 46,
+    "resetUses": 0,
+    "retainedRunsWithUse": 1,
+    "runs": 1
+   },
+   "exposure": {
+    "verified": 1,
+    "missing": 0,
+    "unverified": 0
+   },
+   "excluded": [],
+   "notes": [
+    "terrain-by-world-hash-only"
+   ]
+  }
+ ],
+ "incomplete": [],
+ "rows": 1
+}
