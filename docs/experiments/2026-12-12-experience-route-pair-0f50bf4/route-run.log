@@ -1,0 +1,8 @@
+05:56:07 development workspace ~\.mc-player-offline\route-dev-lLHfTe
+05:57:07   route-revisit.route-1.r1 retained: completed
+05:57:29   route-revisit.route-1.r1 reset: completed
+05:57:30 report ~\.mc-player-offline\route-dev-lLHfTe\experiment\report.md
+05:57:30 Executors: minecraft-route-wall-v1
+05:57:30 route-revisit: 1/1 pairs, 1/1 clusters; primary secondsToGoalCapped: inconclusive (1 cluster(s), the plan needs at least 6; the point estimate (-0.96) is only a direction)
+05:57:30 validity: plan ok, build ok, sources unmodified, fork audits ok; 0 pair(s) missing, excluded or invalid
+EXIT 0

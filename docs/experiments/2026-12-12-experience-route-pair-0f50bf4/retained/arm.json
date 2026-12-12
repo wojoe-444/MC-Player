@@ -1,0 +1,35 @@
+{
+ "schema": 1,
+ "pairId": "route-revisit.route-1.r1",
+ "arm": "retained",
+ "kind": "pair",
+ "probe": "route-revisit",
+ "stage": {
+  "world": "fork",
+  "task": "same start as the training trip, goal B",
+  "alteration": "none: the obstacle is still there"
+ },
+ "limitSeconds": 480,
+ "botRandom": 1969714521,
+ "bot": "ozo",
+ "build": {
+  "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+  "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68",
+  "dir": "~\\.mc-player-offline\\route-dev-lLHfTe\\code\\0f50bf40a569bc9fe75513d3639a795a0bf203f8"
+ },
+ "dir": "~\\.mc-player-offline\\route-dev-lLHfTe\\experiment\\forks\\route-revisit.route-1.r1\\retained",
+ "stateDir": "~\\.mc-player-offline\\route-dev-lLHfTe\\experiment\\forks\\route-revisit.route-1.r1\\retained\\state",
+ "worldDir": "~\\.mc-player-offline\\route-dev-lLHfTe\\experiment\\forks\\route-revisit.route-1.r1\\retained\\world",
+ "newWorld": null,
+ "scratchDir": "~\\.mc-player-offline\\route-dev-lLHfTe\\experiment\\forks\\route-revisit.route-1.r1\\retained\\scratch",
+ "resultPath": "~\\.mc-player-offline\\route-dev-lLHfTe\\experiment\\forks\\route-revisit.route-1.r1\\retained\\result.json",
+ "expected": {
+  "inventory": {
+   "bread": 8
+  },
+  "worldKey": "world:c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+  "stateTreeHash": "ebec64754222a87fd80faec184bf9a94faa5633424bec2347f5a3f347c91f9e2",
+  "blocks": null,
+  "worldTreeHash": "c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438"
+ }
+}

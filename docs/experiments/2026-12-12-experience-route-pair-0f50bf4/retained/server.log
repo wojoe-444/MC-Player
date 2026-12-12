@@ -1,0 +1,44 @@
+[00:56:50] [ServerMain/INFO]: Environment: Environment[sessionHost=https://sessionserver.mojang.com, servicesHost=https://api.minecraftservices.com, name=PROD]
+[00:56:51] [ServerMain/INFO]: Loaded 1407 recipes
+[00:56:51] [ServerMain/INFO]: Loaded 1520 advancements
+[00:56:51] [Server thread/INFO]: Starting minecraft server version 1.21.6
+[00:56:51] [Server thread/INFO]: Loading properties
+[00:56:51] [Server thread/INFO]: Default game type: SURVIVAL
+[00:56:51] [Server thread/INFO]: Generating keypair
+[00:56:51] [Server thread/INFO]: Starting Minecraft server on 127.0.0.1:25630
+[00:56:52] [Server thread/INFO]: Using default channel type
+[00:56:52] [Server thread/WARN]: **** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!
+[00:56:52] [Server thread/WARN]: The server will make no attempt to authenticate usernames. Beware.
+[00:56:52] [Server thread/WARN]: While this makes the game possible to play without internet access, it also opens up the ability for hackers to connect with any username they choose.
+[00:56:52] [Server thread/WARN]: To change this, set "online-mode" to "true" in the server.properties file.
+[00:56:52] [Server thread/INFO]: Preparing level "world"
+[00:56:52] [Server thread/INFO]: Preparing start region for dimension minecraft:overworld
+[00:56:52] [Worker-Main-1/INFO]: Preparing spawn area: 0%
+[00:56:52] [Server thread/INFO]: Time elapsed: 121 ms
+[00:56:52] [Server thread/INFO]: Done (0.224s)! For help, type "help"
+[00:56:52] [Server thread/INFO]: Starting remote control listener
+[00:56:52] [Server thread/INFO]: Thread RCON Listener started
+[00:56:52] [Server thread/INFO]: RCON running on 127.0.0.1:25631
+[00:56:52] [RCON Listener #1/INFO]: Thread RCON Client /127.0.0.1 started
+[00:56:53] [Server thread/INFO]: OzoOffline[/127.0.0.1:56266] logged in with entity id 1 at (-26.5, 64.0, 0.499800820096558)
+[00:56:53] [Server thread/INFO]: OzoOffline joined the game
+[00:57:05] [RCON Client /127.0.0.1 #2/INFO]: Thread RCON Client /127.0.0.1 shutting down
+[00:57:05] [RCON Listener #1/INFO]: Thread RCON Client /127.0.0.1 started
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (DIM1): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (DIM-1): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved
+[00:57:05] [Server thread/INFO]: OzoOffline lost connection: Disconnected
+[00:57:05] [Server thread/INFO]: OzoOffline left the game
+[00:57:05] [RCON Client /127.0.0.1 #3/INFO]: Thread RCON Client /127.0.0.1 shutting down
+[00:57:05] [Server thread/INFO]: Stopping server
+[00:57:05] [Server thread/INFO]: Saving players
+[00:57:05] [Server thread/INFO]: Saving worlds
+[00:57:05] [Server thread/INFO]: Saving chunks for level 'ServerLevel[world]'/minecraft:overworld
+[00:57:05] [Server thread/INFO]: Saving chunks for level 'ServerLevel[world]'/minecraft:the_end
+[00:57:05] [Server thread/INFO]: Saving chunks for level 'ServerLevel[world]'/minecraft:the_nether
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (DIM1): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage (DIM-1): All chunks are saved
+[00:57:05] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved
+[00:57:05] [Server thread/INFO]: Thread RCON Listener stopped

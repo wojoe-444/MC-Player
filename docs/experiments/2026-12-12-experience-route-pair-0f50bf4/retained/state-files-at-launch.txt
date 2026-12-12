@@ -1,0 +1,5 @@
+./goals.json
+./memory/travel/campaign-114b41420492d363-1-e8fc952153/ozogo444-727f97956f/travel-network.json
+./profile.json
+./strategy.md
+./zone.json

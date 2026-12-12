@@ -1,0 +1,7 @@
+{"kind":"ready","world":"campaign:114b41420492d363:1","player":"ozogo444","segments":["s3","s4"],"t":0}
+{"kind":"decision","keys":["s3"],"reason":null,"t":0.002356000000007043}
+{"kind":"memory-used","key":"s3","waypoint":[-28,64,0],"t":0.0939971000000005}
+{"kind":"traverse","edge":"s3","t":11.516650200000004}
+{"kind":"done","action":"probe","ok":true,"verified":[],"recorder":{"attached":false,"active":false,"sessions":1,"kept":0,"discarded":1,"why":{"too short":1},"samples":1},"t":11.767850600000004}
+{"kind":"sample","action":"probe","pos":[27.5,64,0.4999999999999003],"t":11.813453800000003}
+{"kind":"goal","pos":[27.5,64,0.4999999999999003],"source":"RCON Pos","t":11.813875400000004}

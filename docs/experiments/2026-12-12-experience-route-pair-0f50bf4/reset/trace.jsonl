@@ -1,0 +1,6 @@
+{"kind":"ready","world":"campaign:114b41420492d363:1","player":"ozogo444","segments":[],"t":0}
+{"kind":"decision","keys":[],"reason":"not near the network","t":0.0021666999999870313}
+{"kind":"memory-learned","key":"s3","t":10.792944399999993}
+{"kind":"done","action":"probe","ok":true,"verified":[],"recorder":{"attached":false,"active":false,"sessions":1,"kept":1,"discarded":0,"why":{},"samples":22},"t":10.793992099999988}
+{"kind":"sample","action":"probe","pos":[27.380641814398423,64,0.4996258650772557],"t":10.851209799999998}
+{"kind":"goal","pos":[27.380641814398423,64,0.4996258650772557],"source":"RCON Pos","t":10.851456399999995}

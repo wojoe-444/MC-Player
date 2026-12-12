@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "pairId": "route-revisit.route-1.r1",
+ "kind": "pair",
+ "probe": "route-revisit",
+ "createdAt": "2026-12-12T05:56:44.563Z",
+ "source": {
+  "name": "route",
+  "seq": 1,
+  "manifestDigest": "2d185fc7be10c32a983f5b130108b0a5335ffafb8e8475f2ba9f7635cdb23e6a",
+  "clock": {
+   "gameTime": 457,
+   "dayTime": 1000,
+   "wallMs": null
+  },
+  "world": {
+   "levelName": "world",
+   "seed": "453001",
+   "gameVersion": "1.21.6",
+   "dataVersion": 4435
+  },
+  "provenance": {
+   "code": {
+    "commit": "0f50bf40a569bc9fe75513d3639a795a0bf203f8",
+    "dirty": false,
+    "digest": "dc4cefb7c0fa21367b43284ac252f437b25536d3985510c9a730f178c4296d68"
+   },
+   "scenario": "route-wall-v1",
+   "segment": 1
+  }
+ },
+ "freshTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+ "arms": {
+  "retained": {
+   "stateTreeHash": "ebec64754222a87fd80faec184bf9a94faa5633424bec2347f5a3f347c91f9e2",
+   "stateFiles": 5,
+   "stateBytes": 3295,
+   "worldTreeHash": "c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+   "worldBytes": 8329227
+  },
+  "reset": {
+   "stateTreeHash": "4e6ccf4b51f68b3d68e39223ac574cc379794a1c532a3e94d5f51c09a688fde0",
+   "stateFiles": 4,
+   "stateBytes": 1619,
+   "worldTreeHash": "c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+   "worldBytes": 8329227
+  }
+ },
+ "learned": {
+  "count": 1,
+  "files": [
+   "memory/travel/campaign-114b41420492d363-1-e8fc952153/ozogo444-727f97956f/travel-network.json"
+  ],
+  "shas": [
+   "2935b882e80836e736b328f3d5013bd9b19c11c8ac0ddf9c2b1c291838e1da0a"
+  ]
+ },
+ "exposure": {
+  "status": "verified",
+  "keys": [
+   {
+    "key": "s3",
+    "found": true
+   }
+  ]
+ },
+ "tokens": 33,
+ "expected": {
+  "inventory": {
+   "bread": 8
+  },
+  "inventorySource": "playerdata",
+  "worldKey": "world:c116bd0c9081a4cef7721536ffd943010d2b6afaea04ecd8433273fd940f7438",
+  "limitSeconds": 480,
+  "blocks": null
+ }
+}

@@ -1,6 +1,6 @@
 # Matched experience experiment: retained versus reset memory (issue #453, roadmap #439 R2, curriculum level 4)
 
-**Status.** The route probe has a guarded Minecraft executor and fixture coverage. No Minecraft pair has been measured. All numerical examples here are synthetic.
+**Status.** The route probe has a guarded Minecraft executor and fixture coverage. One real development pair ran at 0f50bf4 (`docs/experiments/2026-12-12-experience-route-pair-0f50bf4.md`). It validated the executor end to end; its reading is `inconclusive` and it makes no performance claim. All other numerical examples here are synthetic.
 
 **The question.** Does the *same frozen build* behave differently when it keeps what it lived (the **retained** arm) than when it starts with a first-life memory (the **reset** arm), from the *same checkpoint of the same
 world with the same bag*? The point is to separate three things that usually arrive together: memory, equipment, terrain. Only the memory may differ inside a pair.
@@ -39,6 +39,8 @@ Each invocation creates a new `route-dev-*` workspace under the bed. It archives
 * **Timing** starts at unfreeze after starting checks. Only a server observation at task completion within two horizontal blocks of the destination block center at the right elevation counts. The final plain attempt has a 60-second budget. Failure costs the declared 480 seconds. A stalled worker or lost observation is an execution error. Timing includes sampling latency. Death and edit events come from the worker and provide only a partial rules audit.
 
 **Evidence on base 3415dec.** Five isolated tests exercise simulated travel with the real recorder, reloaded network and follower, campaign forks and installed hashes, guard cleanup of two disposable Node children, preflight refusal, and IPC against simulated RCON. A worker claiming success at the start earned no goal. Seven bread instead of eight failed the start check. The iron trial held the bed lock, so training and both Minecraft arms were skipped. Zero gameplay pairs, no paired difference or uncertainty estimate. Next run one real pair and inspect traces and server logs, then add placebo pairs and independent histories before any performance claim.
+
+**Evidence on 0f50bf4 (2026-12-12).** One real training run and one pair, run with the controlled walker (not the bot's scheduler or free play). Training learned s3 round the wall. The retained arm reloaded s3, planned it, dispatched a stored vertex, walked it and reached B by the server's own reading in 11.81 s. The reset arm had no network, used no memory and reached B by plain pathfinding in 10.85 s. Inventory, world key and limit matched; isolation held. An independent read-only audit passed 42 of 42 checks. Difference -0.96 s, one cluster, `inconclusive`. The plain pathfinder solves this wall unaided, so the course mostly measures follower overhead. A course meant to show a benefit must first be shown hard for the reset arm. Details, files and the audit script: `docs/experiments/2026-12-12-experience-route-pair-0f50bf4.md`.
 
 ## The design
 
@@ -120,7 +122,7 @@ a build that changes mid-arm, an aborted arm, a corrupt event log, missing resul
 
 ## Gaps (what is not proven, and what is missing before a real result exists)
 
-1. **Minecraft validation pending.** The dedicated route worker has yet to run against Java. Its protocol fixtures cannot establish actual pathfinding or timing.
+1. **Minecraft validation is one pair deep.** The route worker has run once against Java (0f50bf4, 2026-12-12): one development world, one course the plain pathfinder solves unaided, no placebo pair. Only the first waypoint dispatch per segment is recorded, which can be the start point. Full traversal rests on `follow` returning ok and on the walk count, not on observed positions. Segment ids such as `s3` are counters local to each network, so a reset arm can learn a different segment with the same id. Compare by content, not by id.
 2. **Three probes still need stages.** For depleted-site, verify a server-side depletion and a subsequent visit. For false-belief, change the course identically after training and observe replanning. For transfer, use a new development world identity and check that location-specific routes stay isolated.
 3. **Event coverage is partial.** Site visits, belief updates and false starts need independent observations. The wall samples establish a staged obstacle, not the cause of any individual path failure.
 4. **Generic exposure keys are chosen by hand.** The route command derives keys from the verified plan and checks reloading. The harness does a text search of the lived files for the keys you declare; it does not know the real files' formats. A wrong key excludes pairs (`no-exposure`) rather than producing a wrong result, but a key that matches by accident would pass.
