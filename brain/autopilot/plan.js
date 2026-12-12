@@ -147,6 +147,14 @@ module.exports = function plan(G, S, M, api, log) {
   const farMine = () => { try { const h = home(); return !!(st.mine && st.mine.entry && h && Math.hypot(st.mine.entry[0] - h.x, st.mine.entry[2] - h.z) > 48) } catch { return false } }
   const daylightLeft = () => { const t = bot.time && bot.time.timeOfDay; return typeof t === 'number' && t < 11500 ? 11500 - t : 0 }
   const route = G.ironRoute = require('./expedition').route(G, S, LD, home)
+  // Give other work a turn after a stalled descent, including in shadow
+  // retry mode. A changed checkpoint or actual descent reopens it early.
+  let stalledEntry
+  const entryHeld = (trip, sh) => stalledEntry && stalledEntry.trip === trip &&
+    Date.now() < stalledEntry.until && sh?.id === stalledEntry.id &&
+    sh.bottom[1] === stalledEntry.bottom && bot.entity.position.y >= stalledEntry.y
+  const waitingForEntry = () => stalledEntry && Date.now() < stalledEntry.until && route.trip() && home() &&
+    entryHeld(route.trip(), LD.nearestShaft(home(), 250))
   // Use full recipes, not fractional ladders. A short craft should let
   // wood-stock run, even with a registered shaft and a normal wood reserve.
   const ladderLogs = (n) => {
@@ -659,7 +667,7 @@ module.exports = function plan(G, S, M, api, log) {
       if (cnt('wheat') >= 3) await S.craft('bread', Math.floor(cnt('wheat') / 3))
       note(`harvest: ${n} wheat cut and replanted, bread ${cnt('bread')}`); return n > 0 } },
 
-    { id: 'iron', budget: 600000, need:() => route.trip()?.cargo ? route.trip().stage === 'return' : !shortWood() && !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && spareTools() && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
+    { id: 'iron', budget: 600000, need:() => route.trip()?.cargo ? route.trip().stage === 'return' : !waitingForEntry() && !shortWood() && !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && spareTools() && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
      
       // ONE established mine (Walter: a player builds one staircase and routes to it, instead of breaching the surface again and again).
       // st.mine = { entry: surface cell where the staircase starts, bottom: where it ends, path: cells walked on the way down }.
@@ -675,6 +683,7 @@ module.exports = function plan(G, S, M, api, log) {
         const known = LD.nearestShaft(h, 250)
         if (known) {
           if (known.digging && known.by !== bot.username) return route.fail('shaft in use by another player')
+          if (entryHeld(trip, known)) return route.fail('waiting for shaft entry to change')
           if ((st.avoidMines || []).some(q => Math.hypot(known.bottom[0] - q[0], known.bottom[2] - q[2]) < (q[3] || 48))) return route.fail('unsafe shaft near a recorded danger')
           if (st.mine?.shaft !== known.id) st.mineEmpty = 0
           const required = known.digging ? Math.max(0, known.bottom[1] - (known.targetY ?? 14)) : st.mineEmpty >= 2 && known.bottom[1] >= 12 ? 8 : 0
@@ -750,18 +759,27 @@ module.exports = function plan(G, S, M, api, log) {
       }
       if (trip && st.mine?.ladder) {
         const sh = ladderShaft(), b = v(...sh.bottom)
-        // A fresh dig already ends here. Rejoin from a branch at this level
-        // without the old trip to the surface and down again.
-        if (Math.abs(bot.entity.position.y - b.y) <= 2) {
-          if (S.dist(b) > 2) await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms: 60000, escalate: false })
-        } else {
+        const atFoot = () => LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y
+        if (!LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y && b.y < sh.entry[1]) {
+          await S.goto(new goals.GoalBlock(b.x, b.y, b.z), { dig: false, ms: 60000, escalate: false })
+        } else if (!atFoot() && bot.entity.position.y >= b.y) {
           await LD.clearPlug(sh)
           if (LD.inColumn(sh)) await LD.rideTo(sh, b.y)
           else if (await LD.enterTop(sh, { expedition: true })) await LD.rideTo(sh, b.y)
         }
-        if (S.dist(b.offset(0.5, 0, 0.5)) > 2) return route.fail('no path to registered shaft bottom')
         const saved = LD.shafts().find(s => s.id === sh.id)
         if (saved?.digging && saved.by !== bot.username) return route.fail('shaft in use by another player')
+        // A resumed break may already have dropped us one cell below the
+        // checkpoint. Only digColumn can repair and commit that pending rung.
+        const gap = saved?.digging && LD.inColumn(sh) && Math.floor(bot.entity.position.y) === b.y - 1
+        if (!gap && !(atFoot() && (S.block(b)?.name === 'ladder' || (saved?.digging && b.y === sh.entry[1])))) {
+          if (LD.inColumn(sh) && bot.entity.position.y < sh.entry[1]) await LD.up(sh)
+          if (bot.entity.position.y >= sh.entry[1]) {
+            stalledEntry = { trip, id: sh.id, bottom: b.y, y: sh.entry[1], until: Date.now() + 120000 }
+          }
+          return route.fail('no path to registered shaft bottom')
+        }
+        stalledEntry = null
         if (saved?.digging) {
           if (cnt('ladder') < b.y - (saved.targetY ?? 14)) {
             await LD.up(sh)
@@ -774,6 +792,8 @@ module.exports = function plan(G, S, M, api, log) {
             return route.fail('blocked resuming shaft: ' + (resumed?.end || 'missing rung'))
           }
           st.mine.bottom = resumed.bottom; G.save()
+          if (!LD.inColumn(sh) || Math.floor(bot.entity.position.y) !== resumed.bottom[1] ||
+              S.block(v(...resumed.bottom))?.name !== 'ladder') return route.fail('unverified resumed shaft bottom')
         }
         if (sh.entry[1] - st.mine.bottom[1] < 10) { await LD.up(ladderShaft()); return route.fail('blocked shallow shaft') }
       } else if (y > 56 && st.mine && st.mine.ladder) {

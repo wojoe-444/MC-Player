@@ -63,7 +63,7 @@ function rig({ ingots, shield, freeSlots = 20 }) {
   require('../brain/autopilot/plan')(G, S, M, api, () => {})
   const iron = G.steps.find(s => s.id === 'iron')
   return {
-    G, iron, M, S, bot, dir,
+    G, iron, M, S, bot, dir, clock, api,
     dispose: () => { try { G.dispose && G.dispose() } catch {} ; Date.now = realNow; if (prevReg === undefined) delete process.env.BOT_REGISTRY; else process.env.BOT_REGISTRY = prevReg }
   }
 }
@@ -107,6 +107,9 @@ function expedition(t) {
   G.mission.optIn(true)
   assert.ok(G.mission.begin('iron-expedition', { target: 4 }).ok)
   const sh = { id: 'shared', entry: [0, 65, 0], bottom: [0, 55, 0], wall: [1, 0] }
+  bot.entity.position = new Vec3(0.5, 55, 0.5)
+  const original = S.block
+  S.block = p => p.equals(new Vec3(...sh.bottom)) ? { name: 'ladder', position: p, boundingBox: 'empty' } : original(p)
   M.LD.shafts = () => [sh]
   M.LD.down = M.LD.dig = () => assert.fail('already at the registered bottom')
   M.LD.up = async () => { bot.entity.position = new Vec3(1, 65, 0); return true }
@@ -432,4 +435,241 @@ test('two dry branches extend the same shaft and receipt includes only ore from 
   assert.deepEqual(headings, [1, 2])
   assert.equal(trip.cargo, 1)
   assert.equal(trip.stage, 'deliver')
+})
+
+// #446. Real plan, ladder controls, registry checkpoints and shipment accounting.
+// Only the horizontal walk, world ticks, inventory and branch yield are scripted.
+function ledge(t) {
+  const r = rig({ ingots: 0, shield: true })
+  t.after(r.dispose)
+  const { bot, S, M, G, clock } = r
+  G.state.home = [5, 64, 3]
+  G.mission.optIn(true)
+  assert.ok(G.mission.begin('iron-expedition', { target: 16 }).ok)
+  const bag = { ladder: 22, raw_iron: 2, iron_ingot: 0 }
+  const count = S.count, block = S.block
+  S.count = k => bag[k] ?? count(k)
+  const shaft = { id: 'east', by: bot.username, entry: [10, 64, 3], bottom: [10, 32, 3], wall: [1, 0] }
+  const sim = { shaft, jam: false, stuck: false, moves: 0, events: [], yield: 0 }
+  M.LD.shafts = () => [structuredClone(sim.shaft)]
+  M.LD.putShaft = sh => { sim.shaft = structuredClone(sh) }
+  const column = new Map()
+  for (let y = 32; y < 64; y++) column.set(y, 'ladder')
+  S.block = p => p.x === 10 && p.z === 3 && column.has(p.y)
+    ? { position: p, name: column.get(p.y), boundingBox: 'empty' } : block(p)
+  S.seen = S.hostilesNear = () => []
+  S.placedLog = { at: () => ({ by: bot.username }) }
+  S.canSee = () => true
+  S.digBlock = async b => {
+    const y = b.position.y
+    sim.events.push('dig ' + b.name + y)
+    column.set(y, y === 28 && b.name === 'stone' ? 'torch' : 'air')
+    if (b.name === 'stone') bot.entity.position.x = y === 27 ? 10.18 : 10.4 // overhang at the open branch
+    return true
+  }
+  S.placeAgainst = async (wall, face, name) => {
+    if (name !== 'ladder') return false
+    const p = wall.position.plus(face)
+    assert.equal(Math.floor(bot.entity.position.y), p.y)
+    sim.events.push('place ' + p.y)
+    column.set(p.y, name)
+    bag.ladder--
+    return true
+  }
+  bot.entity.position = new Vec3(10.4, 32, 3.5)
+  let aim
+  bot.lookAt = async p => { aim = p }
+  bot.setControlState = (k, v) => { bot.controlState[k] = v }
+  bot.clearControlStates = () => { bot.controlState = {} }
+  function tick(ms) {
+    clock.now += ms
+    for (let i = 0; i < ms; i += 50) {
+      const p = bot.entity.position, c = bot.controlState
+      if (c.jump && c.forward) {
+        p.y += 0.12
+        if (p.y > 64.5) { p.x = 11.65; p.y = 64.55; bot.entity.onGround = true; return }
+        continue
+      }
+      if (p.x > 11 && p.y > 64) p.y = 64
+      if (c.forward) {
+        sim.moves++
+        if (p.x > 11) p.x = 10.5125 // standing on the east plate
+        else if (!sim.stuck) p.x += Math.sign(aim.x - p.x) * Math.min(Math.abs(aim.x - p.x), 0.1)
+      }
+      if (c.sneak || p.x < 10.3 || p.x >= 10.5125 || (sim.jam && p.y === 28)) continue
+      if (column.has(Math.floor(p.y - 0.001))) p.y = Math.max(Math.floor(p.y - 0.001), p.y - 0.15)
+    }
+  }
+  const timer = global.setTimeout
+  global.setTimeout = (fn, ms) => { tick(ms); fn() }
+  t.after(() => { global.setTimeout = timer })
+  S.wait = async ms => tick(ms)
+  S.goto = async goal => {
+    if (goal.y === 64) bot.entity.position = new Vec3(goal.x + 0.5, 64, goal.z + 0.5)
+    return { ok: true }
+  }
+  M.tunnel = async (d, len, opts) => {
+    sim.events.push('branch ' + Math.floor(bot.entity.position.y))
+    if (sim.yield) { bag.raw_iron += sim.yield; opts.onPickup() }
+    return { len, mined: sim.yield, reason: 'length' }
+  }
+  S.smelt = async (input, n) => { bag[input] -= n; bag.iron_ingot += n; return n }
+  return { ...r, sim, bag, column, trip: G.mission.shipment(), smelt: G.steps.find(s => s.id === 'iron-smelt') }
+}
+
+test('446: recover the opposite ledge after repairing Y28 without another break at Y27', async t => {
+  const { iron, sim, G } = ledge(t)
+  const ok = await iron.run()
+  assert.deepEqual(sim.events.slice(-5), ['place 26', 'dig stone25', 'place 25', 'dig stone24', 'place 24'], G.stepWhy)
+  assert.ok(ok)
+  assert.equal(sim.shaft.bottom[1], 24)
+  assert.equal(sim.events.filter(e => e === 'dig stone27').length, 1)
+})
+
+test('446: interrupted extension, surface re-entry and repair of the pending rung', async t => {
+  const { iron, sim, G, bot } = ledge(t)
+  sim.jam = true
+  assert.equal(await iron.run(), false)
+  assert.match(G.stepWhy, /extension interrupted: did not drop/)
+  assert.deepEqual(sim.events.slice(-4), ['dig stone28', 'dig torch28', 'place 28', 'dig stone27'])
+  assert.equal(sim.shaft.bottom[1], 28)
+  assert.equal(Math.floor(bot.entity.position.y), 64)
+  sim.jam = false
+  sim.yield = 1
+  const failures = []
+  for (let i = 0; i < 2 && !await iron.run(); i++) failures.push(G.stepWhy)
+  assert.deepEqual(failures, [])
+  assert.ok(sim.events.includes('place 27') && sim.events.indexOf('place 27') < sim.events.indexOf('dig stone26'))
+  assert.equal(sim.shaft.bottom[1], 24)
+  assert.equal(sim.events.at(-1), 'branch 24')
+})
+
+test('446: stuck entry yields promptly and suppresses unchanged re-entry', async t => {
+  const { iron, sim, bot, clock } = ledge(t)
+  bot.entity.position = new Vec3(10.5125, 64, 3.5)
+  sim.stuck = true
+  const start = clock.now
+  assert.equal(await iron.run(), false)
+  assert.ok(clock.now - start < 6000)
+  assert.equal(iron.need(), false)
+  const moves = sim.moves
+  assert.equal(await iron.run(), false)
+  assert.equal(sim.moves, moves)
+  assert.ok(!Object.values(bot.controlState).some(Boolean))
+  assert.deepEqual(sim.events, [])
+  clock.now += 180000
+  assert.ok(iron.need())
+})
+
+test('446: a false walk success beside the foot cannot authorize extraction', async t => {
+  const { iron, sim, bot, trip } = ledge(t)
+  bot.entity.position = new Vec3(9.5, 32, 3.5)
+  sim.yield = 1
+  assert.equal(await iron.run(), false)
+  assert.deepEqual(sim.events, [])
+  assert.equal(trip.stage, 'descend')
+})
+
+test('446: second load through the entry plate retains the first receipt across checkpoint reloads', async t => {
+  const { iron, sim, smelt, api, S, bag, G } = ledge(t)
+  for (const n of [1, 3]) {
+    sim.yield = n
+    assert.ok(await iron.run(), G.stepWhy)
+    assert.equal(G.mission.shipment().cargo, n)
+    assert.ok(await smelt.run())
+    G.mission = require('../brain/autopilot/missions')(G, S, api, () => {})
+    G.mission.optIn(true)
+    G.mission.init()
+    assert.equal(G.mission.shipment().delivered, n === 1 ? 1 : 4)
+    assert.equal(G.mission.shipment().cargo, 0)
+    assert.equal(bag.raw_iron, 2)
+  }
+})
+
+// The retained samples are rounded. Check the proposed contact points
+// independently with Mineflayer's collision boxes, gravity and inertia.
+for (const drop of [false, true]) test('446: prismarine physics slides off the ' + (drop ? 'branch lip' : 'entry plate'), async t => {
+  const { bot, S, M, clock, dispose } = rig({ ingots: 0, shield: true })
+  t.after(dispose)
+  bot.version = '1.21.6'
+  const data = require('minecraft-data')(bot.version)
+  const Block = require('prismarine-block')(bot.version)
+  const { Physics, PlayerState } = require('prismarine-physics')
+  const sh = { id: 'east', entry: [10, 64, 3], bottom: [10, 28, 3], wall: [1, 0], expedition: true }
+  let open = false, placed = false
+  const world = { getBlock(p) {
+    const { x, y, z } = p.floored()
+    let name = y >= 64 ? 'air' : 'stone'
+    if (x === 10 && z === 3 && y < 64 && y >= 28) name = 'ladder'
+    if (drop && x === 9 && z === 3 && (y === 28 || y === 29)) name = 'air'
+    if (open && x === 10 && z === 3 && y === 27) name = placed ? 'ladder' : 'air'
+    const type = data.blocksByName[name]
+    const b = name === 'ladder' ? Block.fromProperties(type.id, { facing: 'west', waterlogged: false }, 0) : Block.fromStateId(type.defaultState, 0)
+    b.position = p.floored()
+    return b
+  } }
+  const physics = Physics(data, world)
+  bot.entity.position = drop ? new Vec3(10.18, 28, 3.5) : new Vec3(10.514, 64, 3.5)
+  Object.assign(bot.entity, { velocity: new Vec3(0, 0, 0), effects: {}, pitch: 0 })
+  bot.inventory = { slots: [] }
+  bot.lookAt = async p => { const d = p.minus(bot.entity.position); bot.entity.yaw = Math.atan2(-d.x, -d.z) }
+  bot.setControlState = (k, v) => { bot.controlState[k] = v }
+  bot.clearControlStates = () => { bot.controlState = {} }
+  const tick = ms => {
+    clock.now += ms
+    for (let i = 0; i < ms; i += 50) physics.simulatePlayer(new PlayerState(bot, { forward: false, back: false, left: false, right: false, ...bot.controlState }), world).apply(bot)
+  }
+  const timer = global.setTimeout
+  global.setTimeout = (fn, ms) => { tick(ms); fn() }
+  t.after(() => { global.setTimeout = timer })
+  S.wait = async ms => tick(ms)
+  S.block = world.getBlock
+  S.count = () => 1
+  S.seen = () => []
+  S.goto = async () => ({ ok: true })
+  M.LD.putShaft = () => {}
+  S.digBlock = async () => { open = true; tick(500); assert.equal(bot.entity.position.y, 28); return true }
+  S.placeAgainst = async () => { placed = true; return true }
+  if (drop) {
+    await M.LD.dig(new Vec3(...sh.bottom), 27, { into: sh, expedition: true })
+    assert.ok(placed, sh.end + String(bot.entity.position))
+  } else {
+    tick(500)
+    assert.equal(bot.entity.position.y, 64)
+    assert.ok(await M.LD.rideTo(sh, 28))
+  }
+  assert.deepEqual(bot.entity.position.floored(), new Vec3(10, drop ? 27 : 28, 3))
+  assert.ok(!Object.values(bot.controlState).some(Boolean))
+})
+
+test('446: abort during a pulse releases controls and preserves the last rung', async t => {
+  const { bot, S, iron, sim } = ledge(t)
+  bot.entity.position = new Vec3(10.514, 64, 3.5)
+  const wait = S.wait
+  S.wait = async ms => {
+    if (bot.controlState.forward) throw Object.assign(new Error('pause'), { name: 'AbortError' })
+    await wait(ms)
+  }
+  await assert.rejects(iron.run(), /pause/)
+  assert.ok(!Object.values(bot.controlState).some(Boolean))
+  assert.equal(sim.shaft.bottom[1], 32)
+  assert.deepEqual(sim.events, [])
+})
+
+test('446: no movement pulse over a newly unsafe landing', async t => {
+  const { S, bot, M, sim, column } = ledge(t)
+  bot.entity.position = new Vec3(10.18, 28, 3.5)
+  sim.shaft.bottom[1] = 28
+  column.set(28, 'ladder')
+  const dig = S.digBlock, block = S.block
+  S.digBlock = async b => {
+    await dig(b)
+    S.block = p => p.equals(new Vec3(10, 26, 3)) ? { name: 'magma_block', boundingBox: 'block', position: p } : block(p)
+    return true
+  }
+  const sh = await M.LD.dig(new Vec3(10, 28, 3), 24, { expedition: true, into: sim.shaft })
+  assert.equal(sh.end, 'did not drop')
+  assert.equal(sh.bottom[1], 28)
+  assert.equal(sim.moves, 0)
+  assert.deepEqual(sim.events, ['dig stone27'])
 })
