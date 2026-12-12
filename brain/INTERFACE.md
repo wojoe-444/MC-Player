@@ -425,3 +425,12 @@ and the recorder's 120 records a minute is shared; at most 12 skill chains a min
 - **Not proven yet**: everything above is exercised on deterministic fixtures over the real recipes and the real `makeSkills`, not on a live or isolated Minecraft world, so how often a rejection fires in real play, whether any is wrong there
   (a tool the registry says cannot harvest, a block the bot sees differently), and the cost of the `S.seen` look in `gather`'s check are unmeasured. `chopTree`, `mine`, `hunt` and the mining module's own digging are not wrapped.
   `goto` is verified from the position, but the existing wrappers around it (`plan.js` shelter and shaft legs) call it several times per walk; each leg is its own run. Tool durability, and the true-but-unreachable target (seen, but walled in), are not preconditions.
+
+## 17. Retry policy: stop repeating failed actions until something relevant changes (v1; issue #445, roadmap #439)
+
+`brain/autopilot/retry.js` (pure: classify an attempt, hold the step, reopen on a relevant change, find cycles, checkpoint) and `retries.js` (runtime) sit between the step picker (`goals.js`) and the skill contracts of section 16.
+After a step the runtime reads `S.contract.history()` for the results stamped during the step, plus a fingerprint of the bag, tool tiers, position, dimension and a terrain sample before and after; a failed step is `unavailable`
+(the contract said "no" before any work), `no-effect`, `soft` (time box, error), or part of a `cycle`; an abort is `transient` and never counts. A held step is passed over by `eligible()` until what the failure depended on changes
+(an item it named, a route of 16+ blocks, the terrain at the same place) or its time limit passes (5 to 60 minutes, escalating once). Survival steps, free time and synthetic steps are never held.
+Opt-in and reversible: `AUTOPILOT_RETRY=on|shadow|off` or `brain/state/retry-on|retry-shadow|retry-off` (off wins; default off = nothing read, held or written); `G.retry.status()` / `setMode` / `release` from the eval channel.
+Checkpoint `brain/state/autopilot-retry.json`. Not changed: `skillcontract/`, `skills.js`, `brain/memory`, the step bodies. See `docs/RETRY.md` for the rules, bounds, evidence and what is not proven.

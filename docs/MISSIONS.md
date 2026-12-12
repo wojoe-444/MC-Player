@@ -172,7 +172,8 @@ Run: `node scripts/run-tests.js autopilot.mission autopilot.commit` (about 3 sec
 
 ## Integration notes for the next issues
 
-* **#445 (stop repeating failed actions)**: `spent.fails`/`failsTotal` and `backoff` are per mission; the step-level `G.fails`/`G.cool` are untouched and still decide a step's own retry timing.
+* **#445 (stop repeating failed actions)**: done in `docs/RETRY.md` (`brain/autopilot/retry.js`, `retries.js`, opt-in `AUTOPILOT_RETRY`). `spent.fails`/`failsTotal` and `backoff` are still per mission; the step-level `G.fails`/`G.cool` are untouched and still decide a step's own retry timing.
+  Two small changes here: `steer` ends a mission whose current step(s) the retry policy has held for 10 minutes (`stalled`, naming the step and the reason), and a `retry-explore` for the mission's own held step counts as the mission's work.
 * **#446 (the iron expedition from preparation through verified return)**: the template, the phases and `mission-home` are the skeleton; the verified return is the `home` predicate
   plus the `checked` outcome. Add the smelt/kit steps as phases there rather than as allies if they must be part of "done".
 * **#443 (skills with prerequisites and predictions)**: `mission.js` predicates are the same idea one level up. When skills carry `requires`/`verifies`, the templates can read them
