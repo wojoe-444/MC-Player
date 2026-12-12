@@ -100,3 +100,5 @@ shadow = decides but runs the default, on = revisit / retrieve / defer, faults f
 * In shadow mode the counterfactual outcome is unknown, so a shadow forecast is compared with what the *default* actually produced, not with what the change would have produced.
 * The #444 mission layer is not wired to the model.
 * Rollout order: fixtures (done) -> shadow on an isolated bed (not done) -> paired on/off trials (not done) -> on.
+
+The runner records AUTOPILOT_FORWARD in its cache key. Retrieval requires self ownership, free access and a private-chest check. The bot checks again after walking and declines a withdrawal if the remembered stock is missing, stale or insufficient. Branch yield is recorded before crafting can consume the haul.

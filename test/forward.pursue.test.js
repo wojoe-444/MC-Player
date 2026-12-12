@@ -235,3 +235,21 @@ test('the picker is untouched: pursue\'s need() never calls the model, and a ste
     assert.equal(r.step.forward.status().considered, 0); assert.equal(r.calls.recall, 0)
   })
 })
+
+test('a private designation during the walk cancels retrieval before the fetch skill runs', async () => {
+  await scenario({}, async r => {
+    const pos = { x: 5, y: 20, z: 5 }
+    for (let i = 0; i < 4; i++) r.mem.observeContainer({ pos, items: { raw_iron: 6 }, via: 'opened', own: 'self' })
+    r.walkedLeg({ x: 0, y: 20, z: 0 }, pos, 8)
+    r.mode('on')
+    r.sim.chests.set('5,20,5', { pos, items: { raw_iron: 6 } })
+    r.learner.model.record({ skill: 'fetch', subject: 'raw_iron', terrain: 'unknown', richness: 'unknown', units: 1, status: 'success', verified: 'checked', ran: true, ms: 8000, gain: 4, asked: 4 })
+    const walk = r.S.goto
+    r.S.goto = async (...args) => { const res = await walk(...args); r.sim.privateChests.add('5,20,5'); return res }
+    await r.run()
+    assert.ok(r.calls.goto.length)
+    assert.equal(r.calls.goto[0].opt.escalate, false)
+    assert.equal(r.calls.fetch.length, 0)
+    assert.equal(r.calls.tunnel.length, 0)
+  })
+})

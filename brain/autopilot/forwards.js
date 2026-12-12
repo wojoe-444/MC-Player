@@ -93,6 +93,16 @@ module.exports = function makeForward(G, S, M, api, log, deps = {}) {
   const isPrivate = (p) => { try { const e = S.contract && S.contract.env; return e && typeof e.isPrivate === 'function' ? !!e.isPrivate(p) : null } catch { return null } }
   const noDig = (p) => { try { return !!(S.noDigAt && S.noDigAt(p)) } catch { return true } }
 
+  // A walk is asynchronous. Ownership, the private list and open stock may have changed.
+  X.canFetch = (pos, item, count) => {
+    try {
+      if (X.mode() !== 'on' || isPrivate(pos) !== false) return false
+      const sites = worldMem().stock({ item, from: xyz(bot.entity.position), max: 6 }).sites
+      return sites.some(s => keyOf(s.pos) === keyOf(pos) && s.own === 'self' &&
+        s.access?.mode === 'free' && s.status === 'available' && s.count >= count)
+    } catch { return false }
+  }
+
   function buildFacts({ goal, item, need, src }) {
     const here = xyz(bot.entity.position), t = now()
     const st = G.state || {}, home = Array.isArray(st.home) ? { x: st.home[0], y: st.home[1], z: st.home[2] } : null
@@ -115,7 +125,7 @@ module.exports = function makeForward(G, S, M, api, log, deps = {}) {
       if (routes < MAX_ROUTES && ROUTE_STATUS.has(s.status)) { routes++; out.route = route(here, pos); if (home) { const b = route(pos, home); out.back = { route: b, travel: w && w.travelCost ? w.travelCost(pos, home) : null } } }
       else if (home && w && w.travelCost && ROUTE_STATUS.has(s.status)) out.back = { route: null, travel: w.travelCost(pos, home) }
       // the policy the skills enforce, applied before anything is priced: a private chest, a no-dig place
-      if (kind === 'stock') { const pr = isPrivate(pos); if (pr === true) out.access = { mode: 'forbidden', reason: 'private-chest' }; else if (pr === null && (!out.access || out.access.mode === 'free')) out.access = { mode: 'ask', reason: 'owner-unknown' } }
+      if (kind === 'stock') { const pr = isPrivate(pos); if (pr === true) out.access = { mode: 'forbidden', reason: 'private-chest' }; else if ((s.own !== 'self' || pr === null || !out.access) && (!out.access || out.access.mode === 'free')) out.access = { mode: 'ask', reason: 'owner-unknown' } }
       if (kind === 'mine' && noDig(pos)) out.access = { mode: 'forbidden', reason: 'no-dig' }
       return out
     }

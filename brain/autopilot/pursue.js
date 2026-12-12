@@ -38,9 +38,9 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const livestock = (x) => !!(S.penned && S.penned(x))
   const dropped = new Map()
   // a walk pursue waits on: the reason names it while it runs, and the goal log says how it ended (a walk that times out is not silent)
-  async function walk(g, ms, what) {
+  async function walk(g, ms, what, plain = false) {
     why(`walking to the ${what}`)
-    const w = await S.goto(g, { dig: false, ms }), ok = !!(w && w.ok), err = (w && (w.err || w.why)) || 'no reason'
+    const w = await S.goto(g, { dig: false, ms, ...(plain ? { escalate: false } : {}) }), ok = !!(w && w.ok), err = (w && (w.err || w.why)) || 'no reason'
     if (!ok) why(`walk to the ${what} failed (${err})`)
     note(`pursue: walk to the ${what} ${ok ? 'arrived' : 'failed (' + err + ')'}`)
     return ok
@@ -151,11 +151,11 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       note(`pursue ${goal.name}: gathered ${got} of ${next.n} ${next.name} within 40 blocks`)
       await S.pickup(8, 4000)
     }
+    // the default path ran to its end: what it brought in is compared with what the model forecast for it (shadow and on alike)
+    if (fx && !fx.done) fx.settle({ units: Math.max(0, cnt(next.name) - before), ms: Date.now() - fxT0, why: G.stepWhy || '' })
     await craftUp(goal.name, goal.n)
     const gained = cnt(next.name) > before
     if (gained) why(null); else if (!G.stepWhy) why(`no ${next.name} gained`)
-    // the default path ran to its end: what it brought in is compared with what the model forecast for it (shadow and on alike)
-    if (fx && !fx.done) fx.settle({ units: Math.max(0, cnt(next.name) - before), ms: Date.now() - fxT0, why: G.stepWhy || '' })
     return gained
   }
   // One leg of a forward-model decision that is not the default (on mode only). Returns undefined when there is nothing to do (the default runs), else the step's result.
@@ -167,10 +167,11 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
     if (!s || !s.pos) { fx.abandon('no site to go to'); return undefined }
     const stock = fx.kind === 'retrieve'
     const at = new goals.GoalNear(s.pos.x, s.pos.y, s.pos.z, stock ? 2 : 3)
-    const arrived = await walk(at, stock ? 120000 : 150000, stock ? 'remembered chest' : `remembered ${next.name} site`)
+    const arrived = await walk(at, stock ? 120000 : 150000, stock ? 'remembered chest' : `remembered ${next.name} site`, true)
     if (arrived) {
+      if (stock && !FW.canFetch(s.pos, next.name, ask)) { fx.abandon('stock or permission changed'); why('remembered stock no longer confirmed'); return false }
       if (stock) { why(`taking ${next.name} from the remembered chest`); await S.fetch(s.pos, [{ name: next.name, count: ask }], { allowed: !!(s.access && s.access.mode === 'free'), shared: false }) }
-      else { why(`taking ${next.name} at the remembered site`); await S.gather(src.ore, ask, { radius: 12, ms: 90000 }); await S.pickup(8, 4000) }
+      else { why(`taking ${next.name} at the remembered site`); await S.gather(src.ore, ask, { radius: 12, ms: 90000, escalate: false }); await S.pickup(8, 4000) }
     }
     const got = Math.max(0, cnt(next.name) - before)
     note(`pursue ${goal.name}: forward ${fx.kind} ${arrived ? 'arrived' : 'did not arrive'}, ${next.name} +${got} (forecast ${fx.forecast ? fx.forecast.units : '?'})`)
