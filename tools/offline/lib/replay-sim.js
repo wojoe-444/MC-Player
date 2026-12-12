@@ -15,7 +15,60 @@ const os = require('os')
 const path = require('path')
 
 function mulberry(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
-const clone = (o) => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)))
+// Keep JSON semantics for arbitrary records, including own __proto__ keys.
+// The high-volume fixed-shape observations are copied directly below.
+function clone(o) {
+  if (o == null || typeof o === 'string' || typeof o === 'boolean') return o
+  if (typeof o === 'number') return Number.isFinite(o) ? (o === 0 ? 0 : o) : null
+  return JSON.parse(JSON.stringify(o))
+}
+const FS_METHODS = ['existsSync', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync']
+const REAL_FS = Object.fromEntries(FS_METHODS.map((m) => [m, fs[m]]))
+let memSeq = 0
+function enoent(syscall, p) {
+  const e = new Error(`ENOENT: no such file or directory, ${syscall} '${p}'`)
+  e.errno = -4058; e.code = 'ENOENT'; e.syscall = syscall; e.path = p
+  return e
+}
+// Ephemeral in-memory state dir for unmodified fs. If a caller monkey-patched fs (e.g. fault injection tests), play() falls back to a real temp dir on disk.
+function mountMemDir(dir) {
+  const prefix = dir + path.sep
+  const files = new Map()
+  const inDir = (p) => typeof p === 'string' && p.startsWith(prefix)
+  const saved = {}
+  for (const m of FS_METHODS) saved[m] = fs[m]
+  fs.existsSync = function existsSync(p) { return p === dir ? true : inDir(p) ? files.has(p) : saved.existsSync.apply(this, arguments) }
+  fs.readFileSync = function readFileSync(p, opts) {
+    if (!inDir(p)) return saved.readFileSync.apply(this, arguments)
+    if (!files.has(p)) throw enoent('open', p)
+    const val = files.get(p)
+    const enc = typeof opts === 'string' ? opts : (opts && opts.encoding)
+    if (enc) {
+      if (typeof val === 'string' && (enc === 'utf8' || enc === 'utf-8')) return val
+      return Buffer.isBuffer(val) ? val.toString(enc) : Buffer.from(val, 'utf8').toString(enc)
+    }
+    return Buffer.isBuffer(val) ? Buffer.from(val) : Buffer.from(val, 'utf8')
+  }
+  fs.writeFileSync = function writeFileSync(p, data) {
+    if (!inDir(p)) return saved.writeFileSync.apply(this, arguments)
+    files.set(p, typeof data === 'string' ? data : Buffer.from(data))
+  }
+  fs.renameSync = function renameSync(src, dest) {
+    if (inDir(src) && inDir(dest)) {
+      if (!files.has(src)) throw enoent('rename', src)
+      files.set(dest, files.get(src))
+      files.delete(src)
+      return
+    }
+    return saved.renameSync.apply(this, arguments)
+  }
+  fs.unlinkSync = function unlinkSync(p) {
+    if (!inDir(p)) return saved.unlinkSync.apply(this, arguments)
+    if (!files.has(p)) throw enoent('unlink', p)
+    files.delete(p)
+  }
+  return () => { for (const m of FS_METHODS) fs[m] = saved[m]; files.clear() }
+}
 const bagKey = (bag) => Object.entries(bag).filter(([, n]) => n > 0).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, n]) => `${k}:${n}`).join(',')
 
 // the closed vocabulary of a step's "am I due" test. It is player-side: it may read only what the brain can read (S).
@@ -42,15 +95,20 @@ function dueTest(due, S, seen, since) {
 //   opts.restartEveryMs  (issue #469) play the horizon as campaign segments: every so often the brain is disposed and built again from its own state folder, as a
 //                        process restart between #452 campaign segments would; the world (truth), the clock and the ledger carry on. 0 (the default) = one segment.
 async function play(scenario, opts = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-sim-'))
+  const useMem = FS_METHODS.every((m) => fs[m] === REAL_FS[m])
+  const dir = useMem
+    ? path.join(os.tmpdir(), `replay-sim-mem-${process.pid}-${++memSeq}`)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'replay-sim-'))
+  const unmount = useMem ? mountMemDir(dir) : null
   const realNow = Date.now
   const realRandom = Math.random
   const saved = { retry: process.env.AUTOPILOT_RETRY, registry: process.env.BOT_REGISTRY }
   try { return await playIn(scenario, opts, dir) } finally {
+    if (unmount) unmount()
     Date.now = realNow
     Math.random = realRandom
     for (const [k, val] of [['AUTOPILOT_RETRY', saved.retry], ['BOT_REGISTRY', saved.registry]]) { if (val === undefined) delete process.env[k]; else process.env[k] = val }
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the OS temp folder is cleaned by the OS */ }
+    if (!useMem) { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the OS temp folder is cleaned by the OS */ } }
   }
 }
 
@@ -71,10 +129,15 @@ async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxStep
   const events = []                                    // the harness's own notes (never read by the bot)
 
   // the membrane: the only door from truth to the player. A copy goes out; what went out is scanned for the evaluator's canary.
+  const checkCanary = (copy) => {
+    if (copy === undefined) return
+    const json = JSON.stringify(copy)
+    if (json.includes(canary)) boundary.leaks.push(json.slice(0, 80))
+  }
   const cross = (v) => {
     boundary.crossings++
     const copy = clone(v)
-    if (canary && copy !== undefined && JSON.stringify(copy).includes(canary)) boundary.leaks.push(String(JSON.stringify(copy)).slice(0, 80))
+    if (canary) checkCanary(copy)
     return copy
   }
   const visibleFlag = (name) => cross(!!(truth.flags[name]))
@@ -82,13 +145,32 @@ async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxStep
   const { EventEmitter } = require('events')
   const bot = new EventEmitter()
   Object.assign(bot, { username: 'ReplayBot', health: 20, food: 20, game: { dimension: 'overworld', hashedSeed: [1, 2] }, time: { day: 3, get timeOfDay() { return cross(truth.tod) } } })
-  Object.defineProperty(bot, 'entity', { get: () => ({ position: cross(truth.pos) }) })
+  Object.defineProperty(bot, 'entity', { get: () => {
+    boundary.crossings++
+    const copy = { x: truth.pos.x, y: truth.pos.y, z: truth.pos.z }
+    if (canary) checkCanary(copy)
+    return { position: copy }
+  } })
   // the captured nearby blocks: known cells by name, air inside the captured box, stone beyond it (the brain only samples a few blocks around itself)
   const near = W.nearby || null
-  bot.blockAt = (p) => {
-    const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z)
-    if (near && Math.abs(x - near.center[0]) <= near.radius && Math.abs(y - near.center[1]) <= near.radius && Math.abs(z - near.center[2]) <= near.radius) return cross({ name: (W.cells || {})[x + ',' + y + ',' + z] || 'air' })
-    return { name: 'stone' }
+  const cells = W.cells || null
+  if (near) {
+    const minX = near.center[0] - near.radius, maxX = near.center[0] + near.radius
+    const minY = near.center[1] - near.radius, maxY = near.center[1] + near.radius
+    const minZ = near.center[2] - near.radius, maxZ = near.center[2] + near.radius
+    bot.blockAt = (p) => {
+      const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z)
+      if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
+        const raw = (cells && cells[x + ',' + y + ',' + z]) || 'air'
+        const copy = { name: typeof raw === 'string' ? raw : clone(raw) }
+        boundary.crossings++
+        if (canary) checkCanary(copy)
+        return copy
+      }
+      return { name: 'stone' }
+    }
+  } else {
+    bot.blockAt = () => ({ name: 'stone' })
   }
   const v = (x, y, z) => ({ x, y, z })
   const S = {
@@ -96,14 +178,30 @@ async function playIn(scenario, { seed = 1, playerRandom, canary = null, maxStep
     canSee: () => true, isNight: () => cross(truth.night), skyVisible: () => true,
     count: (n) => (typeof n === 'string' ? cross(truth.bag[n] || 0) : 0), toolTier: () => cross(truth.tier),
     foodPoints: () => cross(truth.food), rawFood: () => 0, freeSlots: () => cross(truth.slots),
-    items: () => cross(Object.entries(truth.bag).filter(([, c]) => c > 0).map(([name, count]) => ({ name, count }))),
+    items: () => {
+      boundary.crossings++
+      const out = []
+      for (const k in truth.bag) {
+        if (!Object.hasOwn(truth.bag, k)) continue
+        const c = truth.bag[k]
+        if (c > 0) out.push({ name: k, count: c })
+      }
+      if (canary) checkCanary(out)
+      return out
+    },
     wait: async (ms) => { clock.t += ms }, say() {}, progress() {}, check() {}, isAbort: (e) => !!e && e.name === 'AbortError', stepDeadline: 0,
     dist: (p) => Math.hypot(p.x - truth.pos.x, p.z - truth.pos.z),
     goto: async (g) => { clock.t += 30000; if (g.x != null && g.z != null) truth.pos = { x: g.x, y: g.y != null ? g.y : truth.pos.y, z: g.z }; return { ok: true } },
     hostilesNear: () => [], inZone: null,
     contract: { history: () => cross(results) },
   }
-  const api = { statePath: (f) => path.join(dir, f), now: () => clock.t, pid: 100 }
+  const statePaths = new Map()
+  const statePath = (f) => {
+    let p = statePaths.get(f)
+    if (p === undefined) { p = path.join(dir, f); statePaths.set(f, p) }
+    return p
+  }
+  const api = { statePath, now: () => clock.t, pid: 100, profile: { get: () => ({ role: 'hillclimber' }) } }
   let G = null, retryError = null, expectCheckpoint = false
   // The live picker fails open. A replay with a failed checkpoint cannot
   // establish what the policy would do across a successful restart.

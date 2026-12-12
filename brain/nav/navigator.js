@@ -247,10 +247,15 @@ class Navigator extends EventEmitter {
   async _gotoPlain(goal, opts = {}) {
     if (!this.attached) this.attach()
     const label = opts.label || 'there'
+    // A short-lived pickup must never displace a newer walk during async preparation.
+    const signal = opts.pickupSignal
+    const cancelled = () => signal && (signal.aborted || this.current || opts.isAborted() || this.guard.escaping || this.guard.inDanger() || this.stuck.maneuvering)
+    if (cancelled()) return { label, ok: false, secs: 0, err: 'aborted' }
     if (this.current) this.finish(this.current, { ok: false, err: 'replaced' })
     if (this.safehand && this.safehand.ensureSafeForMove) {
       try { await this.safehand.ensureSafeForMove() } catch (e) { return { label, ok: false, secs: 0, err: 'lava bucket in hand' } }
     }
+    if (cancelled()) return { label, ok: false, secs: 0, err: 'aborted' }
     const bad = this.goalHazard(goal)
     if (bad) return { label, ok: false, secs: 0, err: `goal is in ${bad}` }
     // Walter's rule: in the Nether the bot walks only logged routes (nether.js / nether-walk.js), never a pathfinder search to somewhere far.
@@ -298,6 +303,11 @@ class Navigator extends EventEmitter {
       this.stuck.dynamic = c.dynamic
       this.stuck.reset()
       goal.navQuiet = true
+      if (signal) {
+        const abort = () => this.finish(c, { ok: false, err: 'aborted' })
+        signal.addEventListener('abort', abort)
+        c.offPickup = () => signal.removeEventListener('abort', abort)
+      }
       this.setGoal(c)
     })
   }
@@ -321,7 +331,16 @@ class Navigator extends EventEmitter {
     this.stuck.removeListener('stuck-fail', c.onStuck)
     if (c.onLoop) this.stuck.removeListener('ladder-loop', c.onLoop)
     if (this.current === c) this.current = null
-    if (!res.ok || bot.pathfinder.goal === c.goal) { if (!this.guard.escaping) { if (this.stuck.maneuvering) this.stuck.dropResume(); else bot.pathfinder.setGoal(null) } }
+    if (c.offPickup) {
+      c.offPickup()
+      // A stuck recovery can temporarily own the controls with a null goal.
+      // Retire our maneuver too, without clearing a replacement owner's keys.
+      if (this.stuck.action?.goal === c.goal) {
+        this.stuck.reset()
+        if (!bot.pathfinder.goal && !this.guard.escaping) bot.clearControlStates()
+      }
+      if (bot.pathfinder.goal === c.goal && !this.guard.escaping) bot.pathfinder.setGoal(null)
+    } else if (!res.ok || bot.pathfinder.goal === c.goal) { if (!this.guard.escaping) { if (this.stuck.maneuvering) this.stuck.dropResume(); else bot.pathfinder.setGoal(null) } }
     const out = { label: c.label, ok: !!res.ok, secs: +(((this.t - c.startTick) * TICK_MS) / 1000).toFixed(1) }
     if (!res.ok) out.err = res.err
     this.lastGoto = { ...out, at: Date.now() }

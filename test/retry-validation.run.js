@@ -1,6 +1,6 @@
 'use strict'
 // Runs the prespecified matrix of docs/experiments/retry-445-validation.md and prints one JSON document (rows per case, policy, restart cadence, seed).
-// Usage: node test/retry-validation.run.js [--only C1,C3,...] > out.json        (about 5 to 10 minutes for everything; no server, no network, no live state)
+// Usage: node test/retry-validation.run.js [--only C1,C3,...] [--jobs N] > out.json        (no server, no network, no live state)
 const L = require('./retry-validation.lib')
 const { HOUR, MIN } = L
 
@@ -32,9 +32,7 @@ for (const rs of [0, 45, 46, 47, 50]) add({ case: 'E1', name: 'wood/apple/long-c
 for (const rs of [0, 45]) add({ case: 'E2', name: 'wood/house/no-churn', opts: { churn: 'none', house: true }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent', 'D2_repeat_sightings'] })
 for (const rs of [0]) add({ case: 'E2', name: 'wood/no-house/no-churn', opts: { churn: 'none' }, horizonMs: 12 * HOUR, restartMin: rs, policies: ['repaired', 'K1_parent'] })
 
-async function runCase(c, policy, s) {
-  const w = L.world(c.opts)
-  const r = await L.play(policy, w, { seed: s.seed, horizonMs: c.horizonMs, restartEveryMs: c.restartMin * MIN })
+function summarizeCase(c, policy, w, s, r) {
   const o = w.opts, H = c.horizonMs
   const row = { case: c.case, name: c.name, policy, restartMin: c.restartMin, seed: s.id, reached: r.reachedHorizon, restarts: r.restarts, leaks: r.leaks,
     runs: r.ledger.filter((x) => x.step === w.target).length }
@@ -53,19 +51,35 @@ async function runCase(c, policy, s) {
   return row
 }
 
-async function main(only) {
-  const rows = []
+async function runCase(c, policy, s) {
+  const w = L.world(c.opts)
+  const r = await L.play(policy, w, { seed: s.seed, horizonMs: c.horizonMs, restartEveryMs: c.restartMin * MIN })
+  return summarizeCase(c, policy, w, s, r)
+}
+
+async function main(only, { jobs } = {}) {
+  const tasks = []
   for (const c of CASES) {
     if (only && !only.includes(c.case)) continue
-    for (const p of c.policies) for (const s of L.SEEDS) rows.push(await runCase(c, p, s))
+    const meta = L.world(c.opts)
+    for (const p of c.policies) for (const s of L.SEEDS) {
+      tasks.push({ c, meta, policy: p, s, opts: c.opts, seed: s.seed, horizonMs: c.horizonMs, restartEveryMs: c.restartMin * MIN })
+    }
   }
-  L.cleanup()
-  return rows
+  const pool = L.createPool({ jobs })
+  try {
+    return await pool.map(tasks, (t, r) => summarizeCase(t.c, t.policy, t.meta, t.s, r))
+  } finally {
+    await pool.close()
+    L.cleanup()
+  }
 }
 
 if (require.main === module) {
   const i = process.argv.indexOf('--only')
   const only = i > 0 ? process.argv[i + 1].split(',') : null
-  main(only).then((rows) => console.log(JSON.stringify({ seeds: L.SEEDS, rows }, null, 1))).catch((e) => { console.error(e); L.cleanup(); process.exitCode = 1 })
+  const j = process.argv.indexOf('--jobs')
+  const jobs = j > 0 ? Number(process.argv[j + 1]) : undefined
+  main(only, { jobs }).then((rows) => console.log(JSON.stringify({ seeds: L.SEEDS, rows }, null, 1))).catch((e) => { console.error(e); L.cleanup(); process.exitCode = 1 })
 }
 module.exports = { CASES, runCase, main }

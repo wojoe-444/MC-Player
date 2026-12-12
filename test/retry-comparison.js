@@ -25,7 +25,7 @@ async function historical(fn) {
     for (const file of files) {
       if (['brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js'].includes(file)) continue
       const dest = path.join(dir, file)
-      const src = file === 'tools/offline/lib/replay-sim.js' || /^brain\/autopilot\/(retr(y|ies)|goals|skills)\.js$/.test(file)
+      const src = file === 'tools/offline/lib/replay-sim.js' || /^brain\/autopilot\/(retr(y|ies)|goals|missions|skills)\.js$/.test(file)
         ? path.join(__dirname, 'fixtures/retry-5386a8e', path.basename(file)) : path.join(root, file)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
       if (file === 'tools/offline/lib/blindspot-challenge.js') {

@@ -51,8 +51,9 @@ function world(o) {
   }
   const cells = new Proxy({}, { get(_, key) {
     if (typeof key !== 'string' || !logsInView()) return undefined
-    const [x, y, z] = key.split(',').map(Number)
-    return y === 64 && x % 5 === 0 && z % 5 === 0 ? 'oak_log' : undefined
+    const c1 = key.indexOf(','), c2 = c1 >= 0 ? key.indexOf(',', c1 + 1) : -1
+    if (c2 < 0 || +key.slice(c1 + 1, c2) !== 64) return undefined
+    return +key.slice(0, c1) % 5 === 0 && +key.slice(c2 + 1) % 5 === 0 ? 'oak_log' : undefined
   } })
   return { scenario: { v: 1, world: { t0: T0, tier: 1, food: 20, slots: 30, night: false, tod: 6000, pos: [0, 64, 0], bag: { torch: 10 }, flags: {}, hidden: {}, nearby: { center: [0, 64, 0], radius: 100000 }, cells },
     steps, physics, jitter: 0.1, config: { retry: 'on', missions: false } } }

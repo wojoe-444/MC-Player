@@ -10,18 +10,17 @@ const { execFileSync } = require('node:child_process')
 const L = require('./retry-validation.lib')
 const { HOUR, MIN } = L
 
-test.after(() => L.cleanup())
+const pool = L.createPool()
+test.after(async () => { await pool.close(); L.cleanup() })
 
 async function each(policy, opts, { horizonMs = 12 * HOUR, restartMin = 0 } = {}) {
-  const out = []
-  for (const s of L.SEEDS) {
-    const w = L.world(opts)
-    const r = await L.play(policy, w, { seed: s.seed, horizonMs, restartEveryMs: restartMin * MIN })
-    assert.ok(r.reachedHorizon, `${policy} ${s.id} reached the horizon`)
+  const meta = L.world(opts)
+  const tasks = L.SEEDS.map((s) => ({ policy, opts, seed: s.seed, seedId: s.id, horizonMs, restartEveryMs: restartMin * MIN }))
+  return await pool.map(tasks, (t, r) => {
+    assert.ok(r.reachedHorizon, `${policy} ${t.seedId} reached the horizon`)
     assert.equal(r.leaks, 0)
-    out.push({ seed: s.id, w, r, horizonMs })
-  }
-  return out
+    return { seed: t.seedId, w: meta, r, horizonMs }
+  })
 }
 const m1 = (runs, from = HOUR) => runs.map(({ w, r, horizonMs }) => L.worstWindow(r.ledger, w.target, w.progress, from, horizonMs))
 
