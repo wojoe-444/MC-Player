@@ -142,7 +142,10 @@ test('stop retries dirty data and retires old callbacks before reload', () => {
   f.failures = 1
   f.tick()
   f.bot.emit('death')
+  f.bot.emit('message', 'Test fell down')
   f.handle.stop()
+  assert.equal(f.commands.length, 1)
+  assert.deepEqual(f.events.map(([, line]) => JSON.parse(line).ev), ['life-start', 'death'])
   assert.equal(f.summary().lives[0].minHp, 9)
   assert.equal(f.intervals.size + f.deadlines.size, 0)
   assert.equal(f.bot.listenerCount('death') + f.bot.listenerCount('message'), 0)
@@ -152,8 +155,9 @@ test('stop retries dirty data and retires old callbacks before reload', () => {
   f.tick()
   assert.equal(f.writes.length, 3)
   const [old, current] = f.summary().lives
-  assert.equal(old.interrupted, true)
-  assert.equal(old.survivedTicks, null)
+  assert.equal(old.interrupted, undefined)
+  assert.equal(old.survivedTicks, 100)
+  assert.equal(old.cause, 'Test fell down')
   assert.equal(current.why, 'join')
   assert.equal(current.open, true)
 })
@@ -172,4 +176,31 @@ test('failed death and respawn saves retry together without replaying events', (
   assert.equal(f.summary().best, 100)
   assert.equal(f.summary().lives[1].why, 'respawn')
   assert.equal(f.events.length, 3)
+})
+
+test('stop during the death delay records a death once even without a chat message', () => {
+  const f = fixture()
+  f.start()
+  f.bot.emit('death')
+  f.handle.stop()
+  f.handle.stop()
+  f.expire()
+  assert.equal(f.summary().lives.length, 1)
+  assert.equal(f.summary().lives[0].survivedTicks, 0)
+  assert.equal(f.summary().lives[0].cause, '')
+  assert.equal(f.commands.length, 1)
+  assert.equal(f.events.length, 2)
+})
+
+test('stop retries a failed summary without inventing a death', () => {
+  const f = fixture()
+  f.start()
+  f.failures = 1
+  f.bot.health = 9
+  f.tick()
+  f.handle.stop()
+  f.start()
+  assert.equal(f.summary().lives[0].minHp, 9)
+  assert.equal(f.summary().lives[0].interrupted, true)
+  assert.equal(f.summary().lives[0].survivedTicks, null)
 })

@@ -70,15 +70,18 @@ function register(api) {
   let deathMsg = ''
   const onMsg = (m) => { try { const s = m.toString(); if (new RegExp(bot.username + ' (was|drowned|died|hit|burned|fell|tried|suffocated|starved|walked|went|blew|experienced|withered|got)').test(s)) deathMsg = s } catch {} }
   let deathTimer = null
+  function finishDeath() {
+    deathTimer = null
+    const p = bot.entity ? bot.entity.position : null
+    cur.endAge = age(); cur.survivedTicks = cur.endAge - cur.startAge; cur.survivedMin = Math.round((Date.now() - cur.startReal) / 600) / 100
+    cur.cause = deathMsg.replace(new RegExp('^.*' + bot.username), bot.username); cur.deathPos = p ? [Math.round(p.x), Math.round(p.y), Math.round(p.z)] : null
+    lives.push(cur); emit({ ev: 'death', ...cur }); cur = null; deathMsg = ''
+    dirty = true
+  }
   const onDeath = () => {
     if (!cur || deathTimer) return
     deathTimer = setTimeout(() => {
-      deathTimer = null
-      const p = bot.entity ? bot.entity.position : null
-      cur.endAge = age(); cur.survivedTicks = cur.endAge - cur.startAge; cur.survivedMin = Math.round((Date.now() - cur.startReal) / 600) / 100
-      cur.cause = deathMsg.replace(new RegExp('^.*' + bot.username), bot.username); cur.deathPos = p ? [Math.round(p.x), Math.round(p.y), Math.round(p.z)] : null
-      lives.push(cur); emit({ ev: 'death', ...cur }); cur = null; deathMsg = ''
-      dirty = true
+      finishDeath()
       flush()
       begin('respawn')
     }, 1500)
@@ -94,8 +97,12 @@ function register(api) {
     stop() {
       if (timer) clearInterval(timer)
       // A retired instance must never write over its replacement on hot reload.
-      if (deathTimer) clearTimeout(deathTimer)
-      deathTimer = null
+      if (deathTimer) {
+        clearTimeout(deathTimer)
+        // The death is known even if its chat message hasn't arrived yet.
+        // Close the life without issuing a respawn command during shutdown.
+        finishDeath()
+      }
       bot.removeListener('message', onMsg); bot.removeListener('death', onDeath)
       flush()
     },
