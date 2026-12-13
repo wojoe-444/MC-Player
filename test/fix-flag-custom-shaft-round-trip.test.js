@@ -144,6 +144,120 @@ test('expedition reuses a registered shaft and credits only newly smelted cargo'
   assert.equal(G.mission.status().history.at(-1).status, 'done')
 })
 
+// Production pickup, return, fuel policy, skill contract and smelt loop. The
+// tunnel, climb, visible station and ten-second furnace ticks are simulated.
+async function deliveryRig(t, fuel) {
+  const r = expedition(t)
+  const { iron, trip, bot, api, S, bag, clock } = r
+  assert.ok(await iron.run())
+  assert.equal(trip.stage, 'deliver')
+  Object.assign(bag, fuel)
+  bot.clickWindow = bot.equip = async () => {}
+  bot.inventory = { items: () => Object.entries(bag).filter(([, count]) => count).map(([name, count]) => ({ name, count })) }
+  bot.findBlock = () => ({ name: 'furnace', position: new Vec3(2, 65, 0) })
+  const skills = require('../brain/autopilot/skills')({ bot, api, log: () => {} })
+  clearInterval(bot._resyncTimer)
+  clearInterval(bot._hotbarTimer)
+  t.after(() => bot._skillLearn?.dispose())
+  skills.canSee = () => true
+  skills.junk = S.junk
+  S.fuelPlan = skills.fuelPlan
+  S.smelt = skills.smelt
+  const loads = []
+  bot.openFurnace = async () => {
+    let start, n, fuelName
+    return {
+      inputItem: () => null, fuelItem: () => null, close() {},
+      putFuel(id, meta, qty) {
+        fuelName = skills.mcData.items[id].name
+        bag[fuelName] -= qty
+      },
+      putInput(id, meta, qty) {
+        loads.push([fuelName, qty])
+        bag.raw_iron -= qty
+        n = qty
+        start = clock.now
+      },
+      outputItem: () => n ? { count: Math.min(n, Math.floor((clock.now - start) / 10000)) } : null,
+      takeOutput() { bag.iron_ingot += n }
+    }
+  }
+  skills.wait = async ms => { clock.now += ms }
+  return { ...r, skills, loads }
+}
+
+const spareTools = { wooden_pickaxe: 1, stone_pickaxe: 1, wooden_axe: 1, stone_axe: 1, wooden_shovel: 1, stone_shovel: 1 }
+test('one coal covers the shipment even with three different spare wooden tools', async t => {
+  const { trip, smelt, loads, clock, bag } = await deliveryRig(t, { ...spareTools, coal: 1 })
+  const start = clock.now
+  for (let i = 0; i < 4 && trip.cargo; i++) assert.ok(await smelt.run())
+  assert.equal(trip.delivered, 4)
+  assert.equal(bag.raw_iron, 2)
+  assert.equal(bag.iron_ingot, 20)
+  assert.equal(clock.now - start, 40000)
+  assert.deepEqual(loads, [['coal', 4]])
+  assert.equal(bag.coal, 0)
+  for (const name of Object.keys(spareTools)) assert.equal(bag[name], 1)
+})
+
+test('shipment fuel falls back to a spare tool without spending logs, then waits for fuel', async t => {
+  const { trip, smelt, loads, bag } = await deliveryRig(t, { wooden_axe: 1, stone_axe: 1, oak_log: 3 })
+  assert.ok(await smelt.run())
+  assert.deepEqual(loads, [['wooden_axe', 1]])
+  assert.equal(bag.oak_log, 3)
+  assert.equal(trip.cargo, 3)
+  bag.oak_log = 0
+  assert.equal(smelt.need(), false)
+  bag.charcoal = 1
+  assert.ok(await smelt.run())
+  assert.equal(trip.delivered, 4)
+})
+
+test('shipment fuel respects take-cover priority and failed furnace open', async t => {
+  const { trip, smelt, bot, G, bag } = await deliveryRig(t, { ...spareTools, charcoal: 1 })
+  const hooks = { eligible: s => s === smelt, info: () => ({}) }
+  assert.equal(G.mission.steer({ id: 'take-cover' }, hooks).id, 'take-cover')
+  let opens = 0
+  bot.openFurnace = async () => { opens++; throw new Error('out of reach') }
+  assert.equal(await smelt.run(), false)
+  assert.equal(opens, 1)
+  assert.equal(trip.delivered, 0)
+  assert.equal(bag.raw_iron, 6)
+  assert.equal(bag.charcoal, 1)
+})
+
+test('shipment fuel interruption after loading leaves no receipt on checkpoint reload', async t => {
+  const { G, smelt, skills, dir, bag, loads } = await deliveryRig(t, { ...spareTools, charcoal: 1 })
+  skills.wait = async () => { throw Object.assign(new Error('preempted'), { name: 'AbortError' }) }
+  await assert.rejects(smelt.run(), /preempted/)
+  assert.deepEqual(loads, [['charcoal', 4]])
+  assert.equal(bag.raw_iron, 2)
+  assert.equal(bag.iron_ingot, 16)
+  G.mission.stepEnded('iron-smelt', 'aborted', 100)
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'autopilot-missions.json')))
+  const { trip } = require('../brain/autopilot/mission').normalize(saved.missions[0]).mission
+  assert.equal(trip.delivered, 0)
+  assert.equal(await G.ironRoute.deliver(trip), false)
+  assert.equal(trip.delivered, 0)
+  assert.equal(loads.length, 1)
+})
+
+test('shipment fuel batch requires both raw loss and ingot gain at home', async t => {
+  const { trip, smelt, S, bot, bag } = await deliveryRig(t, { ...spareTools, coal: 1 })
+  for (const [raw, ingots, away] of [[6, 20, false], [2, 16, false], [2, 20, true]]) {
+    bag.raw_iron = 6
+    bag.iron_ingot = 16
+    S.smelt = async () => {
+      bag.raw_iron = raw
+      bag.iron_ingot = ingots
+      if (away) bot.entity.position = new Vec3(20, 65, 0)
+      return 4
+    }
+    assert.equal(await smelt.run(), false)
+    assert.equal(trip.delivered, 0)
+  }
+})
+
 test('interrupted extraction checkpoints inventory, return outranks mining even with spent supplies', async t => {
   const { G, iron, trip, smelt, M, S, dir } = expedition(t)
   M.LD.up = async () => { throw new Error('interrupted') }
