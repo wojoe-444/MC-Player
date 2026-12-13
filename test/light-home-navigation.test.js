@@ -21,7 +21,7 @@ async function lighting(t, build, pos) {
   const { bot, nav, sim } = r
   bot.world.getBlockStateId = p => bot.blockAt(p)?.stateId
   bot.clickWindow = async () => {}
-  bot._equipWrapped = 3 // use the simulator's equip without inventory resync
+  bot._equipWrapped = 4 // use the simulator's equip without inventory resync
   t.after(() => { clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer) })
   const calls = []
   const api = {
