@@ -174,8 +174,8 @@ function foodOnlyAtHome(t) {
 
 test('liveness: injured empty trip climbs the real ladder, restocks at home, eats, and iron is due again', async t => {
   const { iron, sim, bot, trip, G, bag } = foodOnlyAtHome(t)
-  assert.equal(await iron.run(), false)
-  G.mission.stepEnded('iron', 'fail', 100)
+  assert.equal(await iron.run(), 'retreated')
+  G.mission.stepEnded('iron', 'aborted', 100)
   assert.equal(G.stepWhy, 'injured without usable food')
   assert.deepEqual(sim.events, ['branch 32'])
   assert.ok(G.ironRoute.atHome())
@@ -201,18 +201,38 @@ test('liveness: injured empty trip climbs the real ladder, restocks at home, eat
   assert.equal(G.mission.status().active.trip.stage, 'prepare')
 })
 
-test('known defect: a successful retreat for food is charged as a failed run and can close the mission', async t => {
+test('a verified food retreat preserves the mission and its two prior failures', async t => {
   const { iron, G } = foodOnlyAtHome(t)
   // Two ordinary failed iron runs earlier in the same mission, e.g. a
   // blocked tunnel and a shaft that stopped at the entry.
   G.mission.stepEnded('iron', 'fail', 100)
   G.mission.stepEnded('iron', 'fail', 100)
-  assert.equal(await iron.run(), false)
+  const before = G.mission.status().active
+  const outcomes = []
+  G.onStepEnd = row => outcomes.push(row.out)
+  G.pick = () => iron
+  await G.step()
   assert.ok(G.ironRoute.atHome())
+  assert.deepEqual(outcomes, ['aborted'])
+  const after = G.mission.status().active
+  assert.equal(after.id, before.id)
+  assert.equal(after.spent.runs, before.spent.runs)
+  assert.equal(after.spent.fails, 2)
+  assert.equal(after.trip.delivered, 0)
+  assert.equal(G.failedCount || 0, 0)
+  assert.equal(G.done || 0, 0)
   G.mission.stepEnded('iron', 'fail', 100)
-  const st = G.mission.status()
-  assert.equal(st.active, null)
-  assert.equal(st.history.at(-1).status, 'failed')
-  assert.match(st.history.at(-1).why, /3 failures in a row/)
-  assert.ok(st.backoff['iron-expedition'] > Date.now())
+  assert.match(G.mission.status().history.at(-1).why, /3 failures in a row/)
+})
+
+test('an unsuccessful food retreat still charges a failure', async t => {
+  const { iron, G, M } = foodOnlyAtHome(t)
+  M.LD.up = async () => false
+  M.LD.repair = async () => false
+  G.pick = () => iron
+  await G.step()
+  assert.equal(G.ironRoute.atHome(), false)
+  assert.equal(G.stepWhy, 'blocked ladder on return')
+  assert.equal(G.mission.status().active.spent.fails, 1)
+  assert.equal(G.failedCount, 1)
 })

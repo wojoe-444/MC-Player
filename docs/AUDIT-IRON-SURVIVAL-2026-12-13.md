@@ -91,3 +91,9 @@ This was an independent review of 94e2394. I read the code and ran small offline
 **Transferable lesson (generic; for the hands-off loop guide, not edited here).** A give-up budget should count failed runs only. When a job safely backs off to recover, such as retreating to eat, charging the back-off as a failure spends the budget that is meant to detect an impossible goal, and a well-behaved job can then be cancelled for being careful.
 
 Commands: `node --test test/review-iron-retreat-liveness.test.js test/audit-iron-injured-no-food.test.js test/fix-flag-custom-shaft-round-trip.test.js` (94/94 pass).
+
+## Follow-up on mission accounting
+
+The finding above describes the original #628 behavior. A verified empty expedition return for food now saves the prepare stage and reports an interruption through the ordinary step runner. The existing cooldown and earlier failures remain. No ingots, successful steps or progress are awarded. A blocked climb still counts as a failure. Loaded returns follow the normal delivery checks. This change applies only to missions with a shipment.
+
+The regression runs the step with two prior failures, verifies that the mission remains open, then checks that another genuine failure still ends it. A separate failed-climb control checks the failure counter. These are offline fixtures with simulated movement and inventory.
