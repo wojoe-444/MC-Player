@@ -147,3 +147,39 @@ from just after a smelt to just before one, so the total depends on the
 clock alignment. Only one redundant iron action was directly eliminated.
 This measures picker turns, not live travel time, server sleep behavior
 or throughput. The shared sleep marker was redirected to temporary state.
+
+## Clean restart between shipment steps
+
+Each replay on 2b0d83f started a separate temporary mission with one
+raw iron already in the bag and mined two more. After a completed picker
+turn the fixture disposed the old runtime, changed the simulated PID and
+rebuilt the bot, inventory, skills, goals and plan. The new runtime loaded
+the real goal and mission files. No trip object or picker cooldown crossed
+the boundary. The clock included the usual 16 seconds between turns.
+
+| Stop after | Steps from restart through receipt | Shelter walks | Furnace inputs |
+| --- | --- | ---: | ---: |
+| Blocked loaded return at dusk | night-home, iron-smelt | 2 | 1 batch of 2 |
+| Verified overnight arrival | iron-smelt | 0 | 1 batch of 2 |
+| Daytime arrival before smelting | iron-smelt | 0 | 1 batch of 2 |
+
+The two shelter walks went to the doorway and bed. All three runs kept
+the original raw iron, credited two ingots and needed no repeat mining,
+return job or mission start. Those counts stayed the same after the fix.
+Removing both new raw iron before reload left the baseline untouched.
+Suppressing either the raw debit or the ingot receipt gave zero credit.
+
+The daytime arrival saved zero runs spent even though the picker had
+charged one. A one-run mission therefore resumed with its full allowance.
+The failed walk already saved its charge in the two dusk cases. After
+smelting, all three checkpoints were missing the latest run charge.
+Shipment stage writes precede step accounting and reset the 30-second
+save timer. Successful shipment iron and iron-smelt steps now save again
+after accounting, costing up to one extra atomic write per such step.
+Each receipt checkpoint now shows two runs spent. The one-run control
+is discarded at reload for exhausting its budget.
+
+These serial synthetic tests simulate inventory, movement, sleep, furnace
+I/O and time. They cover clean boundaries between steps only. They make
+no claim about a crash during a write or smelt, furnace ownership, live
+timing or disk latency.

@@ -157,7 +157,7 @@ After an exit the plain picker may send the bot to the mine again (the iron step
 
 ## Persistence and revalidation
 
-The checkpoint is written (atomic temp-file rename, throttled to 30 s except at phase changes, pauses, step ends that fail, interruptions, exits) with the missions, the
+The checkpoint is written (atomic temp-file rename, throttled to 30 s except at phase changes, pauses, failed steps, charged shipment steps, interruptions and exits) with the missions, the
 history, the backoff table, the displacement ledger (so a restart does not hand every incidental step a fresh turn) and the A,B,A,B commitment.
 
 On the first pick after a start or reload, `revalidate` checks every stored mission against the live bot. Each rule is tested:
