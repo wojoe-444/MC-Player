@@ -1,0 +1,14 @@
+{
+  "name": "warehouse",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in shared warehouse: restocks consumer chests from named warehouse chests by demand, with reservations shared by every bot and a protected reserve.",
+  "requires": [
+    "autopilot",
+    "charcoal"
+  ],
+  "provides": [
+    "warehouse"
+  ],
+  "claims": []
+}
