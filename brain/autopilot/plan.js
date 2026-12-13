@@ -234,6 +234,7 @@ module.exports = function plan(G, S, M, api, log) {
   }
   const needsFuel = () => route.trip()?.stage === 'deliver' && S.fuelPlan?.(1) === null
   route.needsWood = () => shortWood() || needsFuel()
+  let missedDeliveryWalk = null
   async function stockLadders(trip, n) {
     if (cnt('ladder') < n) await LD.ensureLadders(n, { expedition: true })
     if (cnt('ladder') >= n) { delete st.ironLadders; return true }
@@ -567,9 +568,16 @@ module.exports = function plan(G, S, M, api, log) {
     { id: 'iron-smelt', need: () => route.trip()?.cargo ? route.trip().stage === 'deliver' && !needsFuel() : cnt('raw_iron') >= 3 || (cnt('raw_iron') >= 1 && nextGearCost() != null && ironUnits() >= nextGearCost()), cool: 60000,   // (fewer than 3 when that is what the next armor piece needs: the shield takes 1)
       run: async () => {
         const trip = route.trip()
+        // A failed walk charges the ordinary cooldown before any fuel craft
+        // was attempted. Consume that exception on the very next run.
+        const walkOnly = trip === missedDeliveryWalk && G.fails['iron-smelt'] === 1
+        missedDeliveryWalk = null
         if (trip?.cargo) {
-          if (!route.atHome() && !(await route.walkHome())) return false
-          return route.deliver(trip)
+          if (!route.atHome() && !(await route.walkHome())) {
+            if (!G.fails['iron-smelt']) missedDeliveryWalk = trip
+            return false
+          }
+          return route.deliver(trip, { walkOnly })
         }
         const got = await S.smelt('raw_iron', cnt('raw_iron')); note('smelted iron ' + got); G.dayCount('ingots', got); return got > 0 } },
     // Walter 2026-11-06: no iron tools, they waste iron (they went with every death). Stone tools are the default; iron goes into armor

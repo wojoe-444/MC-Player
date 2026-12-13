@@ -110,7 +110,7 @@ function route(G, S, LD, home) {
     mark(t, 'deliver', 'home with ' + t.cargo + ' new raw iron')
     return true
   }
-  async function deliver(t) {
+  async function deliver(t, { walkOnly = false } = {}) {
     if (!atHome()) { mark(t, 'return', 'away from home before smelt'); return false }
     const before = raw(), ingots = S.count('iron_ingot')
     const batch = Math.min(t.cargo, before - t.baseline, 6)
@@ -123,7 +123,7 @@ function route(G, S, LD, home) {
     }
     // A log burns for just 1.5 items. Its four planks cover the entire
     // six-item shipment ceiling. Keep this inside the existing smelt turn.
-    if (batch > 1 && fuel?.name?.endsWith('_log') && S.stepDeadline && !G.fails['iron-smelt'] && S.count(fuel.name)) {
+    if (batch > 1 && fuel?.name?.endsWith('_log') && S.stepDeadline && (!G.fails['iron-smelt'] || walkOnly) && S.count(fuel.name)) {
       const log = fuel.name, planks = log.replace(/_log$/, '_planks')
       const owner = S.ctx, deadline = S.stepDeadline, logs = S.count(log), baseline = t.baseline
       const ready = () => {
