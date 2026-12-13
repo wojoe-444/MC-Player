@@ -225,6 +225,13 @@ test('injured cargo survives interrupted ascent and only a verified smelt earns 
 
 test('unrelated underground start goes home first and short ladder craft never opens a shaft', async t => {
   const { G, M, S, iron, trip, bot } = expedition(t)
+  S.goals.GoalNear = require('mineflayer-pathfinder').goals.GoalNear
+  // Land beside the bed, not inside its collision box.
+  S.goto = async goal => {
+    bot.entity.position = new Vec3(1.5, 64, 0.5)
+    assert.ok(goal.isEnd(bot.entity.position.floored()))
+    return { ok: true }
+  }
   G.state.mine = null
   M.LD.shafts = () => []
   S.logs = () => 30

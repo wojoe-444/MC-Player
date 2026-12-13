@@ -735,7 +735,7 @@ module.exports = function plan(G, S, M, api, log) {
           }
           st.mine = { entry: known.entry, bottom: known.bottom, wall: known.wall, ladder: true, shaft: known.id, path: [] }
           G.save()
-        } else if (!st.mine?.ladder && !(await route.walkHome())) return false
+        } else if (!st.mine?.ladder && !(await route.walkHome({ preparing: true }))) return false
         y = Math.floor(bot.entity.position.y)
         trip.baseline = cnt('raw_iron')
         route.mark(trip, 'descend', 'kit ready, ' + cnt('torch') + ' torches, ' + S.freeSlots() + ' slots')
