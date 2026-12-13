@@ -20,30 +20,66 @@ const TO_WINDOW = [-35000, 0], OVERLOAD_AFTER_MS = 30000, CANARY_EXCESS_S = 3, G
 
 const sod = (h, m, s) => (+h * 3600 + +m * 60 + +s) * 1000
 
-// server.log lines carry local wall time only: anchor them on the run clock (t0, epoch ms) by the first login, to the nearest quarter hour of offset
-function parseServerLog(text, t0) {
-  const raw = []
-  let day = 0, prev = null
-  for (const line of String(text).split(/\r?\n/)) {
-    const m = /^\[(\d\d):(\d\d):(\d\d)\] \[[^\]]+\]: (.*)$/.exec(line); if (!m) continue
-    const ms = sod(m[1], m[2], m[3])
+// Only retain typed fields from the vanilla server thread. In particular, a
+// disconnect reason can contain arbitrary text, addresses or paths.
+function scanServerLog(text, names = null) {
+  const events = []
+  let day = 0, prev = null, ready = false, stopped = false, truncated = false
+  for (const match of String(text).matchAll(/^\[([01]\d|2[0-3]):([0-5]\d):([0-5]\d)\] \[Server thread\/(?:INFO|WARN)\]: (.*)$/gm)) {
+    const ms = sod(match[1], match[2], match[3])
     if (prev != null && ms < prev - 12 * 3600000) day++
     prev = ms
-    const msg = m[4], local = day * 86400000 + ms
-    let x
-    if ((x = /^(\S+)\[\/[^\]]*\] logged in with entity id/.exec(msg))) raw.push({ local, k: 'join', who: x[1] })
-    else if ((x = /^(\S+) lost connection: (.*)$/.exec(msg))) raw.push({ local, k: x[2].trim() === 'Timed out' ? 'timeout' : 'disconnect', who: x[1], reason: x[2].trim() })
-    else if ((x = /Can't keep up! .*Running (\d+)ms or (\d+) ticks behind/.exec(msg))) raw.push({ local, k: 'overload', lagMs: +x[1], ticks: +x[2] })
+    const msg = match[4], local = day * 86400000 + ms
+    if (msg.startsWith('Done (')) { ready = !events.some(e => e.who); continue }
+    if (msg === 'Stopping server') { stopped = true; continue }
+    let x, event
+    if ((x = /^(\w{1,16})\[\/[^\]]*\] logged in with entity id/.exec(msg))) event = { local, k: 'join', who: x[1] }
+    else if ((x = /^(\w{1,16}) lost connection: (.*)$/.exec(msg))) {
+      const reason = x[2].trim()
+      event = { local, k: reason === 'Timed out' ? 'timeout' : 'disconnect', who: x[1], reason: ['Timed out', 'Disconnected'].includes(reason) ? reason : 'Other' }
+    } else if ((x = /^Can't keep up! .*Running (\d{1,12})ms or (\d{1,12}) ticks behind/.exec(msg))) event = { local, k: 'overload', lagMs: +x[1], ticks: +x[2] }
+    if (!event || (event.who && names && !names.includes(event.who))) continue
+    if (events.length >= 4096) { truncated = true; break }
+    events.push(event)
   }
-  const first = raw.find(e => e.k === 'join') || raw[0]
-  if (!first || !Number.isFinite(t0)) return raw.map(e => ({ ...e, at: null }))
-  const d = new Date(t0), base = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-  let off = t0 - (base + first.local)
-  while (off > 14 * 3600000) off -= 86400000
-  while (off <= -12 * 3600000) off += 86400000
-  off = Math.round(off / 900000) * 900000
-  off += Math.round((t0 - (base + first.local + off)) / 86400000) * 86400000          // the local date may differ from the UTC date of t0
-  return raw.map(e => ({ ...e, at: base + e.local + off }))
+  return { events, ready, stopped, truncated }
+}
+
+// A quarter-hour offset is ambiguous on a rotated suffix. Saved runs need
+// startup evidence and the initial roster, before the play clock starts.
+function align(record, t0, names) {
+  const { events, ready, stopped, truncated } = record
+  const first = events.find(e => e.who)
+  const offset = first && Math.round((t0 - first.local) / 900000) * 900000
+  const initial = names || [...new Set(events.map(e => e.who).filter(Boolean))]
+  // The runner waits up to three minutes for both players, then checks the
+  // fixture. Bare parser fixtures without startup only support a near-t0 join.
+  const leadMs = ready ? 240000 : 2000
+  const issues = []
+  if (!Number.isFinite(t0)) issues.push('missing-play-clock')
+  if (names && !ready) issues.push('missing-startup')
+  if (!first || initial.some(name => {
+    const e = events.find(e => e.who === name)
+    return e?.k !== 'join' || e.local + offset < t0 - leadMs || e.local + offset > t0 + 2000
+  })) issues.push('missing-initial-login')
+  if (events.some((e, i) => i && e.local < events[i - 1].local)) issues.push('clock-reversal')
+  const anchored = !issues.length
+  if (truncated) issues.push('truncated')
+  if (!stopped) issues.push('missing-shutdown')
+  const online = new Set()
+  for (const e of events) {
+    if (!e.who) continue
+    if ((e.k === 'join') === online.has(e.who)) { issues.push('unmatched-lifecycle'); break }
+    if (e.k === 'join') online.add(e.who)
+    else online.delete(e.who)
+  }
+  if (online.size) issues.push('missing-disconnect')
+  const server = events.map(e => ({ ...e, at: anchored ? e.local + offset : null }))
+  return { server, coverage: { complete: !issues.length, anchored, issues } }
+}
+
+function parseServerLog(text, t0) {
+  return align(scanServerLog(text), t0).server
 }
 
 // a join.js supervisor tail: one entry per client process (run.js restarts join.js in place)
@@ -112,7 +148,11 @@ function hostWindow(host, at) {
   return { maxGapMs, minFreeMiB }
 }
 
-function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 30000 }) {
+function analyze({ coverage, host, t0, seconds, server, players, samples, guardEveryMs = 30000 }) {
+  if (!Number.isFinite(t0)) {
+    t0 = 0 // relative sample intervals only
+    server = server.map(e => ({ ...e, at: null }))
+  }
   const end = t0 + (seconds || (samples.length ? samples[samples.length - 1].t : 0)) * 1000
   const { list: ivs, cycling } = intervals(samples, t0, { guardEveryMs })
   const inWin = (at, f) => ivs.filter(iv => iv.to >= at + TO_WINDOW[0] && iv.to <= at + TO_WINDOW[1]).filter(f)
@@ -121,6 +161,12 @@ function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 3
   const rows = []
   for (const e of server.filter(e => e.k === 'timeout' || e.k === 'disconnect')) {
     const p = byUser[e.who]; if (!p) continue
+    if (!Number.isFinite(e.at)) {
+      rows.push({ id: p.id, kind: e.k, reason: e.reason, at: null, t: null, lifeS: null, pid: null, noticedS: null,
+        kicked: null, reset: null, lateTimer: null, nextStartupS: null, offlineS: null, overloadAfter: null,
+        host: null, clientLag: null, pre: { maxLoopS: null, tickLoss: null, serverStall: null, canaryS: null } })
+      continue
+    }
     const joins = server.filter(j => j.k === 'join' && j.who === e.who)
     const login = joins.filter(j => j.at <= e.at).pop()
     const i = p.lives.findIndex((l, ix) => l.start <= e.at + 2000 && (!p.lives[ix + 1] || p.lives[ix + 1].start > e.at))
@@ -143,7 +189,7 @@ function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 3
         serverStall: cycling ? pre.some(isServerStall) : null, canaryS: +Math.max(0, ...pre.filter(isCanary).map(v => v.dt - 3)).toFixed(1) }
     })
   }
-  const TO = rows.filter(r => r.kind === 'timeout')
+  const allTO = rows.filter(r => r.kind === 'timeout'), TO = allTO.filter(r => Number.isFinite(r.at))
   // base rates: the same window test at every 5 s of the run (the first and last minute left out)
   const base = (f) => { let n = 0, hit = 0; for (let c = t0 + 60000; c < end - 60000; c += 5000) { n++; if (inWin(c, f).length) hit++ } return n ? +(hit / n).toFixed(3) : null }
   const covered = (() => { let ms = 0, last = -Infinity; for (const r of [...TO].sort((a, b) => a.at - b.at)) { const s = Math.max(r.at, last); ms += Math.max(0, r.at + OVERLOAD_AFTER_MS - s); last = r.at + OVERLOAD_AFTER_MS } return ms })()
@@ -158,8 +204,9 @@ function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 3
   }
   const nonGuard = ivs.filter(v => !v.guard), guard = ivs.filter(v => v.guard)
   const summary = {
-    timeouts: TO.length, otherDisconnects: rows.length - TO.length,
-    byPlayer: Object.fromEntries(ids.map(id => { const r = TO.filter(x => x.id === id), p = players.find(q => q.id === id)
+    coverage: coverage ?? { anchored: server.length > 0 && server.every(e => Number.isFinite(e.at)), complete: null },
+    timeouts: allTO.length, otherDisconnects: rows.length - allTO.length,
+    byPlayer: Object.fromEntries(ids.map(id => { const r = allTO.filter(x => x.id === id), p = players.find(q => q.id === id)
       return [id, { timeouts: r.length, processes: p.lives.length, medianLifeS: median(r.map(x => x.lifeS).filter(v => v != null)), shortLives: r.filter(x => x.lifeS != null && x.lifeS < SHORT_LIFE_S).length,
         offlineS: r.reduce((s, x) => s + (x.offlineS || 0), 0), medianStartupS: median(r.map(x => x.nextStartupS).filter(v => v != null)) }] })),
     clientSide: {
@@ -179,7 +226,15 @@ function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 3
       bins15min: { canaryS: stall.map(Math.round), timeouts: tos, spearman: spearman(stall, tos) } },
     crossPlayerPairs: pairs
   }
+  if (!summary.coverage.anchored) {
+    for (const p of Object.values(summary.byPlayer)) p.offlineS = p.shortLives = null
+    summary.clientSide = null
+    summary.serverSide.overloadsWithin30sAfterTimeout = summary.serverSide.overloadsExpectedByChance = null
+    summary.serverSide.preTimeoutServerStall = summary.host.preTimeoutCanary = null
+    summary.host.bins15min.timeouts = summary.host.bins15min.spearman = null
+    summary.crossPlayerPairs = null
+  }
   return { rows, summary }
 }
 
-module.exports = { hostWindow, parseServerLog, parseJoinTail, parseSamples, intervals, analyze, spearman, SHORT_LIFE_S }
+module.exports = { scanServerLog, align, hostWindow, parseServerLog, parseJoinTail, parseSamples, intervals, analyze, spearman, SHORT_LIFE_S }
