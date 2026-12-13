@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Test what a failed action changes before skipping it.** In the offline lighting benchmark, 70 sites generated 140 empty path failures including fallback walks. In a second world, even adding the fallback goals to the combined search missed a useful walk. A future shortcut could reuse the first expansion only if the navigator confirms zero legal moves from the start. Recheck that fact at each ordinary attempt after permission, cancellation and deadline checks. Keep per-goal arrival checks, ladder handling and opportunities for world updates.
+
 **Count usable resources when planning replacements.** If the action takes a target total, add the usable deficit to the physical count. Verify the usable gain before clearing the failure cooldown.
 
 **Tie local retry budgets to verified progress.** Keep the overall deadline. When progress can reverse, record the furthest point reached at each attempt so retracing the same stretch earns no extra retries.
@@ -179,6 +181,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| A combined search said no path with zero steps, yet the ordinary lighting pass placed a torch in simulation. | The nearest target dominated the combined heuristic. Searching east alone produced partial movement that exposed a new route. | Kept the ordered walks. See `test/light-home-navigation.test.js` for both the cost and the counterexample. | Before batching failures, check what each failed attempt can move or reveal. *(Transfers.)* |
 | Both offline pickers sent a miner with two almost broken picks to work. | The kit counted both picks and crafting already saw its target of two. | Request four total when supplies cover two replacements and verify the usable count rose by two. | Test the planner and the action together when they count different things. *(Transfers.)* |
 | A scripted ladder descent stopped at the fourth snag, Y21. | Three earlier corrections exhausted the ride allowance. | Renew after four new blocks since the last attempt. The script reached Y16. It tests retry logic only and gives no estimate of field frequency. | Test separated failures and repeated failures at one spot under the same deadline. *(Transfers.)* |
 | A tiny placement save occupied 34 seconds in an iron trial. The slow operation and whether the save changed anything are unknown. | Even an unchanged merge ran directory creation, a temporary write and a rename. | Skip those three calls for identical JSON. In `test/placed.save.test.js`, virtual I/O fell from 20 to 2 ms for a cancelled placement. A changed save still cost 20 ms. | Measure avoided calls separately from elapsed gameplay time. A slow read or a necessary write can still stall the loop. *(Transfers.)* |
