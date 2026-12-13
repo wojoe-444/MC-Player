@@ -37,7 +37,10 @@ function main() {
   const statePath = n => path.join(process.cwd(), 'brain', 'state', n)
   const profile = require(statePath('profile.json'))
   const emit = m => process.send(m)
-  const fail = e => { console.error(e); process.exit(1) }
+  // Diagnostic only (walker.log): timestamped event-loop stalls and the time of a fatal error.
+  // mineflayer's own logErrors listener prints a bot error first, so one error shows two stacks.
+  const stall = require('./loop-stall').createStallWatch().start()
+  const fail = e => { stall.note('fatal: ' + (e?.code || e?.message || e)); console.error(e); process.exit(1) }
   process.on('disconnect', () => process.exit(1))
   const bot = require('mineflayer').createBot({ host: '127.0.0.1', port: +process.env.BENCH_PORT, username: process.env.BENCH_NAME, auth: 'offline', version: '1.21.6' })
   bot.loadPlugin(pathfinder)
