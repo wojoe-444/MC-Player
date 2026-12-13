@@ -390,3 +390,47 @@ test('a cancelled walk cannot inherit a replacement context during the initial y
   await assert.rejects(walk, { name: 'AbortError' })
   assert.equal(calls.length, 0)
 })
+
+for (const type of ['bottom', 'top', 'double']) test(type + ' slab on the last step of the home stair', async t => {
+  const { sim, run, G, calls, bot, S } = await setup(t)
+  sim.set(1, 62, 5, 'stone_slab', { type })
+  sim.clear(2, 63, 5)
+  const started = sim.ticks
+  S.stepDeadline = Date.now() + 11000
+  assert.equal(await run(), 'no safe shaft entry outside protected ground')
+  assert.ok(sim.ticks - started < 200)
+  assert.equal(calls.length, 1)
+  const { goal, opts } = calls[0]
+  assert.equal(opts.escalate, false)
+  assert.equal(opts.startAtDig, false)
+  assert.equal(opts.noLadders, true)
+  assert.ok(opts.ms <= 10000 && opts.maxMs === opts.ms)
+  assert.equal(goal.isEnd(S.v(1, 63, 5)), type !== 'bottom')
+  assert.deepEqual(sim.cell().toArray(), [type === 'bottom' ? 2 : 1, 63, 5])
+  assert.ok(bot.entity.onGround)
+  assert.equal(G.mission.shipment().stage, 'descend')
+  assert.equal(G.mission.shipment().delivered, 0)
+})
+
+test('preparation on a bottom slab advances only after a side landing opens', async t => {
+  const { sim, run, G, calls, S } = await setup(t, 'offset')
+  sim.set(0, 62, 6, 'stone_slab', { type: 'bottom' })
+  for (let i = 0; i < 2; i++) {
+    S.stepDeadline = Date.now() + 11000
+    assert.equal(await run(), 'no path back to home level')
+    assert.equal(G.mission.shipment().stage, 'prepare')
+    assert.equal(G.mission.shipment().delivered, 0)
+    assert.equal(sim.at().y, 62.5)
+  }
+  assert.equal(calls.length, 2)
+  // A later terrain update exposes a full-height landing beside the slab.
+  sim.clear(1, 63, 6)
+  sim.clear(1, 64, 6)
+  S.stepDeadline = Date.now() + 11000
+  assert.equal(await run(), 'no safe shaft entry outside protected ground')
+  assert.deepEqual(sim.cell().toArray(), [1, 63, 6])
+  assert.equal(G.mission.shipment().stage, 'descend')
+  assert.ok(sim.bot.entity.onGround)
+  assert.equal(G.mission.shipment().delivered, 0)
+  assert.equal(calls.length, 3)
+})

@@ -48,6 +48,9 @@ function route(G, S, LD, home) {
           if (p.y < h.y - 1 || p.y > h.y + 1 || !near(p) || S.zoneRefuses(p)) return false
           const q = S.v(p.x, p.y, p.z)
           const feet = S.block(q), head = S.block(q.offset(0, 1, 0)), floor = S.block(q.offset(0, -1, 0))
+          // A bottom slab leaves grounded feet in the slab cell. Walk across
+          // it, but don't finish the path in the air cell above it.
+          if (floor?.name?.endsWith('_slab') && floor.getProperties?.().type === 'bottom') return false
           return !!(feet && head && S.isAir(feet) && S.isAir(head) && S.solid(floor) &&
             !HARD_AVOID.includes(floor.name))
         }
