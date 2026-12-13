@@ -1043,6 +1043,46 @@ for (const timber of ['legal', 'retry', 'refused', 'missing', 'blocked', 'cancel
   })
 }
 
+for (const delay of ['slow craft', 'return walk']) test('resize plank delivery after ' + delay, async context => {
+  const { S, G, costs, trip, advance, add } = logDelivery(context)
+  const smelt = G.steps.find(step => step.id === 'iron-smelt')
+  if (delay === 'return walk') {
+    S.bot.entity.position = new Vec3(21, 64, 0)
+    assert.equal(await smelt.run(), false)
+    G.fails['iron-smelt'] = 1
+    S.stepDeadline = Date.now() + 240000
+    S.goto = async () => { advance(20000); S.bot.entity.position = new Vec3(0, 64, 0); return { ok: true } }
+  } else {
+    const craft = S.bot.craft
+    S.bot.craft = async (...args) => { advance(7000); return craft(...args) }
+  }
+  S.smelt = async (input, count) => {
+    assert.equal(count, 5)
+    assert.ok(S.stepDeadline - Date.now() >= 3 * (count * 10500 + 15000))
+    S.items().find(item => item.name === input).count -= count
+    S.bot.inventory.updateSlot(S.items().find(item => item.name.endsWith('_planks')).slot, null)
+    add('iron_ingot', count)
+    return count
+  }
+  assert.equal(await smelt.run(), true)
+  assert.equal(costs.crafts, 1)
+  assert.equal(S.logs(), 1)
+  assert.equal(trip.delivered, 5)
+  assert.equal(trip.cargo, 1)
+  assert.equal(S.count('raw_iron'), 3)
+})
+
+test('keep cargo when the plank craft leaves too little time for one item', async context => {
+  const { S, trip, advance, run, loads } = logDelivery(context)
+  const craft = S.bot.craft
+  S.bot.craft = async (...args) => { advance(164000); return craft(...args) }
+  assert.equal(await run(), false)
+  assert.equal(S.planks(), 4)
+  assert.deepEqual(loads, [])
+  assert.equal(trip.cargo, 6)
+  assert.equal(trip.delivered, 0)
+})
+
 test('a missed walk allows only one plank attempt after returning', async t => {
   const { S, G, costs, trip, loads } = logDelivery(t)
   const smelt = G.steps.find(s => s.id === 'iron-smelt')

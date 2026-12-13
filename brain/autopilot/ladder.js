@@ -137,7 +137,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
     for (let y = sh.bottom[1]; y <= top; y++) {
       guard?.checkpoint()
       const c = v(sh.entry[0], y, sh.entry[2]), cur = S.block(c)
-      if (!cur || cur.name === 'ladder') continue
+      if (!cur || cur.name === 'ladder' || cur.boundingBox === 'block') continue
       if (S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) continue
       if (sh.expedition) {
         if (liquidNear(c)) continue
@@ -747,7 +747,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
   L.up = async (sh) => {
     const e = v(...sh.entry), b = v(...sh.bottom)
     if (outAt(sh)) return true
-    if (S.dist(b) > 3 && Math.abs(bot.entity.position.y - b.y) <= 3) {
+    if (!L.inColumn(sh) && S.dist(b) > 3 && Math.abs(bot.entity.position.y - b.y) <= 3) {
       const ms = sh.expedition ? 20000 : 90000
       await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms, escalate: false, ...(sh.expedition ? { maxMs: ms } : {}) })
     }
@@ -767,6 +767,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const ceiling = bot.entity.position.floored().offset(0, 2, 0)
       const capped = sh.expedition && !reached && L.inColumn(sh) && ceiling.y < e.y &&
         S.block(ceiling)?.shapes?.some(([x, y, z, X, Y, Z]) => x === 0 && y === 0 && z === 0 && X === 1 && Y === 1 && Z === 1)
+      if (capped && sh.id) { bot._shaftFail = bot._shaftFail || {}; bot._shaftFail[sh.id] = Date.now() }
       // step off: face an exit and walk onto it, jumping (the last rung tops out a little under the floor level)
       for (const x of exits) {
         if (capped || outAt(sh)) break

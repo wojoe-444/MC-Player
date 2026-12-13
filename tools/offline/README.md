@@ -118,6 +118,15 @@ node tools/offline/bed.js curriculum assess out.json                   pass and 
 Challenges run on the legacy and development worlds (flat or meadow terrain), never on the held-out acceptance set, and never enter the deployer's verdict history. A control that fails means the stage or the bot's
 basics are broken: the challenge result is then not read. Nothing in the curriculum has been played by a bot yet (see its Limits).
 
+## Stocked C1 chamber (issue #729, opt-in by name)
+
+`lib/c1-chamber.js` is a reusable, scenario-shaped fixture. It builds an underground room at y 41 with two beds, a laddered shaft to the surface, a table, a furnace, three stocked chests
+and an empty delivery chest at the shaft top. The starting bag and the chest stock are separate ledgers. The judge credits retrieval only when an end probe shows a
+chest lost the item and the bag held more of it than at the start. Transport additionally needs the item on the surface or in the delivery chest. A missing probe
+counts as unobserved, not as zero. Every build starts with a reset, so building it again restores the stage. Only `--scenarios c1-chamber` selects it, and lists that
+include it carry the file in their version. It has only been planned and simulated, never built on a server or played. The doctrine is in `docs/civ/DOCTRINE.md`, and the
+capability registry is checked by `node tools/civ/registry.js`.
+
 ## Matched experience experiment: retained versus reset memory (issue #453, opt-in, standalone)
 
 `experience.js` is its own command (`bed.js` does not know it): it plans, forks, runs and reads **paired arms from one checkpoint of a campaign**, the same frozen build and the same world and bag in both, the bot's memory kept in one (retained) and first-life in the other (reset).
