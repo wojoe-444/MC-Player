@@ -11,7 +11,7 @@ const AIR = /^(air|cave_air|void_air)$/
 const WATERISH_RE = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
 const SCULK_RE = /^sculk|^reinforced_deepslate/
 const { LOG_RE } = require('./timber')
-const { minimumTool } = require('../motor/tooltier')
+const { toolFor } = require('../motor/tooltier')
 const PLANK_RE = /_planks$/
 const ORE_RE = /_ore$/
 const CANT_BREAK = /planks|brick|glass|_door|fence|slab|stairs|chest|barrel|furnace|_bed$|crafting_table|_wall$|lantern|banner|sign|bookshelf|rail|obsidian|bedrock|spawner|torch|ladder|scaffolding|sea_lantern|beacon|shulker|anvil|enchanting|brewing|cauldron|campfire|hopper|piston|lever|button|pressure_plate|trapdoor|concrete|terracotta|carpet|wool/
@@ -384,14 +384,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   // The minimum tool that does the job (Walter 2026-11-10, Act 2): of the tools that can harvest the block and beat the bare hand, the lowest
   // tier wins, stone first; wood and gold only when nothing else will do; never a sword on blocks. Until diamond gear with Mending is in hand
   // this keeps iron and diamond for the ores that need them (S.equipFor picked the fastest tool: 23 tool_tier flags in 5 minutes).
-  S.toolFor = (block) => {
-    let hand = Infinity
-    try { hand = block.digTime(null, false, false, false, [], []) } catch {}
-    const best = minimumTool(block, bot.inventory.items())      // the one definition of "minimum tool" (brain/motor/tooltier.js)
-    let bt = Infinity
-    if (best) { try { bt = block.digTime(best.type, false, false, false, [], []) } catch {} }
-    return { best, bt, hand }
-  }
+  S.toolFor = (block) => toolFor(block, bot.inventory.items())
   // the pathfinder's own digging picks its tool here too
   try { if (bot.pathfinder && !bot.pathfinder._minTier) { bot.pathfinder._minTier = true; bot.pathfinder.bestHarvestTool = (b) => { try { return S.toolFor(b).best } catch { return null } } } } catch {}
   const needsOreTool = b => b.harvestTools && ORE_RE.test(b.name)
