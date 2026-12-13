@@ -46,3 +46,7 @@ Run node on each script under tools/ against dc06eea and a disposable archive of
 | tunnel | 1.836 | 1.808 | c52d5c4abe270d43 |
 
 Retry timings are medians of three alternating baseline and integrated runs. Surface was slightly slower and tunnel slightly faster, within run variation. The reason to keep this change is fewer full chunk Block reads per begin, from 196 to 124 on the surface and 490 to 415 underground. Sky and torch reads went from 255 and 248 to zero. These counts exclude state ID reads. The retry fixture also checks changed blocks, negative coordinates, unloaded columns, custom sight and protection changes against the full Block path.
+
+## Review follow-up
+
+The benchmark timings above predate restoration of stable sorting for chest visits. On equal distances the previous hop now breaks ties as in the baseline. If every ore dig-time estimate is NaN, the chooser returns the first lowest-tier eligible pickaxe instead of throwing. See the [differential review](AUDIT-41AE80C-INVENTORY-CRAFTING.md).

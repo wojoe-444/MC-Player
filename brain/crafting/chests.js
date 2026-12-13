@@ -189,12 +189,9 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
     let at = from
     const rest = picked.slice()
     while (rest.length) {
-      let bestIdx = 0, bestD = at.distanceTo(rest[0].e.pos)
-      for (let i = 1; i < rest.length; i++) {
-        const d = at.distanceTo(rest[i].e.pos)
-        if (d < bestD) { bestD = d; bestIdx = i }
-      }
-      const n = rest.splice(bestIdx, 1)[0]
+      // Stable sort preserves the previous hop's distance order on ties.
+      rest.sort((a, b) => at.distanceTo(a.e.pos) - at.distanceTo(b.e.pos))
+      const n = rest.shift()
       route.push({ key: n.e.key, pos: n.e.pos, take: n.take })
       at = n.e.pos
     }
