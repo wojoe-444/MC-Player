@@ -424,7 +424,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
       throw e
     } finally { if (bot._ladderWork === column) delete bot._ladderWork }
   }
-  async function digColumn(entry, targetY, { expedition, started, handoff, wall = null, by = bot.username, into = null } = {}) {
+  async function digColumn(entry, targetY, { expedition, started, handoff, stop, wall = null, by = bot.username, into = null } = {}) {
     // the ladder wall: a solid side all the way is checked as we go; start with the first solid side of the entry's column
     const sides = [[1, 0], [0, 1], [-1, 0], [0, -1]]
     wall = wall || sides.find(([dx, dz]) => solid(entry.offset(dx, -1, dz))) || [1, 0]
@@ -458,6 +458,8 @@ module.exports = function ladder(bot, S, goals, v, log) {
     for (let steps = 0; y > targetY && steps < 160; steps++) {
       S.check()
       if (expedition && (!L.inColumn(sh) || Math.floor(bot.entity.position.y) !== y)) { why = 'left shaft'; break }
+      // Finish a pending rung before stopping at the last secure checkpoint.
+      if (stop?.()) { why = 'injured'; break }
       if (expedition && S.stepDeadline && S.stepDeadline - Date.now() < 120000) { why = 'return reserve'; break }
       if (expedition && !ladders()) { why = 'no ladders'; break }
       if (!expedition && ladders() < 2) { await L.ensureLadders(12); if (ladders() < 1) { why = 'no ladders'; break } }
@@ -518,7 +520,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
     // and a walk to that cell never ends (the iron step stalled on it at y-5, work order step-iron)
     const bottom = laddered
     sh.bottom = [entry.x, bottom, entry.z]
-    sh.digging = !!expedition && /^(return reserve|ladder would|unconfirmed|no ladders|left shaft|could not dig|did not drop)/.test(why)
+    sh.digging = !!expedition && /^(injured|return reserve|ladder would|unconfirmed|no ladders|left shaft|could not dig|did not drop)/.test(why)
     if (!sh.digging) delete sh.targetY
     sh.end = why; sh.at = Date.now()
     if (!expedition || bottom < sh.entry[1] || y < bottom) L.putShaft(sh)

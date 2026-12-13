@@ -1,5 +1,22 @@
 # Audit: core survival while mining for iron (2026-12-13)
 
+## Follow-up to #627
+
+The autonomous iron step now turns back below 12 health with hunger below 18 and no meal its own eat skill can use. Raw meat and reserved golden carrots do not qualify. The check applies during digging and before another branch or extension. A quiet tunnel stays open. An active threat still gets a defensive response. Ladder work preserves the last confirmed rung.
+
+Plain mining uses the existing surface route. Expeditions use the existing ladder and home checks. Loaded returns keep their shipment checkpoint and earn credit only through verified smelting. The tunnel and descent checks are opt-in for iron. Chat mining and mission priorities are unchanged.
+
+Both original failures are mandatory regressions in [the survival fixtures](../test/audit-iron-injured-no-food.test.js). [Round-trip fixtures](../test/fix-flag-custom-shaft-round-trip.test.js) cover a hit between branches, interrupted delivery and injury during shaft extension. These are offline decisions with simulated movement and inventory. They cannot establish live climb success, regeneration timing or survival rates.
+
+Verification passed all 263 tests across 18 files with no skips. To repeat in PowerShell with dependencies available, run
+
+```powershell
+$files = Get-ChildItem test -File | Where-Object { $_.Name -match '(iron|shaft|autopilot.mission|ladder).*test.js$' }
+node --test --test-concurrency=1 $files.FullName
+```
+
+## Original observations before the fix
+
 Review sub-agent audit, code reading plus small fixtures. Nothing in production was changed. No server, bed, live state or held-out data was used, because an iron trial was running at the same time.
 Fixtures: [`test/audit-iron-injured-no-food.test.js`](../test/audit-iron-injured-no-food.test.js) (5 tests, all pass against the current code; the two `known defect` tests pin the defective answer and should be flipped when it is fixed).
 
