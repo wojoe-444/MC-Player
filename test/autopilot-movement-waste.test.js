@@ -19,9 +19,9 @@ function buildOak(s, x, z, h = 5) {
   }
 }
 
-async function setup(t, { pos = [0.5, 64, 0.5], build = () => {}, homeBox = null, noDig = null } = {}) {
-  const r = await rig({ pos, bounds: { x0: -20, x1: 24, y0: 36, y1: 80, z0: -20, z1: 20 } }, s => {
-    s.floor(-18, -18, 22, 18, 63, 'grass_block')
+async function setup(t, { pos = [0.5, 64, 0.5], build = () => {}, homeBox = null, noDig = null, wide = false } = {}) {
+  const r = await rig({ pos, bounds: wide ? { x0: -110, x1: 24, y0: 36, y1: 80, z0: -24, z1: 24 } : { x0: -20, x1: 24, y0: 36, y1: 80, z0: -20, z1: 20 } }, s => {
+    s.floor(wide ? -108 : -18, wide ? -22 : -18, 22, wide ? 22 : 18, 63, 'grass_block')
     build(s)
   })
   const { sim, bot, nav } = r
@@ -456,9 +456,77 @@ test('wood-stock returns to work without revisiting a protected trunk on each re
     return job.run()
   })
   assert.equal(empty.val, false)
-  assert.equal(walks.length, before)
-  assert.deepEqual(G.state.badTrees, [])
+  assert.equal(walks.length, before + 1)
+  assert.equal(G.state.badTrees.length, 1)
+  assert.equal(G.state.badTrees[0][0], -11)
+  assert.match(G.stepWhy, /protected/)
+  sim.ticks += 100 * 20
+  const again = await run(() => G.steps.find(s => s.id === 'wood-stock').run())
+  assert.equal(again.val, false)
+  assert.equal(walks.length, before + 1)
   assert.equal(S.logs(), 11)
   assert.equal(dug.length, 12)
-  assert.ok(walks.every(w => w.target[0] !== -11))
+  assert.ok(walks.slice(0, before).every(w => w.target[0] !== -11))
+})
+
+// Review counterexample for #699 (skip fallback walks to refused tree groups).
+// Layout: the bot works 20 blocks west of home. A tree inside a no-dig circle
+// stands 35 blocks further west. It is the only fallback candidate: loaded,
+// within 64 of home, and visible. The only harvestable trunk is 35 blocks past
+// it, 85 from home, and 65 from the bot. S.seen caps sight at 40 blocks, so
+// the first scan cannot see it. Nothing has remembered it yet.
+// Before #699 the fallback walk to the protected tree revealed that trunk
+// and wood-stock cut it. With #699 the run fails without a walk.
+// See docs/experiments/2026-12-13-wood-stock-protection-review.md.
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os')
+
+async function stockRun(t, { pre699 }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hidden-timber-'))
+  const prior = process.env.BOT_REGISTRY
+  process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
+  t.after(() => {
+    if (prior === undefined) delete process.env.BOT_REGISTRY
+    else process.env.BOT_REGISTRY = prior
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  fs.writeFileSync(path.join(dir, 'zone.json'), JSON.stringify({ noDig: [{ x: -55, z: 0, r: 4 }] }))
+  const { S, sim, bot, api, walks, run } = await setup(t, {
+    wide: true,
+    pos: [-20.5, 64, 0.5],
+    build(s) { buildOak(s, -55, 0, 5); buildOak(s, -85, 10, 5) }
+  })
+  api.statePath = f => path.join(dir, f)
+  api.profile = { get: () => ({ role: 'assistant', steps: ['wood-stock'] }) }
+  bot.time.timeOfDay = 6000
+  for (const name of ['bread', 'torch', 'cobblestone']) sim.give(name, 32)
+  sim.give('stone_axe')
+  // The parent (286f004) differs only by not passing onProtected
+  // (checked against an extracted copy of 286f004: same walks and yield).
+  if (pre699) { const chop = S.chopTree; S.chopTree = (w, o = {}) => chop(w, { ...o, onProtected: undefined }) }
+  const G = require('../brain/autopilot/goals')(S, {}, api, api.log)
+  t.after(() => G.dispose())
+  G.state.home = [0, 64, 0]
+  require('../brain/autopilot/plan')(G, S, {}, api, api.log)
+  const res = await run(async () => {
+    const job = G.pick()
+    assert.equal(job?.id, 'wood-stock')
+    return job.run()
+  }, 20000)
+  for (let y = 64; y <= 68; y++) assert.equal(sim.blockName(-55, y, 0), 'oak_log', 'protected tree stands')
+  t.diagnostic(JSON.stringify({ ok: res.val, logs: S.logs(), walks: walks.length, distXZ: +res.distXZ.toFixed(1), why: G.stepWhy }))
+  return { ok: res.val, logs: S.logs(), walks }
+}
+
+test('before #699 a walk to a protected waypoint reveals timber outside the candidate list', async t => {
+  const r = await stockRun(t, { pre699: true })
+  assert.equal(r.ok, true)
+  assert.equal(r.logs, 5)
+  assert.deepEqual(r.walks.map(w => w.target.map(Math.round)), [[-55, 64, 0], [-85, 64, 10]])
+})
+
+test('wood-stock uses the only refused waypoint to discover hidden timber', async t => {
+  const r = await stockRun(t, { pre699: false })
+  assert.equal(r.ok, true)
+  assert.equal(r.logs, 5)
+  assert.deepEqual(r.walks.map(w => w.target.map(Math.round)), [[-55, 64, 0], [-85, 64, 10]])
 })
