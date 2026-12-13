@@ -21,7 +21,14 @@ function diff(a, b, notes = {}) {
   const d = { inv: null, moved: null, dy: null, box: null, readable: { inventory: false, position: false, world: false } }
   if (a && b && a.inv && b.inv) {
     d.readable.inventory = true; d.inv = {}
-    for (const k of new Set([...Object.keys(a.inv), ...Object.keys(b.inv)])) { const x = (b.inv[k] || 0) - (a.inv[k] || 0); if (x) d.inv[k] = x }
+    // Snapshots are plain count maps. Visit old keys first, then additions,
+    // preserving evidence order without building a union Set on every read.
+    for (const k of Object.keys(a.inv)) { const x = (b.inv[k] || 0) - (a.inv[k] || 0); if (x) d.inv[k] = x }
+    for (const k of Object.keys(b.inv)) {
+      if (Object.hasOwn(a.inv, k)) continue
+      const x = (b.inv[k] || 0) - (a.inv[k] || 0)
+      if (x) d.inv[k] = x
+    }
   }
   if (a && b && a.pos && b.pos) {
     d.readable.position = true
