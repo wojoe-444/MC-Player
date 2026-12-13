@@ -33,6 +33,14 @@ function inject (bot) {
   let dynamicGoal = false
   let path = []
   let pathUpdated = false
+  // A reset invalidates the edit but cannot cancel a pending inventory swap.
+  // Replan and select a fresh item on a later tick once the hand is free.
+  let equipping = false
+  function equipHand (item) {
+    equipping = true
+    return bot.equip(item, 'hand').finally(() => { equipping = false })
+  }
+
   let digAttempt = null
   let buildAttempt = null
   let digging = false
@@ -139,8 +147,8 @@ function inject (bot) {
     if (interrupt) bot.stopDigging()
   }
 
-  function resetPath (reason, clearStates = true) {
-    cancelEdits()
+  function resetPath (reason, clearStates = true, completingPlacement = false) {
+    if (!completingPlacement) cancelEdits()
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
     path = []
     pathUpdated = false
@@ -410,7 +418,9 @@ function inject (bot) {
   bot.on('blockUpdate', (oldBlock, newBlock) => {
     if (!oldBlock || !newBlock) return
     if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
-      resetPath('block_updated', false)
+      // Our placement can update the path before placeBlock settles. Replan,
+      // retaining only this dispatched placement's completion until then.
+      resetPath('block_updated', false, buildAttempt?.target?.equals(newBlock.position))
     }
   })
 
@@ -493,6 +503,7 @@ function inject (bot) {
 
     // Handle digging
     if (digging || nextPoint.toBreak.length > 0) {
+      if (equipping) return
       if (!digging && bot.entity.onGround) {
         const attempt = { started: false }
         digAttempt = attempt
@@ -520,7 +531,7 @@ function inject (bot) {
         if (!tool) {
           digBlock()
         } else {
-          bot.equip(tool, 'hand')
+          equipHand(tool)
             .catch(_ignoreError => {})
             .then(() => digBlock())
         }
@@ -536,6 +547,7 @@ function inject (bot) {
         fullStop()
       }
 
+      if (equipping) return
       // Open gates or doors
       if (placingBlock?.useOne) {
         if (!lockUseBlock.tryAcquire()) return
@@ -574,7 +586,7 @@ function inject (bot) {
         if (!lockEquipItem.tryAcquire()) return
         const attempt = {}
         buildAttempt = attempt
-        bot.equip(block, 'hand')
+        equipHand(block)
           .then(function () {
             if (buildAttempt !== attempt) return
             const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
@@ -582,6 +594,7 @@ function inject (bot) {
             if (interactableBlocks.includes(refBlock.name)) {
               bot.setControlState('sneak', true)
             }
+            attempt.target = refBlock.position.offset(placingBlock.dx, placingBlock.dy, placingBlock.dz)
             bot.placeBlock(refBlock, new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz))
               .then(function () {
                 if (buildAttempt !== attempt) return
