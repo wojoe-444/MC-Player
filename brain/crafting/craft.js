@@ -3,6 +3,7 @@
 // cancels it). Never digs, places or breaks anything, never takes lava buckets or the furnace stations' stock (see chests.js).
 const { resolve, pretty } = require('./names')
 const { plan, maxFeasible, tally } = require('./planner')
+const FS = require('../autopilot/fastscan')
 const { Vec3 } = require('vec3')
 const { dimOf, sleep } = require('../util')
 const { createRecipeBook } = require('./recipebook')
@@ -97,7 +98,7 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
     const tableId = reg.blocksByName.crafting_table.id
     const me = bot.entity.position
     const seen = new Set(), cands = []
-    const near = bot.findBlocks({ matching: tableId, maxDistance: opts.tableRadius || config.tableSearchRadius || 64, count: 16 }) || []
+    const near = FS.findBlocks(bot, { matching: tableId, maxDistance: opts.tableRadius || config.tableSearchRadius || 64, count: 16 }) || []
     for (const p of near.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))) { seen.add(String(p)); cands.push(p) }
     for (const k of config.knownTables || []) { const p = new Vec3(k[0], k[1], k[2]); if (!seen.has(String(p)) && me.distanceTo(p) <= (opts.tableRadius || config.knownTableMaxDistance || 400)) cands.push(p) }
     for (const pos of cands.slice(0, 3)) {

@@ -7,6 +7,7 @@ const common = require('./common')
 const makeMover = require('./move')
 const makeLos = require('./los')
 const makeWorksite = require('./worksite')
+const FS = require('../autopilot/fastscan')
 
 const CHEST_NAMES = new Set(['chest', 'trapped_chest', 'barrel'])
 const key = (p) => `${p.x},${p.y},${p.z}`
@@ -33,7 +34,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   }
   const cropIds = () => Object.keys(crops.CROPS).map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
   function ripeAt(site) {
-    return bot.findBlocks({ point: site.pos, matching: cropIds(), maxDistance: site.radius, count: 400 })
+    return FS.findBlocks(bot, { point: site.pos, matching: cropIds(), maxDistance: site.radius, count: 400 })
       .filter(p => crops.isRipe(bot.blockAt(p), bot.blockAt(p.offset(0, -1, 0))))
   }
 
@@ -77,7 +78,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     if (exact && CHEST_NAMES.has(exact.name)) return exact
     const w = waypointFn('house'); const ref = w ? new Vec3(w.x, w.y, w.z) : houseChestPos()
     const ids = [...CHEST_NAMES].map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
-    const pts = bot.findBlocks({ point: ref, matching: ids, maxDistance: F.houseChestSearchRadius, count: 100 }).filter(p => Math.abs(p.y - ref.y) <= 8)
+    const pts = FS.findBlocks(bot, { point: ref, matching: ids, maxDistance: F.houseChestSearchRadius, count: 100 }).filter(p => Math.abs(p.y - ref.y) <= 8)
     pts.sort((a, b) => a.distanceTo(ref) - b.distanceTo(ref))
     return pts[0] ? bot.blockAt(pts[0]) : null
   }
@@ -187,7 +188,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     const id = bot.registry.blocksByName.sugar_cane && bot.registry.blocksByName.sugar_cane.id
     if (!id) return []
     const bases = new Map()
-    for (const p of bot.findBlocks({ point: site.pos, matching: id, maxDistance: site.radius, count: 600 })) {
+    for (const p of FS.findBlocks(bot, { point: site.pos, matching: id, maxDistance: site.radius, count: 600 })) {
       let y = p.y; while (isCane(bot.blockAt(new Vec3(p.x, y - 1, p.z)))) y--
       bases.set(`${p.x},${y},${p.z}`, new Vec3(p.x, y, p.z))
     }
@@ -244,7 +245,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     const ids = ['bamboo', 'bamboo_sapling'].map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
     const have = new Set(st.cells.map(c => c.join(',')))
     let added = 0
-    for (const p of bot.findBlocks({ point: anchor, matching: ids, maxDistance: BB.discoverRadius || 7, count: 200 })) {
+    for (const p of FS.findBlocks(bot, { point: anchor, matching: ids, maxDistance: BB.discoverRadius || 7, count: 200 })) {
       let y = p.y; while (isBamboo(bot.blockAt(new Vec3(p.x, y - 1, p.z)))) y--
       const k = `${p.x},${y},${p.z}`
       if (!have.has(k)) { have.add(k); st.cells.push([p.x, y, p.z]); added++ }

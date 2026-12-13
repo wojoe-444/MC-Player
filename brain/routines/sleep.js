@@ -5,6 +5,7 @@ const { Vec3 } = require('vec3')
 const common = require('./common')
 const makeMover = require('./move')
 const makeLos = require('./los')
+const FS = require('../autopilot/fastscan')
 
 module.exports = function createSleep({ bot, say, goals, tryGoto, safehand, stopNav = () => {}, config, state, save, ownerName = 'OGWO', canSee = null, now = Date.now, log = () => {} }) {
   const S = config.sleep
@@ -24,9 +25,9 @@ module.exports = function createSleep({ bot, say, goals, tryGoto, safehand, stop
 
   // Beds near the bot, heads first (a bed is two blocks; use the head). Nearest first.
   function findBeds() {
-    const ids = bot.registry.blocksArray.filter(b => b.name.endsWith('_bed')).map(b => b.id)
+    const ids = FS.blockIds(bot, /_bed$/)
     const me = bot.entity.position
-    const pts = bot.findBlocks({ matching: ids, maxDistance: S.bedSearchRadius, count: 60 }).sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    const pts = FS.findBlocks(bot, { matching: ids, maxDistance: S.bedSearchRadius, count: 60 }).sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
     const blocks = pts.map(p => bot.blockAt(p)).filter(Boolean)
     const heads = blocks.filter(b => { try { return b.getProperties().part === 'head' } catch { return false } })
     return (heads.length ? heads : blocks).slice(0, S.bedsToTry)

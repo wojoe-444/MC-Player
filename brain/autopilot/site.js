@@ -10,6 +10,7 @@
 const fs = require('fs')
 const { markPlacing } = require('../reflexes')
 const motor = require('../motor')
+const FS = require('./fastscan')
 
 module.exports = function site(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -17,13 +18,13 @@ module.exports = function site(G, S, M, api, log) {
   const note = (m) => { try { G.note(m) } catch { log('SITE', m) } }
   const read = () => { try { return JSON.parse(fs.readFileSync(api.statePath('site.json'), 'utf8')) } catch { return null } }
   const inBox = (p, b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 && p.z >= b.z0 && p.z <= b.z1
-  const ids = (re) => bot.registry.blocksArray.filter(b => re.test(b.name)).map(b => b.id)
+  const ids = (re) => FS.blockIds(bot, re)
   const eyeDist = (p) => S.eye().distanceTo(v(p.x + 0.5, p.y + 0.5, p.z + 0.5))
   const wait = (ms) => S.wait(ms)
 
   function trees(cfg) {
     const c = v((cfg.box.x0 + cfg.box.x1) >> 1, cfg.box.y0 + 2, (cfg.box.z0 + cfg.box.z1) >> 1)
-    const logs = bot.findBlocks({ matching: ids(new RegExp('^' + cfg.log + '$')), point: c, maxDistance: 48, count: 1000 }).filter(p => inBox(p, cfg.box))
+    const logs = FS.findBlocks(bot, { matching: ids(new RegExp('^' + cfg.log + '$')), point: c, maxDistance: 48, count: 1000 }).filter(p => inBox(p, cfg.box))
     // every column that still holds wood is a tree to fell, standing at ground level (counting only logs on soil missed trunks whose
     // bottom log was already cut: Walter's screenshot, 01:45)
     const cols = new Map()
@@ -103,7 +104,7 @@ module.exports = function site(G, S, M, api, log) {
     // leaves in reach, by hand (no shears, so they drop saplings and sticks the way Walter wants)
     let leaves = 0
     for (let pass = 0; pass < 2; pass++) {
-      const lv = bot.findBlocks({ matching: ids(LV), point: bot.entity.position, maxDistance: 5, count: 80 }).filter(p => inBox(p, { ...cfg.box, y1: cfg.box.y1 + 4 }) && eyeDist(p) <= 4.4)
+      const lv = FS.findBlocks(bot, { matching: ids(LV), point: bot.entity.position, maxDistance: 5, count: 80 }).filter(p => inBox(p, { ...cfg.box, y1: cfg.box.y1 + 4 }) && eyeDist(p) <= 4.4)
       for (const p of lv) { const b = S.block(p); if (b && LV.test(b.name) && await dig(b, true)) { const a = S.block(p); if (a && S.isAir(a)) leaves++ } }
     }
     // down again: the pillar block goes, and the stump cell is soil again for the sapling
@@ -227,7 +228,7 @@ module.exports = function site(G, S, M, api, log) {
 
   // anything of ours left in the farm: a pillar block in a stump cell, a crafting table set down while crafting (Walter's screenshot, 00:57)
   async function cleanup(cfg) {
-    const strays = bot.findBlocks({ matching: ids(new RegExp('^(' + (cfg.pillar || 'cobblestone') + '|crafting_table)$')), point: v((cfg.box.x0 + cfg.box.x1) >> 1, cfg.box.y0, (cfg.box.z0 + cfg.box.z1) >> 1), maxDistance: 24, count: 50 })
+    const strays = FS.findBlocks(bot, { matching: ids(new RegExp('^(' + (cfg.pillar || 'cobblestone') + '|crafting_table)$')), point: v((cfg.box.x0 + cfg.box.x1) >> 1, cfg.box.y0, (cfg.box.z0 + cfg.box.z1) >> 1), maxDistance: 24, count: 50 })
       .filter(p => inBox(p, { ...cfg.box, y1: cfg.box.y0 + 1 }) || (cfg.gate && /crafting_table/.test((S.block(p) || {}).name || '') && Math.abs(p.x - cfg.gate[0]) <= 1 && p.y >= cfg.box.y0 && p.y <= cfg.box.y0 + 1 && p.z >= Math.min(cfg.gate[2], cfg.box.z0) && p.z <= Math.max(cfg.gate[2], cfg.box.z0)) ||   // the lane between the gate and the farm: a table set down at 142,69,418 shut the way in (06:07-06:18)
       (p.y === cfg.box.y0 + 1 && inBox(p, { x0: cfg.box.x0 - 1, x1: cfg.box.x1 + 1, y0: p.y, y1: p.y, z0: cfg.box.z0 - 1, z1: cfg.box.z1 + 1 }) && /fence/.test((S.block(p.offset(0, -1, 0)) || {}).name || '')))   // and on top of the fence: the pathfinder's scaffold left cobblestone on it
     let n = 0

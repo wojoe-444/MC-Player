@@ -10,6 +10,7 @@ const L = require('./layout')
 const createFarm = require('./farm')
 const createTorches = require('../lighting/torches')
 const motor = require('../motor')
+const FS = require('../autopilot/fastscan')
 
 const HOSTILE = /^(zombie|skeleton|creeper|spider|cave_spider|husk|drowned|witch|pillager|vindicator|phantom|slime|silverfish|enderman|zombie_villager|stray|bogged|breeze)$/
 const CHEST_NAMES = new Set(['chest', 'trapped_chest', 'barrel'])
@@ -692,7 +693,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // ---------- finding trees ----------
   function discover(center, radius) {
     const ids = T.LOG_NAMES.map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
-    const pts = bot.findBlocks({ point: center, matching: ids, maxDistance: radius, count: 800 })
+    const pts = FS.findBlocks(bot, { point: center, matching: ids, maxDistance: radius, count: 800 })
     const seen = new Set(), trees = []
     let skipped = 0
     for (const p of pts) {
@@ -906,7 +907,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     S.groveAt = S.groveAt || {}
     if (now() - (S.groveAt[id] || 0) < 6 * 3600000) return
     const ids = [...T.LOG_NAMES, ...Object.values(T.SAPLING)].map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
-    if (bot.findBlocks({ point: area.pos, matching: ids, maxDistance: C.grove.radius, count: 1 }).length) return        // something is growing or standing there already
+    if (FS.findBlocks(bot, { point: area.pos, matching: ids, maxDistance: C.grove.radius, count: 1 }).length) return        // something is growing or standing there already
     S.groveAt[id] = now(); save()
     sum.planted += await growGrove(ctx, area.pos.floored(), { quiet: true })
   }
