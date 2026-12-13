@@ -66,7 +66,15 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.logs = () => S.count(LOG_RE)
   S.planks = () => S.count(PLANK_RE)
   S.freeSlots = () => bot.inventory.emptySlotCount()
-  S.foodPoints = () => { let n = 0; for (const it of bot.inventory.items()) { const f = FOOD_VALUE[it.name]; if (f && !RAW_MEAT.includes(it.name)) n += f * it.count } return n }
+  const mealValue = name => RAW_MEAT.includes(name) || name === 'golden_carrot' ? 0 : FOOD_VALUE[name] || 0
+  S.foodPoints = ({ usable = false } = {}) => {
+    let n = 0
+    for (const it of bot.inventory.items()) {
+      const value = !usable && it.name === 'golden_carrot' ? FOOD_VALUE[it.name] : mealValue(it.name)
+      n += value * it.count
+    }
+    return n
+  }
   S.rawFood = () => { let n = 0; for (const it of bot.inventory.items()) if (RAW_MEAT.includes(it.name)) n += it.count; return n }
   S.toolTier = (kind) => { // best tier of a tool kind: 0 none, 1 wooden/golden, 2 stone, 3 iron, 4 diamond, 5 netherite
     const order = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 }
@@ -979,8 +987,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (S.hostilesNear(5).length || (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500)) return false
     let best = null
     for (const it of bot.inventory.items()) {
-      const f = FOOD_VALUE[it.name]; if (!f || RAW_MEAT.includes(it.name)) continue
-      if (['golden_carrot'].includes(it.name)) continue
+      const f = mealValue(it.name); if (!f) continue
       if (!best || f > FOOD_VALUE[best.name]) best = it
     }
     if (!best) return false
@@ -1328,3 +1335,6 @@ module.exports = function makeSkills({ bot, api, log }) {
 }
 
 module.exports.consts = { AIR, LOG_RE, PLANK_RE, ORE_RE, CANT_BREAK, SIX, HORIZ, FOOD_VALUE, RAW_MEAT, HOSTILE, PASSIVE_FOOD, SMELT_OF }
+
+// Natural regeneration starts at 18. Count only food S.eat can use now.
+module.exports.cannotHeal = S => S.bot.health < 12 && S.bot.food < 18 && S.foodPoints({ usable: true }) === 0

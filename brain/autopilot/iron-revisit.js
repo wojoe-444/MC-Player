@@ -46,7 +46,7 @@ function choose(shaft, history, log, now) {
   return best
 }
 
-async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending }) {
+async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending, injured, retreat }) {
   const st = G.state, { bot, v } = S
   const log = st.ironRevisits ||= []
   const a = pending || choose(shaft, st.ironViews, log, Date.now())
@@ -133,8 +133,11 @@ async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending
   if (log.length > 24) log.shift()
   G.save()
   if (!await LD.rideTo(shaft, a.y, 15000, { existingOnly: true }) || !LD.inColumn(shaft) || !here().equals(rung) ||
-      !accessible() || !ready() || !await cross(true)) return fail('landing')
+      !accessible()) return fail('landing')
+  if (injured?.()) return retreat()
+  if (!ready() || !await cross(true)) return fail('landing')
   mark('landed')
+  if (injured?.()) return retrace()
   if (!await walk(fork)) return fail('prefix')
   a.walked = a.n
   mark('probe')
@@ -195,6 +198,7 @@ async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending
       if (ok) mark('home')
       return ok
     }
+    if (injured?.()) return retreat()
     if (!await LD.rideTo(shaft, bottom, 15000, { existingOnly: true }) ||
         !LD.inColumn(shaft) || !here().equals(v(...shaft.bottom))) return fail('bottom')
     mark('bottom')

@@ -1,14 +1,4 @@
-// Audit (2026-12-13, docs/AUDIT-IRON-SURVIVAL-2026-12-13.md): an injured bot with nothing left to eat, in the middle of the autopilot's iron step.
-// These fixtures pin what the production decisions answer today. They are written to PASS against the current code: each `known defect` assertion
-// records the defective answer, so a fix will turn it red on purpose and the assertion should then be flipped (the comment says to what).
-//
-//   1. the real iron step (brain/autopilot/plan.js): the tunnel's stop test and the after-tunnel "back up" test ignore health. With health 11, a food bar of
-//      16 and no food in the bag the tunnel is not stopped and the bot is not sent up. Only the food bar at 8 or lower does that (control).
-//   2. the real tunnel (brain/autopilot/mining.js M.tunnel): below 10 hp with no food, every cell starts with a 45 s wall-in (M.defend) that cannot heal
-//      (natural regeneration needs a food bar of 18 or more, and there is nothing to eat), then the tunnel digs on to full length. Each wall-in also plugs
-//      the corridor behind the bot (the way back to the shaft) with cobblestone; only blocks ahead are dug out again.
-//   3. control: the same tunnel at 14 hp runs straight through with no wall-in.
-// The world, the clock and the skills are stubbed; only plan.js and mining.js decide.
+// Mandatory regressions for docs/AUDIT-IRON-SURVIVAL-2026-12-13.md.
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -64,7 +54,7 @@ function stepRig ({ health, food, foodPoints }) {
   const G = require('../brain/autopilot/goals')(S, {}, api, () => {})
   G.state.home = [0, 64, 0]
   G.state.mine = { entry: [0, 65, 0], bottom: [0, 55, 0], wall: [1, 0], ladder: true, shaft: 'test-shaft', dir0: 0, path: [] }
-  // the tunnel is recorded, not run: it reports a full-length branch, as one dug at low health does (fixture 2 shows that it does)
+  // Record stop decisions independently of the tunnel mechanics.
   const M = {
     stops: [], ups: 0,
     tunnel: async (dirIdx, len, opts) => { M.stops.push(!!opts.stop()); return { len, mined: 0, reason: 'length' } }
@@ -79,19 +69,80 @@ function stepRig ({ health, food, foodPoints }) {
   }
 }
 
-test('known defect: injured (11/20), food bar 16, nothing to eat: the iron tunnel is not stopped and the bot is not sent up afterwards', async () => {
-  const r = stepRig({ health: 11, food: 16, foodPoints: 0 })    // 9.5-12 hp: above the safety module's hold, below the tunnel's own 12
-  try {
-    await r.iron.run()
-    assert.equal(r.M.stops.length, 1, 'the iron step did not reach its tunnel (fixture setup, not the bot)')
-    // known defect: should be true once the stop test has a health/no-food clause
-    assert.equal(r.M.stops[0], false, 'the tunnel stop test now looks at health: flip this assertion')
-    // known defect: should be 1 once the after-tunnel test sends an injured bot with nothing to eat up
-    assert.equal(r.M.ups, 0, 'the iron step now sends an injured bot with no food up: flip this assertion')
-  } finally { r.dispose() }
+test('iron stops on injury during the branch and climbs before extending a worked-out level', async t => {
+  const { iron, M, bot, G } = stepRigFor(t, 20, 16)
+  G.state.mineEmpty = 2
+  M.LD.shafts = () => assert.fail('no extension')
+  let calls = 0
+  M.tunnel = async (dir, len, opts) => {
+    calls++
+    assert.equal(!!opts.stop(), false)
+    bot.health = 11
+    assert.ok(opts.stop())
+    return { len, mined: 0, reason: 'length' }
+  }
+  await iron.run()
+  assert.equal(calls, 1)
+  assert.equal(M.ups, 1)
+  assert.equal(G.state.mineEmpty, 2)
 })
 
-test('control: the food bar at 8 does stop the tunnel and send the bot up (the only hunger exit the step has)', async () => {
+function stepRigFor (t, health, food, foodPoints = 0) {
+  const r = stepRig({ health, food, foodPoints })
+  t.after(r.dispose)
+  return r
+}
+
+for (const [health, food, points, leave] of [[11, 16, 0, true], [11.99, 17, 0, true], [12, 17, 0, false], [11, 18, 0, false], [11, 16, 1, false]]) {
+  test('iron entry at hp ' + health + ', food ' + food + ', usable ' + points, async t => {
+    const { iron, M, S } = stepRigFor(t, health, food, points)
+    S.rawFood = () => 3
+    if (leave) assert.equal(iron.need(), false)
+    await iron.run()
+    assert.deepEqual(M.stops, leave ? [] : [false])
+    assert.equal(M.ups, Number(leave))
+  })
+}
+
+test('reserved carrots and raw meat do not count as usable meals', t => {
+  const { bot, iron, S } = stepRigFor(t, 11, 17)
+  const bag = [{ name: 'beef', count: 4 }, { name: 'golden_carrot', count: 1 }]
+  bot.inventory = { items: () => bag }
+  bot.clickWindow = bot.equip = async () => {}
+  t.after(() => { clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer); bot.emit('end') })
+  const skills = require('../brain/autopilot/skills')({ bot, api: {}, log () {} })
+  S.foodPoints = skills.foodPoints
+  S.rawFood = skills.rawFood
+  assert.equal(S.foodPoints(), 6)
+  assert.equal(iron.need(), false)
+  bag.push({ name: 'bread', count: 1 })
+  assert.equal(iron.need(), true)
+})
+
+test('cancellation takes precedence over an injured retreat', async t => {
+  const { iron, S, M } = stepRigFor(t, 11, 16)
+  S.check = () => { throw Object.assign(new Error('cancelled'), { name: 'AbortError' }) }
+  await assert.rejects(iron.run(), { name: 'AbortError' })
+  assert.equal(M.ups, 0)
+  assert.deepEqual(M.stops, [])
+})
+
+test('plain shaft gather stops on injury and skips tunnelling', async t => {
+  const { iron, M, S, bot } = stepRigFor(t, 20, 16)
+  S.underground = () => true
+  const checks = []
+  S.gather = async (ore, n, opts) => {
+    checks.push(opts.stopWhen())
+    bot.health = 10
+    checks.push(opts.stopWhen())
+  }
+  await iron.run()
+  assert.deepEqual(checks, [false, true])
+  assert.deepEqual(M.stops, [])
+  assert.equal(M.ups, 1)
+})
+
+test('control: the food bar at 8 does stop the tunnel and send the bot up', async () => {
   const r = stepRig({ health: 20, food: 8, foodPoints: 0 })
   try {
     await r.iron.run()
@@ -150,38 +201,72 @@ function tunnelRig ({ health, food = 16 }) {
   // count the wall-ins: M.defend is the production function; it is only wrapped to know when its 45 s wait is running
   const defend = M.defend
   let defends = 0
-  M.defend = async (hs) => { defends++; inDefendLoop = true; try { return await defend(hs) } finally { inDefendLoop = false } }
+  M.defend = async (...args) => { defends++; inDefendLoop = true; try { return await defend(...args) } finally { inDefendLoop = false } }
   return {
-    M, bot, placed, logs, clock, name,
+    M, S, bot, placed, logs, clock, name,
+    retreat: () => require('../brain/autopilot/skills').cannotHeal(S),
     defends: () => defends, sealedWaitMs: () => sealedWaitMs,
     dispose: () => { Date.now = realNow }
   }
 }
 
-test('known defect: below 10 hp with nothing to eat, every tunnel cell costs a 45 s wall-in that cannot heal, then the tunnel digs on to full length', async () => {
-  const r = tunnelRig({ health: 9.8 })    // just above the safety module's default hold (minFightHealth 9.5), below M.defend's wall-in threshold (10)
-  const t0 = r.clock.now
-  try {
-    const out = await r.M.tunnel(0, 6, { stop: () => false })
-    // known defect: should stop early (a 'hurt'/'no-food' reason) once the tunnel or its caller looks at health with no food
-    assert.equal(out.reason, 'length', 'the tunnel now ends early when hurt with nothing to eat: flip this assertion')
-    assert.equal(out.len, 6, 'all six cells were dug at 9.8 hp')
-    assert.equal(r.defends(), 6, 'one wall-in per cell')
-    assert.ok(r.sealedWaitMs() >= 6 * 44000, `each wall-in waited out its 45 s (waited ${r.sealedWaitMs()} ms in total)`)
-    assert.ok(r.clock.now - t0 >= 6 * 45000, `a 6-cell tunnel took ${Math.round((r.clock.now - t0) / 1000)} s of game time`)
-    assert.equal(r.bot.health, 9.8, 'nothing healed the bot (no food: the fixture models vanilla, where regeneration needs a food bar of 18)')
-    // the wall-ins plugged the corridor behind the bot (the way back to the shaft); the tunnel only digs cobble out ahead
-    assert.equal(r.name(-1, 20, 0), 'cobblestone', 'the corridor behind the first cell is walled')
-    assert.ok(r.placed.length >= 12, `two blocks behind the bot per wall-in (placed ${r.placed.length})`)
-    for (let x = -1; x <= 4; x++) assert.equal(r.name(x, 20, 0), 'cobblestone', `cell x=${x} behind the bot is walled`)
-  } finally { r.dispose() }
+test('quiet tunnel at 9.8 hp stops without sealing the way back or waiting for regeneration', async t => {
+  const r = tunnelRig({ health: 9.8 })
+  t.after(r.dispose)
+  const start = r.clock.now
+  const out = await r.M.tunnel(0, 6, { stop: () => false, retreat: r.retreat })
+  assert.equal(out.reason, 'injured')
+  assert.equal(out.len, 0)
+  assert.equal(r.defends(), 0)
+  assert.equal(r.sealedWaitMs(), 0)
+  assert.equal(r.clock.now, start)
+  assert.equal(r.placed.length, 0)
+  for (const y of [20, 21]) assert.equal(r.name(-1, y, 0), 'air')
+})
+
+test('real iron step and tunnel stop between head and feet digs', async t => {
+  const step = stepRigFor(t, 20, 16)
+  const r = tunnelRig({ health: 20 })
+  t.after(r.dispose)
+  let digs = 0
+  r.S.clearCell = async () => { digs++; step.bot.health = r.bot.health = 11; return 'ok' }
+  step.M.tunnel = r.M.tunnel
+  await step.iron.run()
+  assert.equal(digs, 1)
+  assert.equal(step.M.ups, 1)
+  assert.equal(r.placed.length, 0)
+})
+
+test('a last meal that fails to restore regeneration ends the defense wait', async t => {
+  const r = tunnelRig({ health: 9.8 })
+  t.after(r.dispose)
+  let points = 1
+  r.S.foodPoints = () => points
+  r.S.eat = async () => { points = 0; r.bot.food++; return true }
+  const out = await r.M.tunnel(0, 6, { retreat: r.retreat })
+  assert.equal(r.bot.food, 17)
+  assert.equal(out.len, 0)
+  assert.equal(r.defends(), 1)
+  assert.ok(r.sealedWaitMs() <= 1500)
+})
+
+test('hostile defense seals once and stops waiting when the threat leaves', async t => {
+  const r = tunnelRig({ health: 9.8 })
+  t.after(r.dispose)
+  const mob = { name: 'creeper', position: new Vec3(-2, 20, 0) }
+  r.S.hostilesNear = () => r.sealedWaitMs() ? [] : [mob]
+  const out = await r.M.tunnel(0, 6, { retreat: r.retreat })
+  assert.equal(out.len, 0)
+  assert.equal(r.defends(), 1)
+  assert.ok(r.placed.length > 0)
+  assert.equal(r.sealedWaitMs(), 1500)
 })
 
 test('control: the same tunnel at 14 hp runs straight through, no wall-in, a few seconds per cell', async () => {
   const r = tunnelRig({ health: 14 })
   const t0 = r.clock.now
   try {
-    const out = await r.M.tunnel(0, 6, { stop: () => false })
+    const out = await r.M.tunnel(0, 6, { stop: () => false, retreat: r.retreat })
     assert.equal(out.reason, 'length')
     assert.equal(out.len, 6)
     assert.equal(r.defends(), 0)
