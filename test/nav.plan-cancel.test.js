@@ -1,31 +1,10 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { goals } = require('./nav.helpers')
+const { goals, Movements } = require('./nav.helpers')
 const { setup } = require('./reach.helpers')
 
-// Test an upstream change in memory only. No installed files or module cache entries change.
-function candidate() {
-  const entry = require.resolve('mineflayer-pathfinder')
-  let source = require('node:fs').readFileSync(entry, 'utf8')
-  function insert(anchor, extra) {
-    assert.equal(source.split(anchor).length, 2, anchor)
-    source = source.replace(anchor, anchor + '\n' + extra)
-  }
-  insert('let digging = false', '  let pendingDig = null, pendingPlace = null')
-  insert('function resetPath (reason, clearStates = true) {',
-    '    if (pendingDig) digging = false\n    pendingDig = pendingPlace = null')
-  insert('const digBlock = () => {',
-    '          if (pendingDig !== attempt) return\n          pendingDig = null')
-  insert('const tool = bot.pathfinder.bestHarvestTool(block)', '        const attempt = pendingDig = {}')
-  insert('if (!lockEquipItem.tryAcquire()) return', '        const attempt = pendingPlace = {}')
-  source = source.replace(/(bot\.equip\(block, 'hand'\)\s+\.then\(function \(\) \{)/,
-    '$1\n            if (pendingPlace !== attempt) return\n            pendingPlace = null')
-  assert.ok(source.includes('pendingPlace !== attempt'))
-  const mod = { exports: {} }
-  new Function('require', 'module', 'exports', source)(require('node:module').createRequire(entry), mod, mod.exports)
-  return mod.exports.pathfinder
-}
+const candidate = require('./fixtures/pathfinder-2.4.5').pathfinder
 
 // Pause the real planner at equipment selection. No server or player state.
 for (const edit of ['dig', 'placeBlock']) {
@@ -41,7 +20,7 @@ for (const edit of ['dig', 'placeBlock']) {
         sim.floor(-5, -5, 1, 5, 63)
         sim.floor(6, -5, 12, 5, 63)
       }
-    }, { installPathfinder: variant === 'installed' ? undefined : candidate(), items: dig ? { iron_pickaxe: 1 } : { cobblestone: 16 } })
+    }, { installPathfinder: variant === 'installed' ? undefined : candidate, items: dig ? { iron_pickaxe: 1 } : { cobblestone: 16 } })
     t.after(() => r.close())
     const { nav, bot, sim } = r
     const events = []
@@ -96,3 +75,172 @@ for (const edit of ['dig', 'placeBlock']) {
     assert.equal((await walk).ok, false)
   })
 }
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+async function course(t, edit, installPathfinder = candidate) {
+  const r = await setup(s => {
+    s.floor(-2, 0, 9, 0, 63)
+    if (edit === 'dig') s.fill(2, 64, 0, 2, 67, 0, 'stone')
+    if (edit === 'placeBlock') s.clear(2, 63, 0)
+    if (edit === 'activateBlock') s.set(2, 64, 0, 'oak_fence_gate', { open: false, facing: 'east' })
+  }, { installPathfinder, items: edit === 'placeBlock' ? { cobblestone: 16 } : { iron_pickaxe: 1 } })
+  t.after(() => r.close())
+  r.nav.detach() // isolate the raw planner from Navigator's movement policy
+  const m = new Movements(r.bot)
+  m.allowParkour = false
+  m.canDig = edit === 'dig'
+  m.canOpenDoors = edit === 'activateBlock'
+  r.bot.pathfinder.setMovements(m)
+  return r
+}
+
+function pause(bot, method) {
+  const calls = []
+  bot[method] = (...args) => new Promise((resolve, reject) => {
+    calls.push({ args, resolve, reject: () => reject(new Error('simulated failure')) })
+  })
+  return calls
+}
+
+const destination = () => new goals.GoalBlock(7, 64, 0)
+
+async function start({ bot, sim }, calls) {
+  const n = calls.length
+  bot.pathfinder.setGoal(null)
+  bot.entity.position.set(0.5, 64, 0.5)
+  bot.entity.velocity.set(0, 0, 0)
+  await sim.settle(5)
+  bot.pathfinder.setGoal(destination())
+  await sim.run(() => calls.length > n, 100)
+  assert.equal(calls.length, n + 1)
+}
+
+for (const edit of ['dig', 'placeBlock', 'activateBlock']) {
+  test(edit + ' late completion after replacement finishes', async t => {
+    const r = await course(t, edit)
+    const { bot, sim } = r
+    const calls = pause(bot, edit)
+    let interrupts = 0
+    bot.stopDigging = () => { interrupts++ }
+    await start(r, calls)
+    await start(r, calls)
+    assert.equal(interrupts, edit === 'dig' ? 1 : 0)
+    calls[1].resolve()
+    await flush()
+    bot.setControlState('sneak', true)
+    const before = sim.events.length
+    calls[0].resolve()
+    await flush()
+    assert.equal(sim.events.length, before)
+    assert.equal(bot.controlState.sneak, true)
+    assert.equal(bot.pathfinder.isMining(), false)
+    assert.equal(bot.pathfinder.isBuilding(), false)
+  })
+
+  test(edit + ' old success and rejection while third edit owns the path', async t => {
+    const r = await course(t, edit)
+    const { bot, sim } = r
+    const calls = pause(bot, edit)
+    const busy = edit === 'dig' ? bot.pathfinder.isMining : bot.pathfinder.isBuilding
+    const unrelated = () => {}
+    bot.on('diggingCompleted', unrelated)
+    for (let i = 0; i < 3; i++) await start(r, calls)
+    if (edit === 'activateBlock') assert.equal(calls[2].args[0].name, 'oak_fence_gate')
+    bot.emit('diggingCompleted') // untagged late events cannot clear the current owner
+    assert.equal(busy(), true)
+    const resets = () => sim.events.filter(e => e.ev === 'path_reset').length
+    const before = resets()
+    bot.setControlState('sneak', true)
+    calls[1].reject()
+    await flush()
+    assert.equal(busy(), true)
+    assert.equal(resets(), before)
+    await sim.settle(1)
+    assert.equal(calls.length, 3)
+    calls[0].resolve()
+    await flush()
+    assert.equal(busy(), true)
+    assert.equal(bot.controlState.sneak, true)
+    assert.equal(resets(), before)
+    await sim.settle(2)
+    assert.equal(calls.length, 3)
+    calls[2].resolve()
+    await flush()
+    assert.equal(busy(), false)
+    assert.ok(bot.listeners('diggingCompleted').includes(unrelated))
+  })
+}
+
+for (const edit of ['dig', 'placeBlock']) {
+  for (const newestFirst of [false, true]) test(edit + ' same item, newest first ' + newestFirst, async t => {
+    const r = await course(t, edit)
+    const equips = pause(r.bot, 'equip')
+    const calls = pause(r.bot, edit)
+    for (let i = 0; i < 3; i++) await start(r, equips)
+    assert.equal(equips[0].args[0], equips[2].args[0])
+    assert.equal(equips[1].args[0], equips[2].args[0])
+    let expected = 0
+    for (const i of newestFirst ? [2, 1, 0] : [0, 1, 2]) {
+      if (i === 2) expected++
+      if (i === 1) equips[i].reject()
+      else equips[i].resolve()
+      await flush()
+      await r.sim.settle(1)
+      assert.equal(calls.length, expected)
+      assert.equal(equips.length, 3)
+    }
+    calls[0].resolve()
+    await flush()
+  })
+
+  test(edit + ' current equip rejection', async t => {
+    const r = await course(t, edit)
+    const equips = pause(r.bot, 'equip')
+    const calls = pause(r.bot, edit)
+    await start(r, equips)
+    equips[0].reject()
+    await flush()
+    if (edit === 'dig') {
+      assert.equal(calls.length, 1) // upstream bare-hand fallback
+      calls[0].resolve()
+    } else {
+      assert.equal(calls.length, 0)
+      assert.equal(r.bot.pathfinder.isBuilding(), false)
+      await start(r, equips)
+      equips[1].resolve()
+      await flush()
+      assert.equal(calls.length, 1)
+      calls[0].resolve()
+    }
+    await flush()
+  })
+}
+
+for (const edit of ['walk', 'dig', 'placeBlock']) {
+  test('ordinary ' + edit + ' matches installed', async t => {
+    const results = []
+    for (const plugin of [require('mineflayer-pathfinder').pathfinder, candidate]) {
+      const { sim, log } = await course(t, edit, plugin)
+      const result = await sim.goto(destination(), { maxTicks: 300 })
+      assert.ok(result.ok)
+      if (edit === 'dig') assert.ok(log.dug.length)
+      if (edit === 'placeBlock') assert.ok(log.placed.length)
+      results.push({ cell: sim.cell(), log, ticks: edit === 'walk' ? result.ticks : undefined })
+    }
+    assert.deepEqual(results[1], results[0])
+  })
+}
+
+test('gate activation resumes walking without consuming a scaffold', async t => {
+  const { sim, bot, log } = await course(t, 'activateBlock')
+  const gates = []
+  bot.activateBlock = async block => {
+    gates.push(block.name)
+    sim.set(2, 64, 0, 'oak_fence_gate', { open: true, facing: 'east' })
+  }
+  const result = await sim.goto(destination(), { maxTicks: 100 })
+  assert.ok(result.ok, JSON.stringify({ result, gates, events: sim.events.slice(-3) }))
+  assert.deepEqual(gates, ['oak_fence_gate'])
+  assert.deepEqual(log.placed, [])
+})
