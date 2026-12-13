@@ -12,7 +12,7 @@ function load(runDir) {
   const result = JSON.parse(read('result.json'))
   const life = (result.campaign && result.campaign.lifecycle) || result.lifecycle || []
   const ids = Object.keys(result.players || {}).length ? Object.keys(result.players) : fs.readdirSync(path.join(runDir, 'players'))
-  const players = ids.map(id => ({ id, username: (result.players && result.players[id] && result.players[id].username) || id, lives: L.parseJoinTail(read('players', id, 'join-tail.log')) }))
+  const players = ids.map(id => ({ id, lag: result.clientLag?.[id], username: (result.players && result.players[id] && result.players[id].username) || id, lives: L.parseJoinTail(read('players', id, 'join-tail.log')) }))
   const anchor = life.find(e => Number.isFinite(e.at) && Number.isFinite(e.t))
   const t0 = anchor ? anchor.at - anchor.t * 1000 : Math.min(...players.flatMap(p => p.lives.map(l => l.start)))
   return { t0, seconds: result.seconds, server: L.parseServerLog(read('server.log'), t0), players, samples: L.parseSamples(read('players', ids[0], 'samples.jsonl')) }

@@ -116,6 +116,7 @@ function analyze({ t0, seconds, server, players, samples, guardEveryMs = 30000 }
     const ov = overloads.find(o => o.at >= e.at && o.at - e.at <= OVERLOAD_AFTER_MS)
     const pre = inWin(e.at, () => true)
     rows.push({
+      clientLag: require('./client-lag').overlap(p.lag, e.at),
       id: p.id, kind: e.k, reason: e.reason, at: e.at, t: +((e.at - t0) / 1000).toFixed(0),
       lifeS: login ? Math.round((e.at - login.at) / 1000) : null,
       pid: life ? life.pid : null,

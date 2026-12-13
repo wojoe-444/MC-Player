@@ -2,7 +2,7 @@
 
 Forensic follow-up to the [resume report](SETTLEMENT-465-RESUME.md) (commit 131c3f0, branch t3/resume-settlement-campaign), written 2026-12-12 (Eastern). The question: why did the 145-minute settlement segment record 20 server "Timed out" disconnects (Ozo 11, Smeo 9) on top of the one requested restart?
 
-**Short answer.** In all 20 the client process, not the server, stopped answering. The server was ticking normally before 19 of the 20 (no more server stalls than at any random moment). Its stalls came *after* the timeouts (17 of 32 overload warnings fell within 30 s after a timeout against 2.2 expected by chance). On the client side, each process noticed its closed socket 1.8 to 43 s late (median 8.5 s). Five clients timed out 30 to 45 s after login, which means they never answered their first keep-alive. Three of those printed a 6-second startup timer only after their socket had closed, so their event loop was blocked for at least 24 s right after login. The bed's own Node process stalled with them (16 of 20 timeouts against 45% of random moments). Freshly started clients took up to 53.5 s to log in. The leading explanation is that **Node processes on the shared host were starved, and a slow, synchronous brain load at login turned that starvation into missed keep-alives**. The run did not keep the evidence that would settle the source (the bot's own `lag` log). The smallest next step is to keep it, not to change behaviour.
+The strongest evidence points to delayed client processing. The server showed no preceding tick loss in 19 of 20 timeout windows. The bed sampling loop also lagged before 16 timeouts. Shared host load and synchronous bot startup are plausible contributors. This run lacks the client timing logs and host measurements needed to distinguish them.
 
 ## Scope and method
 
@@ -72,25 +72,16 @@ Timeouts came in four clusters: 23:36–23:41 (3), 23:56–00:10 (6), 00:54–01
 - **The bot's lag log.** The brain's `lag` module (enabled; it is not in `BRAIN_DISABLE`) logs every event-loop stall over 1.5 s with the running task and step. It also logs any bot event handler or timer callback that ran longer than about 1 s and where it was created. That is exactly the evidence needed. It writes to each bot folder's `idle.log`. The bed deletes the bot folders after a two-player run and keeps only `join-tail.log`, so this run lost it. I did not look in checkpoint 2 (outside my scope). `idle.log` sits outside `brain/state`, so it is probably not there either.
 - **The isolation monitors** the resume session ran alongside (1,414 + 992 samples, from the resume report) and other work on the shared machine are plausible load sources. The run holds no data about them.
 
-## What is proven and what is not
+## What the timing supports
 
-Proven by this run's records:
-- The 20 timeouts are client-side keep-alive misses. The server was not stalled beforehand.
-- At least three clients had event-loop blocks of 24 s or more in their first half-minute, and five never answered a first keep-alive.
-- The bed's own Node process stalled at the same times and the server did not.
+The server recorded 20 timeouts. Three clients printed a six-second startup message after disconnecting. Five disconnected early enough to be consistent with a missed first keep-alive. The client logs contain no packet trace that would establish exactly when replies stopped. A delay in observing a closed socket can also include teardown time.
 
-Not proven:
-- What starved the host, or whether mid-life blocks (15 of 20) came from host starvation, bot code or both.
-- Why the server thread stalls when a timeout is processed.
-- The causal direction between the clusters and anything else running on the machine.
+The bed sampling loop ran late in 16 of the preceding windows. Its own synchronous process guard and a busy host can both delay sampling. The server also reported overload after many disconnects. Timing alone cannot establish the cause or exclude network, server or client contributions.
 
-## Smallest next steps
+## Evidence for the next run
 
-1. **Measurement, decisive and behaviour-free: keep the lag log.** In the runner's keep-list (`tools/offline/lib/runner.js`, next to `join-tail.log`), also copy the `lag` lines of each bot's `idle.log` to `players/<id>/lag.log`. That is one copy, a few KB. With it, `client-loss.js` can match each timeout to a "stalled ≥15000 ms" line, or show that none exists, and name the handler or timer involved. I did not make this change; the bed is being edited in parallel for restart counters, so the owner should fold it in.
-2. **Measurement: a host canary.** A do-nothing Node child of the bed that writes its own event-loop delay (`perf_hooks.monitorEventLoopDelay`, 1 s) plus free memory to `host-canary.jsonl`. Decision rule per timeout: canary stalled ≥5 s in the 30 s before means host starvation, and no bot change will help. Canary clean while the bot's lag log shows ≥15 s means a bot-code culprit, named by step 1. Today's stand-in (the bed loop minus its 30 s guard) works but is coarse. The guard is itself a synchronous PowerShell and CIM query every 30 s that took 1.3 s median and 24.5 s at most.
-3. **Fix candidate, only after 1–2 agree with D: load the brain before connecting.** Requiring `./brain` before `createBot` (or warming the module graph) moves seconds of synchronous compile work out of the first keep-alive window. It addresses the five short lives, not the mid-life ones. Do not change keep-alive handling or server settings: vanilla offers no keep-alive timeout setting, and the 15 s rule was not the problem.
-4. **Rerun gate.** For the next settlement segment, run `client-loss.js` on the saved folder. Success means 0 timeouts, or every timeout matched to a named lag line or a canary stall.
+The runner now extracts up to 512 recent timing records per player from the last 4 MiB of idle.log into result.json under clientLag. It records recognized event-loop stalls, slow handlers and timers, omitting chat, raw log text and absolute paths. A null value indicates unavailable evidence. A truncated flag identifies incomplete reads or records dropped by the limits. An empty list cannot establish that the detector was running.
 
-## Lesson for the hillclimber guide (transferable)
+Run the diagnostic with --json to see timing intervals overlapping the 15 seconds before each disconnect, allowing one second of timestamp uncertainty. A stall can finish after the disconnect. These are associations. A process that dies while blocked might never write its final measurement.
 
-*Keep the instrument that explains the failure, not just the failure.* The bot already measured its own event-loop stalls. The bed counted the resulting disconnects precisely and threw that measurement away. A loop that only counts failures can fail a run (here, the shared check "one planned interruption only") but cannot say what to fix. Generic rule: when a run artifact records an outcome, also keep the cheapest internal signal that could explain it (here a few KB of lag lines), and run a do-nothing canary beside the system so host trouble and own-code trouble can be told apart. This lesson transfers to any agent supervised on a shared machine; the keep-alive arithmetic is Minecraft-specific.
+Compare these intervals with an independent host scheduling sample before changing startup. If slow initialization recurs, test loading dependencies before connection under matched conditions. Keep the existing timeout and restart limits. A full explanation of a failed run still leaves the failure in the record.
