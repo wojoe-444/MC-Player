@@ -81,7 +81,7 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
     st.stock = stock
     if (stock >= cfg.target) return finish('target', `the output chest holds ${stock}/${cfg.target} stone bricks`, { stock })
     if (st.owed > 0) {                   // bricks crafted earlier and not stored yet go in first
-      const r = await deposit(io, cfg, st, out, null)
+      const r = await deposit(io, cfg, st, out, null, save)
       if (r) return stop(r.status, r.why, { stock: st.stock })
       continue
     }
@@ -150,7 +150,7 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
     if (!(await io.goto(cfg.output, 'output chest'))) return stop('unreachable', 'cannot reach the output chest to store bricks')
     const out2 = await io.readChest(cfg.output)
     if (!out2 || out2.error) return stop('unreachable', `output chest: ${out2 ? out2.error : 'no read'}`)
-    const r = await deposit(io, cfg, st, out2, cyc)
+    const r = await deposit(io, cfg, st, out2, cyc, save)
     st.runCycles++
     save()
     log(`cycle ${st.runCycles}: crafted ${made} stone bricks from ${stoneUsed} stone, stored ${cyc.deposited}, chest ${st.stock}/${cfg.target}`)
@@ -188,16 +188,24 @@ async function smelt(io, cfg, st, k, take) {
 }
 
 // store min(owed, bricks in the bag) and read the chest back; returns a stop reason or null
-async function deposit(io, cfg, st, read, cyc) {
+async function deposit(io, cfg, st, read, cyc, save) {
   const before = tally(read, 'stone_bricks')
   const want = Math.max(0, Math.min(io.count('stone_bricks'), st.owed))
   if (want <= 0) { st.owed = 0; return null }
   if (roomFor(read, 'stone_bricks') <= 0) return { status: 'output-full', why: `the output chest is full; ${want} stone bricks stay in my bag` }
-  await io.store(cfg.output, 'stone_bricks', want)
+  const bagBefore = io.count('stone_bricks')
+  let moved = 0
+  try {
+    await io.store(cfg.output, 'stone_bricks', want)
+  } finally {
+    moved = Math.min(want, Math.max(0, bagBefore - io.count('stone_bricks')))
+    st.owed -= moved
+    save()
+  }
   const after = await io.readChest(cfg.output)
   if (!after || after.error) return { status: 'unreachable', why: 'could not read the output chest back' }
-  const stored = Math.max(0, tally(after, 'stone_bricks') - before)   // the chest is the truth
-  st.owed = Math.max(0, st.owed - stored); st.stock = tally(after, 'stone_bricks')
+  const stored = Math.min(moved, Math.max(0, tally(after, 'stone_bricks') - before))
+  st.stock = tally(after, 'stone_bricks')
   st.totals.deposited += stored
   if (cyc) cyc.deposited = stored
   if (stored < want) return { status: 'output-full', why: `the output chest took ${stored} of ${want} stone bricks; the rest stays in my bag` }

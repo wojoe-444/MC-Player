@@ -225,6 +225,30 @@ test('cancellation mid-run keeps the state; a resumed run finishes the order wit
   assert.strictEqual(w.inputLeft('cobblestone'), 96)
 })
 
+test('another deposit cannot inflate the brick order credit', async () => {
+  const scene = world({ input: { stone: 16 } })
+  const store = scene.io.store
+  scene.io.store = async (...args) => {
+    await store(...args)
+    scene.chests[k(POS.output)].stacks[0].count += 8
+  }
+  const state = {}
+  await runBricks(scene.io, cfg({ target: 16 }), state)
+  assert.strictEqual(scene.out(), 24)
+  assert.strictEqual(state.totals.deposited, 16)
+})
+
+test('interruption after a deposit cannot leave a claim on personal bricks', async () => {
+  const scene = world({ input: { stone: 16 }, bag: { stone_bricks: 5 } })
+  const store = scene.io.store
+  scene.io.store = async (...args) => { await store(...args); throw new Error('interrupted') }
+  const state = {}
+  await assert.rejects(runBricks(scene.io, cfg({ target: 16 }), state), /interrupted/)
+  assert.strictEqual(state.owed, 0)
+  assert.strictEqual(scene.bag.stone_bricks, 5)
+  assert.strictEqual(state.totals.deposited, 0)
+})
+
 test('config: the input and output chests are required', async () => {
   const r = await runBricks(world().io, { target: 5 }, {})
   assert.strictEqual(r.status, 'not-configured')
