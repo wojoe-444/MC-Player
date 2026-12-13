@@ -40,7 +40,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
   }
   const passable = (c) => { const b = S.block(c); return !!b && b.boundingBox === 'empty' && !S.isLiquid(b) }
   // 7 sticks -> 3 ladders; sticks from planks from logs (S.craft fills in the intermediates)
-  L.ensureLadders = async (n, { expedition = false } = {}) => {
+  L.ensureLadders = async (n, { expedition = false, guard } = {}) => {
     for (let k = 0; k < 8 && ladders() < n; k++) {
       const before = ladders()
       // One recursive stick craft uses one plank variant. With fragmented
@@ -56,8 +56,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
         const recipes = Math.floor((best + S.count('stick')) / 7)
         if (recipes > 0) batch = Math.min(9, recipes * 3)
       }
-      try { await S.craft('ladder', Math.min(before + batch, n)) }
-      catch (e) { if (S.isAbort?.(e) || /Abort|StepTimeout/.test(e.name)) throw e }
+      try { await S.craft('ladder', Math.min(before + batch, n), guard && { tableWalk: guard.tableWalk }) }
+      catch (e) { rethrowCancellation(e) }
+      guard?.checkpoint()
       if (ladders() <= before) break
     }
     return ladders()
@@ -66,24 +67,33 @@ module.exports = function ladder(bot, S, goals, v, log) {
   // The ladder's plate sits against the wall; the server refuses it while the player's box overlaps the plate, i.e. while the bot stands in
   // that column pressed toward the wall (04:36: 'refused to place ladder at (-6018, 50, -2355)', the bot in that very cell, off centre). So a bot
   // in the column first steps to the side away from the wall, and if the wall it has is open, any other solid side of the cell will do.
-  async function awayFromWall(c, wall) {
+  async function awayFromWall(c, wall, guard) {
     const e = bot.entity.position
     if (Math.floor(e.x) !== c.x || Math.floor(e.z) !== c.z || e.y > c.y + 1 || e.y + 1.8 < c.y) return
     const tgt = v(c.x + 0.5 - wall[0] * 0.28, e.y, c.z + 0.5 - wall[1] * 0.28)
     try {
       for (let i = 0; i < 12 && Math.hypot(tgt.x - bot.entity.position.x, tgt.z - bot.entity.position.z) > 0.06; i++) {
-        await bot.lookAt(tgt.offset(0, 1.6, 0), true); bot.setControlState('sneak', true); bot.setControlState('forward', true); await sleep(50)
+        await bot.lookAt(tgt.offset(0, 1.6, 0), true)
+        guard?.checkpoint()
+        bot.setControlState('sneak', true); bot.setControlState('forward', true); await sleep(50)
+        guard?.checkpoint()
       }
-    } catch {} finally { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
+    } catch (e) {
+      if (guard) rethrowCancellation(e)
+    } finally {
+      if (!guard?.displaced()) { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
+    }
   }
-  async function hang(c, wall, expedition = false) {
+  async function hang(c, wall, expedition = false, guard) {
     const cur = S.block(c); if (cur && cur.name === 'ladder') return true
     const sides = [wall, ...[[1, 0], [0, 1], [-1, 0], [0, -1]].filter(([x, z]) => x !== wall[0] || z !== wall[1])]
     for (const w0 of sides) {
       const w = S.block(c.offset(w0[0], 0, w0[1])); if (!w || w.boundingBox !== 'block' || !solid(w.position)) continue
       if (expedition && !S.canSee(w)) continue
-      await awayFromWall(c, w0)
-      if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(() => false)) return true
+      guard?.checkpoint()
+      await awayFromWall(c, w0, guard)
+      guard?.checkpoint()
+      if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(rethrowCancellation)) return true
     }
     return false
   }
@@ -120,11 +130,12 @@ module.exports = function ladder(bot, S, goals, v, log) {
   // Repair the ladder within reach: every shaft cell from the bottom up to the feet + 3 gets its ladder back. A torch (or anything see-through)
   // in the cell goes first, a missing wall block is filled with the bot's own stone. OzoGo444's shaft had no ladder at y50-51 (a torch in the
   // bottom cell, 'ladder would not hang at y50'), so neither bot could climb out from the bottom (04:29, 04:34) and one dug up into lava.
-  L.repair = async (sh) => {
+  L.repair = async (sh, guard) => {
     if (!sh || !sh.bottom) return 0
     const wall = sh.wall || [1, 0], me = bot.entity.position, top = Math.min(sh.entry[1] - 1, Math.floor(me.y) + 3)
     let n = 0
     for (let y = sh.bottom[1]; y <= top; y++) {
+      guard?.checkpoint()
       const c = v(sh.entry[0], y, sh.entry[2]), cur = S.block(c)
       if (!cur || cur.name === 'ladder') continue
       if (S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) continue
@@ -141,13 +152,21 @@ module.exports = function ladder(bot, S, goals, v, log) {
         // missing for 270 s while the bag held both dirt and cobblestone; run iron-shaft-round-trip-20261212-032913, the cause of the failed fill is not in its artifacts)
         const g = S.block(wb.offset(0, -1, 0))
         if (g && g.boundingBox === 'block' && (!sh.expedition || S.canSee(g))) for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
-          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(() => false)
+          guard?.checkpoint()
+          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(rethrowCancellation)
+          guard?.checkpoint()
           if (solid(wb)) break
           log('LADDER', 'repair: wall cell ' + wb + ' still open after ' + f.name)
         }
       }
-      if (ladders() < 1) await L.ensureLadders(4)
-      if (await hang(c, wall, sh.expedition) && (!sh.expedition || S.block(c)?.name === 'ladder')) n++
+      if (ladders() < 1) {
+        guard?.checkpoint()
+        await L.ensureLadders(4, { guard })
+        // Crafting may have taken us to a table away from this rung.
+        if (ladders() < 1 || (guard && !L.inColumn(sh))) break
+        if (S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) continue
+      }
+      if (await hang(c, wall, sh.expedition, guard) && (!sh.expedition || S.block(c)?.name === 'ladder')) n++
     }
     if (n) log('LADDER', 'repaired ' + n + ' ladder(s) in ' + sh.id)
     return n
@@ -229,21 +248,39 @@ module.exports = function ladder(bot, S, goals, v, log) {
     return L.inColumn(sh)
   }
   const movementContext = () => 'ctx' in S ? S.ctx : null
-  const rethrowCancellation = e => {
-    if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || e?.name === 'Interrupt' || S.isAbort?.(e)) throw e
-  }
+  const isCancellation = e => e?.name === 'AbortError' || e?.name === 'StepTimeout' || e?.name === 'Interrupt' || S.isAbort?.(e)
+  const rethrowCancellation = e => { if (isCancellation(e)) throw e }
   function movementGuard() {
     const ctx = movementContext()
-    let replaced = false
-    const onGoal = goal => { if (goal) replaced = true }
-    const displaced = () => replaced || movementContext() !== ctx || bot.pathfinder?.goal || bot._ap?.api?.nav?.nav?.current
+    let replaced = false, expectedGoal = null, interrupted = null
+    const onGoal = goal => { if (goal && goal !== expectedGoal) replaced = true }
+    const displaced = () => replaced || bot._reflexes?.holder?.('body') || movementContext() !== ctx || bot.pathfinder?.goal || bot._ap?.api?.nav?.nav?.current
     const checkpoint = () => {
       // A successor may already own the keys. Don't run its deadline check or let
       // the caller mistake preemption for an ordinary failed side and retry.
-      if (displaced()) throw Object.assign(new Error('ladder movement interrupted'), { name: 'AbortError' })
+      if (interrupted) throw interrupted
+      if (displaced()) {
+        replaced = true
+        throw Object.assign(new Error('ladder movement interrupted'), { name: 'AbortError' })
+      }
       S.check?.()
     }
-    return { onGoal, displaced, checkpoint }
+    // Watch throughout repair. Only the specific table goal belongs to this
+    // ride, even if another goal starts and finishes inside the same await.
+    const tableWalk = async (goal, opts) => {
+      try {
+        checkpoint()
+        expectedGoal = goal
+        const result = await S.goto(goal, opts)
+        checkpoint()
+        return result
+      } catch (e) {
+        // Craft retries ordinary failures. Keep cancellation across its catch.
+        if (isCancellation(e)) interrupted = e
+        throw e
+      } finally { expectedGoal = null }
+    }
+    return { onGoal, displaced, checkpoint, tableWalk }
   }
   function freeToMove(ctx) {
     S.check()
@@ -463,9 +500,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const t0 = Date.now()
       if (at() < y - 0.2) {
         if (!existingOnly) {
-          await L.repair(sh).catch(rethrowCancellation)
+          await L.repair(sh, guard).catch(rethrowCancellation)
           checkpoint()
-          if (Date.now() - t0 >= ms) return false
+          if (!L.inColumn(sh) || Date.now() - t0 >= ms) return false
         }
         await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true)
         checkpoint()
@@ -714,7 +751,13 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const ms = sh.expedition ? 20000 : 90000
       await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms, escalate: false, ...(sh.expedition ? { maxMs: ms } : {}) })
     }
-    await L.repair(sh).catch(() => 0)
+    const guard = movementGuard()
+    bot.on?.('goal_updated', guard.onGoal)
+    try {
+      guard.checkpoint()
+      await L.repair(sh, guard).catch(rethrowCancellation)
+      guard.checkpoint()
+    } finally { bot.off?.('goal_updated', guard.onGoal) }
     if (!L.inColumn(sh)) await L.enterColumn(sh)
     const exits = L.exits(sh)
     if (L.inColumn(sh)) {
@@ -723,14 +766,25 @@ module.exports = function ladder(bot, S, goals, v, log) {
       for (const x of exits) {
         if (outAt(sh)) break
         const t0 = Date.now()
+        bot.on?.('goal_updated', guard.onGoal)
         try {
+          guard.checkpoint()
           while (Date.now() - t0 < 2500 && !(outAt(sh) && Math.floor(bot.entity.position.x) === x.x && Math.floor(bot.entity.position.z) === x.z)) {
-            await bot.lookAt(x.offset(0.5, 1.6, 0.5), true); bot.setControlState('forward', true); bot.setControlState('jump', true); await sleep(50)
+            await bot.lookAt(x.offset(0.5, 1.6, 0.5), true)
+            guard.checkpoint()
+            bot.setControlState('forward', true); bot.setControlState('jump', true); await sleep(50)
+            guard.checkpoint()
           }
-        } catch {} finally { bot.clearControlStates() }
+        } catch (e) {
+          rethrowCancellation(e)
+          guard.checkpoint()
+        } finally {
+          bot.off?.('goal_updated', guard.onGoal)
+          if (!guard.displaced()) bot.clearControlStates()
+        }
       }
     }
-    if (!outAt(sh) && exits.length) await S.goto(new goals.GoalBlock(exits[0].x, exits[0].y, exits[0].z), { dig: false, ms: 20000, escalate: false }).catch(() => {})
+    if (!outAt(sh) && exits.length) await S.goto(new goals.GoalBlock(exits[0].x, exits[0].y, exits[0].z), { dig: false, ms: 20000, escalate: false }).catch(rethrowCancellation)
     const ok = outAt(sh)
     if (!ok) log('LADDER', 'up ' + sh.id + ': not out at the top (at ' + bot.entity.position.floored() + ', exits ' + exits.length + ')')
     return ok
