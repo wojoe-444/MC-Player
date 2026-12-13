@@ -1,12 +1,12 @@
 # Four iron ore mined, zero picked up (387c632 dev-01 run)
 
-13 December 2026, UTC. Read-only follow-up to the dev-01 diagnostic `docs/OFFLINE-IRON-387C632-DIAGNOSTIC.md` (commit a6dc1e0, not on this branch). It covers one retained private run, iron-shaft-round-trip-20261213-091858, on 387c6324e. No other run, live server, world save or server jar was opened. No production code changed. Paths below are relative to that run's folder under the offline root.
+13 December 2026, UTC. Read-only follow-up to the dev-01 diagnostic `docs/OFFLINE-IRON-387C632-DIAGNOSTIC.md`. It covers one retained private run, iron-shaft-round-trip-20261213-091858, on 387c6324e. No other run, live server, world save or server jar was opened. The original analysis used unmodified production code. Paths below are relative to that run's folder under the offline root.
 
 ## Answer
 
 **The cannot-harvest flag is unrelated to the iron.** It records one stone block, 5 min 16 s earlier and about 30 blocks away, with a torch in hand for one 250 ms sample.
 
-**The bot dug the four ores from one spot and never moved toward the drops.** That spot was just outside collection reach. The pickup routine after each dig ended in under 0.24 s, started no walk and collected nothing. Under one stated assumption about rock the run did not record, a reproducer shows the cause: the torch the bot placed at the only two-high entrance, 250 ms before the first dig, makes the pickup code find no place to stand.
+**The bot dug the four ores from one spot and never moved toward the drops.** That spot was just outside collection reach. The pickup routine after each dig ended in under 0.24 s, started no walk and collected nothing. Under one stated assumption about rock the run did not record, a reproducer shows one possible cause: the torch the bot placed at the only two-high entrance, 250 ms before the first dig, makes the pickup code find no place to stand.
 
 **The judge's "raw iron" check passed on the server's mining statistic, not the bag.** Samples never showed raw iron, so "back on the surface after the iron" had no start time and failed.
 
@@ -44,9 +44,9 @@ No sample from 09:31:05 to the run's end, in either the 250 ms window or the 3 s
 
 ## Why the pickup found nothing to walk to
 
-The production path is `S.gather` → `S.mine` → `S.digBlock` → `S.pickup(6, 4000)`, in `brain/autopilot/skills.js`. The run's copy matches 387c632 apart from line endings, and HEAD has not changed that file. Two code facts:
+The production path is `S.gather` → `S.mine` → `S.digBlock` → `S.pickup(6, 4000)`, in `brain/autopilot/skills.js`. The run's copy matches 387c632 apart from line endings, and the following observations describe that version:
 
-1. **The first scan cannot see the first drop.** Mineflayer 4.39 `dig` sets the block to air locally when its own timer ends. That local update resolves the dig promise before the server has broken the block or sent the item entity (`mineflayer/lib/plugins/digging.js`, `finishDigging` and `onBlockUpdate`). `S.pickup` has no settle delay, so its first scan after dig 1 can only find drops from earlier digs. The later scans after digs 2–4 and the wall digs at 09:31:20–21 could see the earlier iron drops.
+1. **The first scan can precede the drop.** Mineflayer 4.39 `dig` sets the block to air locally when its own timer ends. That local update resolves the dig promise potentially before the server has sent the item entity (`mineflayer/lib/plugins/digging.js`, `finishDigging` and `onBlockUpdate`). `S.pickup` has no settle delay, so its first scan after dig 1 can miss the new drop. The later scans after digs 2–4 and the wall digs at 09:31:20–21 could see the earlier iron drops.
 2. **The stand filter rejects a torch.** `pickupCell` marks a drop cell blocked when the cell above is a full cube. `pickupStand` then looks for a side cell within 1.25 blocks, with air at feet and head and a full cube below. It tests feet and head with `/^(air|cave_air|void_air)$/`, so a torch cell fails.
 
 The run never recorded the y49 blocks above the ore, or cells such as (9,48,25), (11,48,24) and (12,48,25). The available world snapshots cover other places. If the rock there was solid, the four drops lay in a one-high 2×2 pocket. The only two-high opening toward the bot was (10,48,24), which held the bot's own torch. Every scan would then find no stand, start no walk and return at once. That matches the recorded gaps between dig completion and the next dig start: 0.17, 0.24 and 0.22 s. It also matches the absence of nav goals and no-path rows during the gather.
@@ -58,11 +58,11 @@ The run never recorded the y49 blocks above the ore, or cells such as (9,48,25),
 `test/offline-iron-387c632-pickup.test.js` uses the existing pickup rig with the real skills, navigator, pathfinder and physics. Coordinates are shifted by (-9, +16, -23). It rebuilds the recorded cells: bot spot, coal cuts, cobblestone walls, torch and mined ore. Unrecorded rock is filled as stone. Item positions are block centres, which is an assumption.
 
 * The mining spot is outside collection reach of all four ore cells.
-* With the torch at (10,48,24), `S.pickup(6, 4000)` returns 0, makes no walk and collects nothing. This is the run's outcome.
+* Before the fix, with the torch at (10,48,24), `S.pickup(6, 4000)` returns 0, makes no walk and collects nothing. This is the run's outcome.
 * Control: with air instead of the torch, it makes one walk to (10,48,24) and collects.
 * The pinned minecraft-data 3.117.0 lists iron_ore's material as `incorrect_for_wooden_tool`, and prismarine-block 1.23.0 then gives it no pickaxe speed bonus. The client-side dig time is 4,550 ms for iron ore against 1,150 ms for coal ore of the same hardness. This matches the run: about 4.4 s per iron ore against about 1 s per coal ore. It slowed the iron digs but does not explain the lost drops.
 
-Run it with `node --test test/offline-iron-387c632-pickup.test.js`. With the main checkout's `node_modules` on `NODE_PATH`, all 4 pass in about 0.5 s. The existing `test/pickup-navigation.test.js` also passes, 29/29.
+The corrected side-stand filter accepts a floor torch only with an empty bounding box and zero collision shapes. The same simulated pocket now yields one walk and at least one raw iron in inventory while the torch remains intact. Solid, burning, flooded, forbidden, unsupported and low-ceiling entrances still produce zero walks. Run the regression with `node --test --test-concurrency=1 test/offline-iron-387c632-pickup.test.js test/pickup-navigation.test.js`.
 
 ## Statistics and the judge
 
@@ -87,5 +87,5 @@ Recalled from vanilla server code, not checked against 1.21.6 here: the mined st
 
 * **General:** a judge that credits one stage by a proxy signal and the next stage by a different one can pass the first and fail the second for the same event. Give one stage one signal, or report both signals side by side.
 * **General:** an agent's own markers can block its own recovery. Here a light source turned the only access cell into "not air". Recovery filters should treat passable, non-colliding blocks as open.
-* **Minecraft-specific:** a pickup scan straight after a client-resolved dig cannot see that block's drop. A short settle, or a final sweep after a batch, would cover it.
-* **Minecraft-specific:** client dig timing follows library material tables, and these can disagree with the server (4,550 against 1,150 ms here).
+* **Minecraft-specific:** a pickup scan straight after a client-resolved dig can miss that block's drop. A short settle, or a final sweep after a batch, would cover it.
+* **Minecraft-specific:** client dig timing follows library material tables, and differs between iron and coal in this fixture. Server timing was not measured.

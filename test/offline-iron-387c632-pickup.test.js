@@ -22,7 +22,7 @@ async function setup(t, entrance) {
     s.fill(-3, 64, -3, 5, 65, 6, 'stone')                  // assumed rock
     for (const [x, y, z] of [[0, 64, 0], [0, 65, 0], [0, 64, 1], [0, 65, 1], [1, 65, 1], ...ORE]) s.clear(x, y, z)
     for (const [x, y, z] of [[1, 64, 0], [1, 65, 0], [-1, 64, 0], [-1, 65, 0]]) s.set(x, y, z, 'cobblestone')
-    if (entrance === 'torch') s.set(...ENTRANCE, 'torch')
+    if (entrance !== 'air') s.set(...ENTRANCE, entrance)
     else s.clear(...ENTRANCE)
   })
   const { sim, bot, nav } = r
@@ -63,12 +63,27 @@ test('387c632 run: the mining spot is outside collection reach of every ore cell
   assert.deepEqual(drops.map(inReach), [false, false, false, false])
 })
 
-test('387c632 run: with the torch at the only two-high entrance, pickup starts no walk and the bag stays empty', async t => {
-  const { pickup, walks, S } = await setup(t, 'torch')
-  assert.equal(await pickup(), 0)
-  assert.deepEqual(walks, [])
-  assert.equal(S.count('raw_iron'), 0)
+test('a floor torch leaves the entrance open for pickup without digging or removing the light', async t => {
+  const { pickup, walks, S, bot } = await setup(t, 'torch')
+  assert.equal(await pickup(), 1)
+  assert.deepEqual(walks.map(w => [w.g.x, w.g.y, w.g.z]), [ENTRANCE])
+  assert.equal(walks[0].opts.escalate, false)
+  assert.equal(walks[0].opts.noLadders, true)
+  assert.equal(bot.blockAt(new Vec3(...ENTRANCE)).name, 'torch')
+  assert.ok(S.count('raw_iron') >= 1)
 })
+
+for (const kind of ['stone', 'fire', 'water', 'zone', 'unsupported', 'head']) {
+  test('reject entrance with ' + kind, async t => {
+    const { pickup, walks, S, sim } = await setup(t, ['stone', 'fire', 'water'].includes(kind) ? kind : 'torch')
+    if (kind === 'zone') S.zoneRefuses = p => p.equals(new Vec3(...ENTRANCE))
+    if (kind === 'unsupported') sim.clear(1, 63, 1)
+    if (kind === 'head') sim.set(1, 65, 1, 'stone')
+    assert.equal(await pickup(), 0)
+    assert.deepEqual(walks, [])
+    assert.equal(S.count('raw_iron'), 0)
+  })
+}
 
 test('control: the same pocket with air at the entrance gets one walk there and a collection', async t => {
   const { pickup, walks, S } = await setup(t, 'air')
