@@ -159,6 +159,7 @@ function foodOnlyAtHome(t) {
   bot.registry.blocksArray.push({ name: 'chest', id: 54 })
   bot.findBlocks = ({ matching }) => matching.includes(54) ? [new Vec3(5, 64, 5)] : []
   bot.openContainer = async () => ({
+    items: () => bag.bread ? [{ name: 'bread', type: 297, count: bag.bread }] : [],
     containerItems: () => [{ name: 'bread', type: 297, count: 10 }],
     withdraw: async (type, meta, n) => { bag.bread += n },
     close () {}
