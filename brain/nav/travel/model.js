@@ -27,6 +27,7 @@ const DEFAULTS = {
   blockBaseMs: 10 * MIN, blockMaxMs: 2 * HOUR, deadStrikes: 3,
   snap: 24,                              // how far from a node the bot may be and still use the network from there
   obstacleCell: 12,                      // a "recurring obstacle" is the same place pair, quantised to this many blocks
+  obstacleProximity: false,
   caps: { nodes: 300, segments: 600, obstacles: 120, plans: 6, incidents: 50 }
 }
 const BOAT = /(^|_)(boat|raft)$/
@@ -287,11 +288,36 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
 
   // ---------------------------------------------------------------- recurring obstacles (what the bot meets again and again on its way to the same place)
   const q = (v) => Math.floor(v / C.obstacleCell)
-  const okey = (from, to) => `${q(from.x)},${q(from.z)}>${q(to.x)},${q(to.z)}`
+  const rounded = p => [Math.round(p.x), Math.round(p.y), Math.round(p.z)]
+  const anchor = a => Array.isArray(a) && a.length === 3 && a.every(Number.isSafeInteger)
+  function okey(from, to) {
+    const cell = `${q(from.x)},${q(from.z)}>${q(to.x)},${q(to.z)}`
+    if (C.obstacleProximity !== true) return cell
+
+    // Compare at persisted precision. Never move the first hit or pool counts across records.
+    const [x, y, z] = rounded(from), goal = rounded(to)
+    if (!Number.isFinite(to.y)) goal[1] = y // same fallback as prefer() for horizontal goals
+    const dx = goal[0] - x, dz = goal[2] - z
+    let best = null, distance = Infinity
+    for (const [key, o] of Object.entries(D.obstacles)) {
+      if (!o || !anchor(o.from) || !anchor(o.to) || o.from[1] !== y || !goal.every((v, i) => v === o.to[i])) continue
+      const [ax, , az] = o.from
+      const d = Math.hypot(ax - x, az - z)
+      if (d > 4) continue
+      // A nearby goal can be approached from opposite sides. Require aligned horizontal bearings.
+      const bx = goal[0] - ax, bz = goal[2] - az
+      const scale = Math.hypot(dx, dz) * Math.hypot(bx, bz)
+      if (d && (!scale || dx * bx + dz * bz < 0.95 * scale)) continue
+      if (key === cell) return key
+      if (d < distance || (d === distance && key < best)) { best = key; distance = d }
+    }
+    // Distinct encounters can also share a cell. Keep both in the same capped, persisted map.
+    return best || (D.obstacles[cell] ? `${cell}:${x},${y},${z}>${goal}` : cell)
+  }
   function noteObstacle({ from, to, err = null }) {
     if (!I.isPos(from) || !I.isPos(to)) return 0
     const k = okey(from, to)
-    const o = D.obstacles[k] || (D.obstacles[k] = { n: 0, first: now(), from: [Math.round(from.x), Math.round(from.y), Math.round(from.z)], to: [Math.round(to.x), Math.round(to.y), Math.round(to.z)] })
+    const o = D.obstacles[k] || (D.obstacles[k] = { n: 0, first: now(), from: rounded(from), to: rounded(to) })
     o.n++; o.last = now(); o.err = err ? String(err).slice(0, 40) : o.err
     const keys = Object.keys(D.obstacles)
     if (keys.length > C.caps.obstacles) { keys.sort((a, b) => D.obstacles[a].last - D.obstacles[b].last); for (const kk of keys.slice(0, keys.length - C.caps.obstacles)) delete D.obstacles[kk] }
