@@ -13,10 +13,19 @@ const SWORD = /_sword$/
 
 const rankOf = (name) => /^stone_/.test(name) ? 1 : /^iron_/.test(name) ? 2 : /^diamond_/.test(name) ? 3 : /^netherite_/.test(name) ? 4 : /^golden_/.test(name) ? 5 : /^wooden_/.test(name) ? 6 : 9
 
-function minimumTool(block, items, { allowSword = false, durLeft = () => 999, fallback = false } = {}) {
+// Equip needs both timings as well as the item. Keep them local to this
+// selection so a later call still considers every item in the current bag.
+function toolFor(block, items) {
+  const result = { best: null, bt: Infinity, hand: Infinity }
+  result.best = minimumTool(block, items, undefined, result)
+  return result
+}
+
+function minimumTool(block, items, { allowSword = false, durLeft = () => 999, fallback = false } = {}, timings) {
   if (!block) return null
   let hand = Infinity
   try { hand = block.digTime(null, false, false, false, [], []) } catch { /* unknown */ }
+  if (timings) timings.hand = hand
   const cands = []
   for (const it of items || []) {
     if (!(KIND.test(it.name) || (allowSword && SWORD.test(it.name)))) continue
@@ -28,7 +37,10 @@ function minimumTool(block, items, { allowSword = false, durLeft = () => 999, fa
     if (t < hand || needed) cands.push({ it, t, r: rankOf(it.name) })
   }
   cands.sort((a, b) => a.r - b.r || a.t - b.t)
-  if (cands.length) return cands[0].it
+  if (cands.length) {
+    if (timings) timings.bt = cands[0].t
+    return cands[0].it
+  }
   // `fallback`: for callers that need SOME tool in hand ("I have a pickaxe" is their precondition) when the block needs none (dirt with only a pickaxe in the bag): the lowest tier, never the best
   if (fallback && !block.harvestTools) {
     const any = (items || []).filter(it => (KIND.test(it.name) || (allowSword && SWORD.test(it.name))) && durLeft(it) >= 3).sort((a, b) => rankOf(a.name) - rankOf(b.name))
@@ -37,4 +49,4 @@ function minimumTool(block, items, { allowSword = false, durLeft = () => 999, fa
   return null
 }
 
-module.exports = { minimumTool, rankOf }
+module.exports = { minimumTool, rankOf, toolFor }
