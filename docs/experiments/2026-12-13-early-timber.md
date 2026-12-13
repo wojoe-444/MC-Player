@@ -20,7 +20,9 @@ Unreachable cases inject failed goto results. Three failed cycles retain
 20/40/60 second cooldowns. Three blocked destinations take two attempts
 then one, with no repeat. A base marked established initially caused 38.46
 blocks of wasted travel via upper logs in development. Requiring soil below
-the new destination eliminated that trip. Farm refusal, a full bag, only a
+the new destination eliminated that trip. With wood choice enabled, checking
+remembered ownership before departure also removed one walk to a trunk the
+chopper would refuse on arrival. Farm refusal, a full bag, only a
 protected tree, a banned base and an out-of-zone trunk also gave no travel.
 
 The fallback requires a refusal from this chop and insufficient materials
@@ -36,10 +38,11 @@ This isolated result does not measure a full autonomous campaign.
 
 ```powershell
 $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
-node --test --test-concurrency=1 test/autopilot-movement-waste.test.js test/fix-step-wood-no-sight.test.js test/fix-step-wood-escalate.test.js test/fix-step-wood-terrain.test.js test/fix-step-wood-chop-why.test.js test/fix-step-wooden-tools.test.js test/autopilot.wood-choice.test.js
+$files = Get-ChildItem test -Filter 'fix-*wood*.test.js'
+node --test --test-concurrency=1 test/autopilot-movement-waste.test.js test/autopilot.wood-choice.test.js $files.FullName
 ```
 
-74 passed serially offline. To reproduce the baseline with the same fixture,
+125 passed serially offline. To reproduce the baseline with the same fixture,
 use the parent goals.js and run the positive case for three wood steps,
 waiting until G.cool.wood between failures in simulated time. The committed
 positive assertion expects five logs immediately after the first step.

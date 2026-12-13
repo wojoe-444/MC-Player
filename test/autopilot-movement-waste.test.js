@@ -772,3 +772,19 @@ test('early timber leaves field work and an already affordable pickaxe alone', a
   assert.equal(G.pick()?.id, 'wooden-tools')
   assert.equal(walks.length + dug.length, 0)
 })
+test('early timber avoids an approach to another owner’s remembered trunk', async t => {
+  const { G, bot, run, walks, dug } = await earlyTimber(t)
+  const prior = process.env.AUTOPILOT_WOOD_CHOICE
+  process.env.AUTOPILOT_WOOD_CHOICE = 'on'
+  t.after(() => {
+    if (prior === undefined) delete process.env.AUTOPILOT_WOOD_CHOICE
+    else process.env.AUTOPILOT_WOOD_CHOICE = prior
+  })
+  const { cellKey } = require('../brain/memory/world/ids')
+  const key = cellKey(bot.game?.dimension, new Vec3(16, 64, 0))
+  bot._memory = { world: { data: { cells: { [key]: { o: 'other' } } } } }
+  assert.equal(G.pick()?.id, 'wood')
+  await run(() => G.step())
+  assert.equal(walks.length, 0)
+  assert.equal(dug.length, 0)
+})

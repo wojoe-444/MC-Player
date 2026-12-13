@@ -147,7 +147,8 @@ module.exports = function makeGoals(S, M, api, log) {
         // Aim only at a trunk base, never a higher log over a refused or banned base.
         if (refused.has(S.key(p)) || !S.inZone(p) || !isSoil(S.block(p.offset(0, -1, 0)))) return false
         const b = S.block(p)
-        return b && LOG_RE.test(b.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b)
+        return b && LOG_RE.test(b.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b) &&
+          (!compareWood || require('./wood-choice').permitted(S, b))
       }) : cands[0]
       if (!t) break
       const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
