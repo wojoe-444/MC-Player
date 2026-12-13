@@ -125,3 +125,8 @@ test('loaded mission returns from below with worn picks', t => {
   assert.equal(kit.need(), false)
   assert.equal(G.pick()?.id, 'iron')
 })
+
+test('one log can supply sticks for replacements with a table in the bag', t => {
+  const { kit } = rig(t, { logs: 1, sticks: 0 })
+  assert.equal(kit.need(), true)
+})

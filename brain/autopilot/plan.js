@@ -366,7 +366,7 @@ module.exports = function plan(G, S, M, api, log) {
         const kitStickWood = (n) => 2 * Math.ceil(Math.max(0, n - S.count('stick')) / 4)
         return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
       }
-      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (kitCobble && !route.trip()?.cargo && usablePicks() < 2 && S.logs() + S.planks() + S.count('stick') >= 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
+      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (kitCobble && !route.trip()?.cargo && usablePicks() < 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
       const tbl = S.tableNear(4.5)
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
