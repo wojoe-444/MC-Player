@@ -35,3 +35,9 @@ Three elapsed intervals independently exceeded the 3 s limit. The timing report 
 The incomplete record lists no completed arms. No probe receipts or completion record exist. No arm counts as a miss or a no-opportunity observation. Matcher disagreements, prior counts, splits, merges, cooling, walker versus server disagreement, reset integrity and placebo agreement are unknown. There is no arrival contrast or on-minus-off estimate for score, terminal time or sampled distance.
 
 The training server passed the save and clean shutdown checks. Both loopback ports had no listeners afterward, the dependency link was removed and the bed lock was released. Raw logs, timing diagnostics and the disposable workspace remain private.
+
+## Independent timing check
+
+All 392 elapsed timestamps matched between the trace and timing files. For each of the 12 wall discrepancies over 100 ms, the next row's pre-sleep duration matched the discrepancy within 2 ms. The three largest delays account for all three gaps above 3 seconds.
+
+In the frozen runner, the elapsed timestamp is taken before the synchronous trace append. The wall timestamp is taken after that append, before sleep. These readings bracket the write and any process suspension during the same interval. The mismatch alone cannot establish a system clock change or identify a disk fault. Sampling both clocks together would still leave the three real coverage gaps. This attempt remains invalid.
