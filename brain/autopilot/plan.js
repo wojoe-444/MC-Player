@@ -81,7 +81,9 @@ module.exports = function plan(G, S, M, api, log) {
   const hasPreparedFuel = () => {
     if (S.logs() !== 11 || S.inProjectField?.()) return false
     const fuel = S.fuelPlan(3)
-    return fuel?.have >= 4 && /_planks$/.test(fuel.name) && !/^(crimson|warped)_/.test(fuel.name)
+    // Cancellation after the stick craft leaves only the two fuel planks.
+    const required = cnt('stick') >= 3 ? 2 : 4
+    return fuel?.have >= required && /_planks$/.test(fuel.name) && !/^(crimson|warped)_/.test(fuel.name)
   }
   const logName = () => { const t = {}; for (const i of S.items()) if (LOG_RE.test(i.name)) t[i.name]   // (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09)
     = (t[i.name] || 0) + i.count; return Object.entries(t).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || null }

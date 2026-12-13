@@ -23,3 +23,5 @@ With ladders and picks held, both versions end with 24 torches after four-log ha
 The fixture uses production recipe data, craft and smelt skills, contracts and eligibility checks. Synthetic inventory changes model recipe deltas, a cold furnace returning spare fuel and fixed farm yields. It clears the one-second cooldown after successes and keeps failure cooldowns. No walking, server timing, real harvest, unrelated picker work or excavation is measured.
 
 One log supplies four planks. When sticks are short, two planks make four sticks before the furnace can load spare fuel. The remaining two smelt three logs. A failed plank craft falls back to the measured inventory. An interrupted craft can leave eleven logs and four planks, already enough to suppress wood-stock. The torch step can resume from that inventory outside project work. A failed stick craft cannot recursively convert other species. The existing eight-log budget and furnace recheck still apply.
+
+After stick crafting, eleven logs, two usable fuel planks and at least three sticks also allow the bot to resume. The offline regression produced twelve torches and retained eight logs from that inventory.

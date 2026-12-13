@@ -220,6 +220,15 @@ test('one plank from another species keeps the existing one-item load', async t 
   assert.equal(S.logs(), 11)
 })
 
+test('resume after stick crafting with only the two fuel planks left', async t => {
+  const { S, step, loads } = rig(t, { logs: 11, planks: 2, sticks: 4 })
+  assert.equal(step.need(), true)
+  assert.equal(await step.run(), true)
+  assert.deepEqual(loads, [['fuel', 'oak_planks', 2], ['input', 'oak_log', 3]])
+  assert.equal(S.logs(), 8)
+  assert.equal(S.count('torch'), 12)
+})
+
 test('below the refill threshold no preparation runs', async t => {
   const { S, step, loads } = rig(t, { logs: 11, sticks: 0 })
   assert.equal(step.need(), false)
