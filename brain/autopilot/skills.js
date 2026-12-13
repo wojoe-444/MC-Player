@@ -681,10 +681,11 @@ module.exports = function makeSkills({ bot, api, log }) {
         recovery.watch = null
       }
       const b = cands[0]
-      const iron = recovery && /^(deepslate_)?iron_ore$/.test(b.name) ? S.count('raw_iron') : null
+      const drop = b.name === 'coal_ore' ? 'coal' : /^(deepslate_)?iron_ore$/.test(b.name) ? 'raw_iron' : null
+      const before = recovery && drop ? S.count(drop) : null
       const ok = await S.mine(b, { dig, escalate })
-      if (ok && iron != null && S.count('raw_iron') === iron && recovery.ctx === S.ctx) {
-        recovery.watch = watchIron(b, iron, t0 + ms, stopWhen)
+      if (ok && before != null && S.count(drop) === before && recovery.ctx === S.ctx) {
+        recovery.watch = watchOreDrop(b, drop, before, t0 + ms, stopWhen)
       }
       if (ok) { got++; fails = 0 } else { skip.add(key(cands[0].position)); if (++fails >= 8) break }
       await new Promise(r => setImmediate(r))
@@ -694,7 +695,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Observe only new entities between the last mine's pickup and gather's return
   // (including any inventory resync). Never initiate movement from an event.
-  function watchIron(b, iron, end, stopWhen) {
+  function watchOreDrop(b, drop, before, end, stopWhen) {
     const p = b.position, ctx = S.ctx, generation = api.nav?.nav?.generation
     const spawned = new Set()
     const spawn = e => { if (e.name === 'item' && e.position && flo(e.position).equals(p)) spawned.add(e) }
@@ -708,18 +709,18 @@ module.exports = function makeSkills({ bot, api, log }) {
     bot.on('entitySpawn', spawn)
     bot.on('playerCollect', collect)
     bot.on('goal_updated', changed)
-    function raw(e) {
-      try { return e.getDroppedItem?.()?.name === 'raw_iron' } catch { return false }
+    function matchesDrop(e) {
+      try { return e.getDroppedItem?.()?.name === drop } catch { return false }
     }
     async function finish() {
       if (!spawned.size || ctx !== S.ctx || generation !== api.nav?.nav?.generation) return
       ctx?.checkpoint()
-      const entity = [...spawned].find(raw)
+      const entity = [...spawned].find(matchesDrop)
       if (!entity) return
       const ms = Math.min(1250, Math.min(end, S.stepDeadline || Infinity) - now())
       if (ms <= 0) return
-      const allowed = () => entity.position && flo(entity.position).equals(p) && raw(entity) &&
-        S.count('raw_iron') === iron && S.freeSlots() > 1 && !S.inProjectField?.() &&
+      const allowed = () => entity.position && flo(entity.position).equals(p) && matchesDrop(entity) &&
+        S.count(drop) === before && S.freeSlots() > 1 && !S.inProjectField?.() &&
         AIR.test(S.block(p)?.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b, true) && !S.zoneRefuses(p) &&
         !stopWhen?.() && !S.hazardNear(p, 1).lava
       await S.pickup(6, ms, { entity, allowed })
