@@ -611,6 +611,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         for (const b of tree) protectedLogs.add(key(b.position))
         continue
       }
+      const probe = tally.starts === 1 && S.woodProbe?.selection(logs, start, decision)
       const before = decision && { logs: S.logs(), at: now() }
       // Only batch drops for short straight trunks on level, open ground.
       // Keep the ordinary reach and pickup sequence on slopes and in clutter.
@@ -637,6 +638,7 @@ module.exports = function makeSkills({ bot, api, log }) {
           // walk to it, do not dig through the hillside to reach a trunk (Walter: the bot tears up terrain)
           tally.walks++
           const beforeDig = choice ? () => !restricted(cur) && S.block(cur.position)?.name === cur.name : null
+          if (probe && tally.walks === 1) probe(cur)
           if (await S.mine(cur, { dig: false, pick: !batch, escalate, digTerrain, beforeDig })) { got++; cut++ }
         }
         if (batch && cut) await S.pickup(6, 4000)

@@ -296,7 +296,7 @@ async function coalField() {
   return campaignRun(Cp.createStore({ bedDir }), 'coal-' + crypto.randomUUID(), { ...field, arm, sc: field.scenario(arm) })
 }
 
-async function campaignRun(store, name, field) {
+async function campaignRun(store, name, field, woodProbe) {
   if (flag('ignore-world')) throw new Error('a campaign never runs with the game open: --ignore-world is refused')
   const release = St.lock(bedDir)
   if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
@@ -312,6 +312,7 @@ async function campaignRun(store, name, field) {
     const cfg = info.config || {}, sc = field?.sc || campaignScenarios.find(s => s.name === cfg.scenario), bots = CR.botsOf(cfg), world = cfg.world
     if (!sc || !world || !bots.length || !bots.every(b => Ag.KNOWN.includes(b))) throw new Error(`campaign ${name} does not name a scenario, world and bot(s) this bed knows (${JSON.stringify(cfg).slice(0, 200)})`)
     const agents = Ag.roster(bots), many = bots.length > 1
+    if (woodProbe && (many || sc.settlement || bots[0] !== 'ozo' || !Wd.DEV.some(w => w.id === world.id))) throw Error('wood probe needs a solo Ozo development campaign')
     if (sc.settlement) {
       if (flag('allow-config-change')) throw Error('settlement requires a pinned configuration')
       Settlement.approved(info, agents, world, opt('approve-bakery'))
@@ -320,7 +321,7 @@ async function campaignRun(store, name, field) {
     if (opt('dir')) { codeDir = path.resolve(opt('dir')); label = 'dir:' + path.basename(codeDir); dirty = true; try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { commit = null } }
     else { const m = C.fromCommit(bedDir, REPO, opt('commit', 'HEAD')); codeDir = m.dir; commit = m.sha; label = opt('commit', 'HEAD') }
     for (const b of bots) if (!fs.existsSync(path.join(codeDir, 'bots', b, 'profile.json'))) throw new Error('missing bot profile ' + b)
-    const scale = opt('minutes') != null ? Number(opt('minutes')) / sc.minutes : Number(opt('scale', 1)), botRandom = opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
+    const scale = woodProbe ? 6 / sc.minutes : opt('minutes') != null ? Number(opt('minutes')) / sc.minutes : Number(opt('scale', 1)), botRandom = woodProbe ? 741 : opt('bot-random-seed') != null ? Number(opt('bot-random-seed')) : null
     if (!Number.isFinite(scale) || scale <= 0 || scale > 24 * 60 / sc.minutes || (botRandom !== null && !Number.isSafeInteger(botRandom))) throw new Error('invalid --minutes, --scale or --bot-random-seed')
     const plan = Fx.plan(sc, world), config = CR.configOf({ sc, world, plan, bot: bots[0], bots, board: !!cfg.board, negotiate: !!cfg.negotiate })
     const opened = CR.openSegment(store, name, { agents, config, allowConfigChange: flag('allow-config-change') })
@@ -333,23 +334,25 @@ async function campaignRun(store, name, field) {
     try {
       log(`campaign ${name}: segment ${seg.index}, ${seg.fresh ? 'a new world (the scenario\'s stage)' : `resuming checkpoint ${seg.from.seq}`}, ${(sc.minutes * scale).toFixed(1)} min, ${label}`)
       const code = { commit, label, dirty }, profile = many ? { bots: bots.map(b => M.profileInfo(codeDir, b)) } : M.profileInfo(codeDir, bots[0]), deps = M.depsInfo({ codeDir, modules: e.modules, jar: e.jar, java: e.java })
+      if (woodProbe) Object.assign(profile.flags, require('./lib/wood-probe').flags(woodProbe.arm))
       if (field) for (const player of profile.bots) {
         for (const key of Object.keys(player.flags)) if (/^(BRAIN_|AUTOPILOT_)/.test(key)) delete player.flags[key]
         Object.assign(player.flags, field.flags(field.arm))
       }
       if (sc.settlement) for (const player of profile.bots) Object.assign(player.flags, Settlement.flags)
       const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60, campaign: { id: seg.id, epoch: seg.epoch, from: seg.from ? seg.from.seq : null, ...(many ? { bots } : {}) } }), code, profile, deps, repeatIndex: 0, botRandom, bedVersion: VERSION, world })
-      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg, field, approval: opt('approve-bakery') })
+      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg, field, woodProbe, approval: opt('approve-bakery') })
     } finally {
       for (const [s, h] of sigs) process.removeListener(s, h)
       const c = r && r.campaign || {}
       seg.close({ run: r && r.id, outcome: !r ? 'error' : r.aborted ? 'aborted' : r.error ? 'error' : c.saved && c.saved.seq ? 'saved' : 'unsaved', seq: c.saved && c.saved.seq || null, seconds: r && r.seconds, stop: c.stop || null, resumeOk: c.resume ? c.resume.ok : null, reason: r && (r.aborted || r.error) || (c.saved && c.saved.reason) || null })
     }
     const c = r.campaign || {}
-    show({ campaign: name, field: r.field?.verdict, run: r.id, outcome: r.outcome, aborted: r.aborted, error: r.error, segment: c.segment, resumedFromCheckpoint: c.resumedFromCheckpoint, resume: c.resume, stop: c.stop, saved: c.saved, unsavedWorld: c.unsavedWorld, seconds: r.seconds, ...(many ? { agents: c.agents, board: c.board && { atResume: c.board.atResume && { seq: c.board.atResume.seq, head: c.board.atResume.head }, atStop: c.board.atStop && { ok: c.board.atStop.ok, seq: c.board.atStop.seq, head: c.board.atStop.head, writers: c.board.atStop.writers } }, restartEvidence: c.restartEvidence, players: r.players && Object.fromEntries(Object.entries(r.players).map(([k, v]) => [k, { pass: v.pass, failed: v.failed, flags: v.flags && v.flags.weight, deaths: v.deaths, restarts: v.restarts, requestedRestarts: v.requestedRestarts }])) } : {}), result: path.join(bedDir, 'runs', r.id, 'result.json') })
+    show({ campaign: name, woodProbe: r.woodProbe?.status, field: r.field?.verdict, run: r.id, outcome: r.outcome, aborted: r.aborted, error: r.error, segment: c.segment, resumedFromCheckpoint: c.resumedFromCheckpoint, resume: c.resume, stop: c.stop, saved: c.saved, unsavedWorld: c.unsavedWorld, seconds: r.seconds, ...(many ? { agents: c.agents, board: c.board && { atResume: c.board.atResume && { seq: c.board.atResume.seq, head: c.board.atResume.head }, atStop: c.board.atStop && { ok: c.board.atStop.ok, seq: c.board.atStop.seq, head: c.board.atStop.head, writers: c.board.atStop.writers } }, restartEvidence: c.restartEvidence, players: r.players && Object.fromEntries(Object.entries(r.players).map(([k, v]) => [k, { pass: v.pass, failed: v.failed, flags: v.flags && v.flags.weight, deaths: v.deaths, restarts: v.restarts, requestedRestarts: v.requestedRestarts }])) } : {}), result: path.join(bedDir, 'runs', r.id, 'result.json') })
     if (field && r.field?.verdict.status !== 'pass') return r.field?.verdict.status === 'fail' ? 1 : 2
     if (c.resume && !c.resume.ok) return 1
     if (r.aborted || r.error) return 2
+    if (woodProbe) return c.resume?.ok && r.woodProbe?.status && r.woodProbe.status !== 'incomplete' ? 0 : 2
     return c.saved && c.saved.seq && (!c.resume || c.resume.ok) ? 0 : 1
   } finally { release() }
 }
@@ -375,6 +378,10 @@ async function campaignCmd() {
       return 0
     }
     show({ created: name, id: r.id, scenario: sc.name, world, bot: bots.length === 1 ? bots[0] : undefined, bots: bots.length > 1 ? bots : undefined, board: board || undefined, negotiate: negotiate || undefined, agents: agents.map(a => ({ id: a.id, username: a.username })), folder: r.dir, next: `node tools/offline/bed.js campaign run ${name} --minutes 2` }); return 0
+  }
+  if (sub === 'wood-probe') {
+    if (argv.length !== 5 || !/^[1-9]\d*$/.test(argv[3]) || !['on', 'off'].includes(argv[4])) throw Error('campaign wood-probe NAME CHECKPOINT off|on')
+    return campaignRun(store, name, null, { seq: Number(argv[3]), arm: argv[4] })
   }
   if (sub === 'run') return campaignRun(store, name)
   if (sub === 'stop') { const r = CR.requestStop(store, name); if (!r.ok) return refused(r); console.log(r.running ? `stop requested: the segment (pid ${r.holder.pid}) checkpoints and ends within a few seconds` : r.reason); return 0 }

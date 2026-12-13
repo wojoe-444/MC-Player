@@ -9,12 +9,20 @@ const { Vec3 } = require('vec3')
 const memory = require('../brain/memory/world')
 const { createObserver } = require('../brain/memory/world/observer')
 
-function rig(t, stock = false) {
+function rig(t, stock = false, arm) {
+  if (arm) {
+    const env = { BENCH_PORT: '25599', BOT_WORLD_ID: 'campaign:fixture:1', OFFLINE_WOOD_PROBE: '1' }
+    for (const [k, v] of Object.entries(env)) {
+      const old = process.env[k]
+      process.env[k] = v
+      t.after(() => { if (old === undefined) delete process.env[k]; else process.env[k] = old })
+    }
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wood-choice-'))
   const prior = process.env.AUTOPILOT_WOOD_CHOICE
   const registry = process.env.BOT_REGISTRY
   process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
-  process.env.AUTOPILOT_WOOD_CHOICE = 'on'
+  process.env.AUTOPILOT_WOOD_CHOICE = arm || 'on'
   const origin = new Vec3(0, 64, 0), near = new Vec3(16, 64, 0), far = new Vec3(-20, 64, 0)
   const kit = ['furnace', 'stone_sword', 'torch', 'bread', 'cobblestone', 'oak_planks', 'crafting_table', 'stick', 'stone_pickaxe', 'ladder']
   const bag = stock ? kit.map(name => ({ name, count: name === 'stone_pickaxe' ? 2 : 16 })) : []
@@ -22,7 +30,7 @@ function rig(t, stock = false) {
     version: '1.21.6', username: 'WoodTester', game: { dimension: 'overworld' },
     time: { day: 2, timeOfDay: 6000 }, health: 20, food: 20, entities: {}, clickWindow() {}, equip() {},
     entity: { position: origin, yaw: 0, pitch: 0 }, registry: { blocksArray: [] },
-    inventory: { emptySlotCount: () => 12, items: () => bag }, blockAt: () => null
+    inventory: Object.assign(new EventEmitter(), { emptySlotCount: () => 12, items: () => bag }), blockAt: () => null
   })
   let now = Date.now()
   const api = { statePath: f => path.join(dir, f), now: () => now, worldId: 'wood-fixture',
@@ -53,12 +61,18 @@ function rig(t, stock = false) {
     skyVisible: () => true, wait: async () => {},
     pickup: async () => {
       const count = cuts.length - S.logs()
-      if (count > 0) bag.push({ name: 'oak_log', count })
+      if (count > 0) {
+        bag.push({ name: 'oak_log', count })
+        if (arm) bag.push({ name: 'oak_sapling', count: 1 })
+        bot.inventory.emit('updateSlot')
+      }
     },
     equipFor: async () => true,
     approach: async b => {
       now += b.position.x < 0 ? 6000 : 12000
       bot.entity.position = b.position.offset(0, 0, 1)
+      bot.emit('move')
+      bot.emit('physicsTick')
       return true
     },
     toolTier: () => stock ? 2 : 0
@@ -216,4 +230,100 @@ test('natural tree policy still has the first refusal', async t => {
   assert.equal(r.G.lastStep, 'wood')
   assert.deepEqual(r.cuts, [])
   assert.deepEqual(r.events, [])
+})
+
+const probe = require('../tools/offline/lib/wood-probe')
+function evidence(r, arm) {
+  const rows = fs.readFileSync(r.api.statePath('wood-probe.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  return probe.collect(rows, arm)
+}
+
+for (const stock of [false, true]) for (const arm of ['off', 'on']) {
+  test('disposable ' + (stock ? 'stock' : 'starter') + ' replay ' + arm + ' measures both stops', async t => {
+    const r = rig(t, stock, arm)
+    r.train()
+    r.restart()
+    assert.equal(await r.run(), arm === 'on' ? -20 : 16)
+    const result = evidence(r, arm)
+    assert.equal(result.status, arm === 'on' ? 'changed choice' : 'control')
+    const [s] = result.steps
+    assert.equal(s.loaded, 'ok')
+    assert.equal(s.legs, 2)
+    assert.equal(s.firstPickup.ms, arm === 'on' ? 6000 : 12000)
+    assert.equal(s.firstPickup.ticks, 1)
+    assert.equal(s.attempts[0].target[0], r.cuts[0])
+    assert.equal(s.ms, 18000)
+    assert.equal(s.logs, 2)
+    assert.equal(s.saplings, 2)
+    assert.equal(s.quotaAt, null)
+    assert.ok(s.distance > 52 && s.distance < 57)
+    assert.equal(r.bot.inventory.listenerCount('updateSlot'), 0)
+  })
+}
+
+test('wood probe retains zero pickup and no opportunity', async t => {
+  const r = rig(t, false, 'on')
+  r.train(10, 8)
+  r.restart()
+  r.S.pickup = async () => {}
+  await r.run()
+  const result = evidence(r, 'on')
+  assert.equal(result.status, 'no opportunity')
+  assert.equal(result.steps[0].logs, 0)
+  assert.equal(result.steps[0].firstPickup, null)
+})
+
+test('dry run of paired development manifests, controls and missing evidence', async t => {
+  const M = require('../tools/offline/lib/manifest')
+  const { set, ...world } = require('../tools/offline/worlds').DEV[0]
+  const sc = require('../tools/offline/scenarios').scenarios.find(s => s.name === 'grove-fresh-start')
+  const plan = require('../tools/offline/lib/fixture').plan(sc, world)
+  const config = require('../tools/offline/lib/campaign-run').configOf({ sc, world, plan, bot: 'ozo' })
+  const campaign = { id: 'synthetic', epoch: 1, from: { seq: 7 }, config }
+  const cond = M.conditions({ sc, world, plan, timeLimitSec: 360, campaign: { id: campaign.id, epoch: 1, from: 7 } })
+  const pair = []
+  for (const arm of ['off', 'on']) await t.test(arm, async child => {
+    const manifest = M.runManifest({ cond, code: { commit: 'synthetic' }, profile: { bot: 'ozo', flags: probe.flags(arm) },
+      deps: {}, botRandom: 741, world })
+    const o = { sc, world, campaign, manifest, woodProbe: { arm, seq: 7 }, bot: 'ozo', commit: 'synthetic', botRandom: 741 }
+    probe.validate(o)
+    for (const change of [{ ignoreWorld: true }, { ports: {} }, { world: { ...world, seed: 0 } },
+      { campaign: { ...campaign, fresh: true } }, { woodProbe: { arm, seq: 8 } }, { bot: 'smeo' }]) {
+      assert.throws(() => probe.validate({ ...o, ...change }))
+    }
+    const r = rig(child, false, arm)
+    r.train()
+    r.restart()
+    await r.run()
+    pair.push({ manifest, campaign: { resume: { ok: true }, stop: 'time' }, woodStart: { inv: {}, day: 6000 },
+      woodProbe: evidence(r, arm) })
+  })
+  const [off, on] = pair
+  assert.notEqual(off.manifest.runKey, on.manifest.runKey)
+  assert.equal(probe.compare(off, on), 'changed first choice')
+  assert.equal(probe.compare(off, { ...on, woodStart: { inv: { oak_log: 1 } } }), 'unmatched start')
+  assert.equal(probe.compare(off, { ...on, restarts: 1 }), 'incomplete')
+  const ready = { event: 'ready', arm: 'on' }
+  assert.equal(probe.collect([], 'on').status, 'incomplete')
+  assert.equal(probe.collect([ready, { event: 'start' }], 'on').status, 'incomplete')
+  assert.equal(probe.compare(off, { ...on, woodProbe: probe.collect([ready], 'on') }), 'no opportunity')
+})
+
+test('probe records quota separately and closes on timeout', async t => {
+  const r = rig(t, false, 'on')
+  r.train()
+  r.restart()
+  const items = r.S.items()
+  r.S.pickup = async () => {
+    items.push({ name: 'oak_log', count: 7 })
+    r.bot.inventory.emit('updateSlot')
+    await r.advance(1000)
+    throw Object.assign(Error('late'), { name: 'StepTimeout' })
+  }
+  await r.G.step()
+  const [step] = evidence(r, 'on').steps
+  assert.equal(step.outcome, 'timeout')
+  assert.equal(step.quotaAt.ms, 6000)
+  assert.ok(step.ms > step.quotaAt.ms)
+  assert.equal(r.bot.inventory.listenerCount('updateSlot'), 0)
 })
