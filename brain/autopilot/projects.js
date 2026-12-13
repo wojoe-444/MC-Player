@@ -122,7 +122,9 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
   function approvalFile(key, scope) {
     const t = now()
     if (t - apprAt > 2000) { apprAt = t; try { appr = deps.approvals ? deps.approvals() : (readJson(api.statePath('project-approvals.json'), {}) || {}) } catch { appr = {} } }
-    const e = appr[key]
+    return approvalStatus(appr[key], scope)
+  }
+  function approvalStatus(e, scope) {
     if (e === 'denied') return e
     if (P.isObj(e) && (e.status === 'granted' || e.status === 'denied')) return e.status === 'granted' && e.scope !== scope ? 'pending' : e.status
     return e === 'pending' ? 'pending' : 'unknown'
@@ -359,6 +361,29 @@ module.exports = function makeProjects(G, S, M, api, log, deps = {}) {
     next: (agent) => { if (X.mode() === 'off') return null; load(); return P.next(graph, refresh(), { agent }) },
   }
   X.reserved = () => { if (X.mode() === 'off') return {}; try { load(); return { ...refresh().alloc.byItem } } catch { return {} } }
+  // Explicit local inspection only. Never load, refresh or advance a project for a review.
+  X.pathReview = () => {
+    try {
+      const travel = api.nav?.travel
+      if (!loaded || readonly || !travel?.pathReviewEnabled?.() || X.mode() !== 'on' ||
+          identity().world !== travel.world.id || identity().player !== travel.player) return null
+      let votes
+      try {
+        votes = deps.approvals ? deps.approvals() : JSON.parse(fs.readFileSync(api.statePath('project-approvals.json'), 'utf8'))
+      } catch (e) { if (e.code !== 'ENOENT') return null; votes = {} }
+      if (!P.isObj(votes) || approvalStatus(votes['path-review']) === 'denied') return null
+      const sites = []
+      for (const p of Object.values(graph.projects)) {
+        if (p.status !== 'active' || p.agents.length || (p.owner && p.owner !== travel.player)) continue
+        const n = graph.nodes[p.root], pos = (n.plan?.site || n.site)?.pos
+        if (!n.approval || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) continue
+        const key = n.approval.key, scope = P.scopeOf(n)
+        const vote = approvalStatus(votes[key], scope)
+        if (vote !== 'denied' && (vote === 'granted' || p.approved[key]?.scope === scope)) sites.push(pos)
+      }
+      return sites.length ? require('../nav/travel/review').choose({ net: travel.net, sites, bot, now: now() }) : null
+    } catch { return null }
+  }
   X.status = () => {
     const m = X.mode()
     if (m === 'off') return { mode: 'off', tripped: X.tripped }
