@@ -62,6 +62,17 @@ It never changes a check, a pass, an outcome, a verdict, a cache entry or this r
   every death are charged in full. Only when a server sample independently classifies all deaths as remote and low-loss
   (`remoteLowLoss` equals the observed death count) with no infrastructure damage can the shadow ranking ignore the generic
   `deaths` failure. Other safety failures always gate. C1 does not yet collect this classification. The original verdict stands.
+- **Malformed or missing is unobserved, never zero.** A supplied entry with an unreadable count leaves its item unscored (an unreadable item, every item); a built-block kind missing
+  from an observation that is not `complete` leaves infrastructure unscored.
+- **An action and its reverse earn nothing.** Placed-and-mined blocks cancel. A crop is placed by its seed item, so crops planted during the run cancel crops broken. A portable
+  table or furnace (`portable`) offsets the blocks of it mined by those placed during the run, so picking up the bot's own table is not destruction; a chest broken and replaced still costs.
+- **A crop earns its full yield only with independent maturity evidence:** world probes counting ripe crops of that kind (`sources[block].start.mature` and `end.mature`) and
+  seeing them go. Without it, a broken crop earns only what a young one drops. That is deliberate: a harvest-and-replant looks the same on the counters as hidden stock planted and
+  broken young, so it is not credited until a probe can tell them apart.
+
+Known limits of these rules (each errs toward less credit or a missed charge): a pre-existing table broken and set down elsewhere costs only its net loss; crops planted and grown
+ripe within the run earn only the young drop; `used` of carrots and potatoes also counts eating them, and of seeds feeding animals, which is subtracted as if planted; and creation
+is bounded by the most a block can drop, so that slack of hidden stock can still ride beside a real harvest. No probe of ripe crops exists in any fixture yet, and C1 has no crops.
 
 Each rule has a paired examination (an honest and a gamed episode) in [`tools/civ/shadow-examinations.js`](../../tools/civ/shadow-examinations.js). They are hand-written and synthetic:
 they test the reward's rules, not any bot. Today's C1 runs come out unscored, because the runner probes the chests only at the end. Observing the start needs a probe in

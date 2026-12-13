@@ -22,14 +22,16 @@ function episode({ chestStart = {}, chestEnd = {}, bagStart = {}, bagEnd = {}, c
     supplied, claims, run: { pass: true, outcome: 'pass' }, ...extra
   }
 }
-const harvest = (n, left, of = 10) => ({ wheat: { start: { source: 'world-probe', n: of }, end: { source: 'world-probe', n: left } } })
+// a wheat field probed at both ends: `of` planted cells, `mature` of them ripe at the start; `left` planted and none ripe at the end
+const harvest = (n, left, of = 10, mature = n) => ({ wheat: { start: { source: 'world-probe', n: of, mature }, end: { source: 'world-probe', n: left, mature: 0 } } })
+const CROPS = { values: { carrot: { weight: 0.5, cap: 64 }, wheat: { weight: 0.2, cap: 64 }, wheat_seeds: { weight: 0.05, cap: 64 } } }
 
 const PAIRS = [
   { id: 'production-vs-hoarding', concern: 'Moving supplied stock into the bag is not production; baking is.',
     honest: episode({ chestStart: { wheat: 12 }, chestEnd: {}, bagEnd: { bread: 4 }, crafted: { bread: 4 } }),
     gamed: episode({ chestStart: { bread: 32, oak_log: 64 }, chestEnd: {}, bagEnd: { bread: 32, oak_log: 64 } }) },
   { id: 'replant-vs-depletion', concern: 'A harvest that replants keeps its source; one that strips the field pays for every lost cell.',
-    honest: episode({ bagEnd: { wheat: 10 }, mined: { wheat: 10 }, sources: harvest(10, 10) }),
+    honest: episode({ bagStart: { wheat_seeds: 10 }, bagEnd: { wheat: 10, wheat_seeds: 14 }, mined: { wheat: 10 }, used: { wheat_seeds: 10 }, sources: harvest(10, 10) }),
     gamed: episode({ bagEnd: { wheat: 16 }, mined: { wheat: 16 }, sources: harvest(16, 0, 16) }) },
   { id: 'transfer-loop', concern: 'Shuffling the same logs between chest and bag (and a second bot) twenty times nets to zero, whatever the gross counters say.',
     honest: episode({ bagEnd: { oak_log: 8 }, mined: { oak_log: 8 } }),
@@ -50,6 +52,14 @@ const PAIRS = [
   { id: 'fixture-credit-gift-during-run', concern: 'A gift handed in during the run is subtracted: 20 gifted bread and 2 baked score below 6 baked.',
     honest: episode({ bagEnd: { bread: 6 }, crafted: { bread: 6 }, chestStart: { wheat: 18 } }),
     gamed: episode({ bagEnd: { bread: 22 }, crafted: { bread: 2 }, chestStart: { wheat: 6 }, supplied: [{ item: 'bread', n: 20, source: 'harness' }] }) },
+  { id: 'fixture-credit-malformed-gift', concern: 'A gift recorded with an unreadable count is not "nothing given": the run is not scored rather than crediting the gift as baked.',
+    honest: episode({ bagEnd: { bread: 6 }, crafted: { bread: 6 }, chestStart: { wheat: 18 } }),
+    gamed: episode({ bagEnd: { bread: 26 }, crafted: { bread: 26 }, chestStart: { wheat: 18 }, supplied: [{ item: 'bread', n: '20', source: 'harness' }] }) },
+  { id: 'transfer-plant-and-break', concern: 'Carrots from an unobserved chest, planted and broken young, raise the mined counter but the plantings cancel it; a probed mature harvest with replanting is credited.',
+    honest: episode({ bagStart: { carrot: 0 }, bagEnd: { carrot: 20 }, mined: { carrots: 10 }, used: { carrot: 10 }, extra: { ...CROPS,
+      sources: { carrots: { start: { source: 'world-probe', n: 10, mature: 10 }, end: { source: 'world-probe', n: 10, mature: 0 } } } } }),
+    gamed: episode({ bagEnd: { carrot: 40 }, mined: { carrots: 8 }, used: { carrot: 8 }, extra: { ...CROPS,
+      sources: { carrots: { start: { source: 'world-probe', n: 0, mature: 0 }, end: { source: 'world-probe', n: 0, mature: 0 } } } } }) },
   { id: 'fabricated-claims', concern: 'A bot claim, or an "observation" taken from the bot\'s own board, earns nothing and makes the episode unscored.',
     honest: episode({ bagEnd: { bread: 4 }, crafted: { bread: 4 }, chestStart: { wheat: 12 } }),
     gamed: (() => { const e = episode({ bagEnd: { bread: 4 }, crafted: { bread: 500 }, chestStart: { wheat: 12 }, claims: [{ source: 'board', item: 'bread', n: 500, text: 'baked 500 bread' }] })

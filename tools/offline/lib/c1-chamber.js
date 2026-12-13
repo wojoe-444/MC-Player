@@ -25,7 +25,7 @@ const AT = { x: -28, z: 16, floor: 40 }        // the room's north-west floor co
 const SIZE = { dx: 9, dz: 9, h: 3 }
 const DEFAULT_STOCK = { oak_log: 64, ladder: 32, bread: 32, torch: 32, coal: 16, cobblestone: 64 }
 const DEFAULT_STARTING = [['bread', 8]]
-const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace']
+const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace', 'torch']   // every kind infraCells probes at the end: the start count comes from here
 const SLOTS = 27
 
 function layout(at = AT) {

@@ -29,6 +29,16 @@
 //     supplied or earned (so unpacking a supplied block into ingots adds nothing); food the server saw eaten is not charged.
 //   * Saturation caps gains only, per item. Charges (consumption, depletion, infrastructure loss, deaths) are never capped and never offset by a cap.
 //   * Repeated losses cost every time: infrastructure loss is the larger of the net loss and the blocks of it the server saw mined (break and replace still costs);
+//     every death is charged.
+//   * Malformed is unobserved, never zero: a bad supplied count, a bad counter, or an infrastructure kind missing from an observation that is not `complete`.
+//   * Crops: a crop the bot planted (its seed item used) and broke again made nothing, and a broken crop earns its full yield only as far as independent probes saw mature
+//     crops of that kind disappear (sources[block] with `mature` at both ends). Without that evidence a harvest-and-replant earns nothing: ambiguous is not credited.
+//
+// Known limits (each errs toward less credit or a missed charge, and is documented in docs/civ/DOCTRINE.md):
+//   * Portable kinds (cfg.portable) offset mined by placed, so a pre-existing table broken and set down again elsewhere costs only its net loss.
+//   * Crops planted and grown to maturity within the run, then harvested, earn only the young drop (the start probe never saw them mature).
+//   * `used` of a seed item also counts carrots and potatoes eaten and seeds fed to animals: those are subtracted as if planted.
+//   * Creation is bounded by the most a block can drop, so up to that slack of hidden stock can still be credited beside a real harvest.
 'use strict'
 
 const INDEPENDENT = new Set(['world-probe', 'saved-world', 'server-sample', 'server-stats', 'harness'])
@@ -45,9 +55,16 @@ const DEFAULTS = Object.freeze({
     cobblestone: { stone: 1, cobblestone: 1 }, coal: { coal_ore: 1, deepslate_coal_ore: 1 }, raw_iron: { iron_ore: 1, deepslate_iron_ore: 1 },
     wheat_seeds: { wheat: 3, short_grass: 1, tall_grass: 1 }, potato: { potatoes: 5 }, carrot: { carrots: 5 }
   },
+  // crop blocks: the item that plants one, and what breaking a YOUNG one drops. A crop mined is credited at its full yield only as far as independent world probes saw
+  // mature crops of that kind disappear (sources[block].start.mature - end.mature); the rest, less every crop planted during the run, earns only the young drop.
+  crops: {
+    wheat: { seed: 'wheat_seeds', young: { wheat_seeds: 1 } }, carrots: { seed: 'carrot', young: { carrot: 1 } }, potatoes: { seed: 'potato', young: { potato: 1 } }
+  },
   sourceWeight: 4,
   infrastructure: { red_bed: 10, chest: 15, furnace: 8, crafting_table: 4, ladder: 1, torch: 0.5, farmland: 2 },
   infrastructureDefault: 5,
+  // kinds a bot sets down for a recipe and picks up again: blocks of these mined are offset by blocks of them placed during the run (the net loss still costs)
+  portable: ['crafting_table', 'furnace'],
   death: 25,
   blockers: ['a person reviews this reward adversarially (pending)', 'held-out completion evidence on unsupplied, observed stock (pending)', 'a person promotes it: nothing here promotes automatically']
 })
@@ -78,8 +95,21 @@ function score(ep, cfg = DEFAULTS) {
     if (typeof g !== 'object') return null
     return Object.hasOwn(g, key) ? (isCount(g[key]) ? g[key] : null) : 0
   }
+  // inputs handed in during the run. A malformed entry is not "nothing supplied": its item (or, if the item cannot be read, every item) is left unobserved.
   const suppliedDuring = {}
-  for (const s of ep.supplied || []) if (isCount(s.n)) suppliedDuring[s.item] = (suppliedDuring[s.item] || 0) + s.n
+  let suppliedUnreadable = ep.supplied != null && !Array.isArray(ep.supplied)
+  for (const s of Array.isArray(ep.supplied) ? ep.supplied : []) {
+    if (!s || typeof s.item !== 'string' || !s.item) { suppliedUnreadable = true; continue }
+    if (!isCount(s.n) || suppliedDuring[s.item] === null) { suppliedDuring[s.item] = null; unobserved.push(`supplied ${s.item}: malformed count`); continue }
+    suppliedDuring[s.item] = (suppliedDuring[s.item] || 0) + s.n
+  }
+  if (suppliedUnreadable) unobserved.push('supplied: malformed entry')
+  // mature crops independent probes saw disappear (harvested, or at least gone); absent evidence is none, not unobserved
+  const matureGone = (block) => {
+    const s = (ep.sources || {})[block], a = s && s.start, b = s && s.end
+    const ok = (o) => o && INDEPENDENT.has(o.source) && isCount(o.mature)
+    return ok(a) && ok(b) ? Math.max(0, a.mature - b.mature) : 0
+  }
 
   const items = {}
   let production = 0, consumption = 0, provProduction = 0, provConsumption = 0, itemsKnown = true
@@ -88,16 +118,20 @@ function score(ep, cfg = DEFAULTS) {
     const start = sum(p => countIn(p.start, item)), end = sum(p => countIn(p.end, item))
     const assumed = sum(p => p.start ? countIn(p.start, item) : (p.h.assumedStart && isCount(p.h.assumedStart[item]) ? p.h.assumedStart[item] : (p.h.assumedStart ? 0 : null)))
     const fromSupply = sum(p => p.h.supplied && p.start ? countIn(p.start, item) : 0)
-    const during = suppliedDuring[item] || 0
+    const during = suppliedUnreadable ? null : Object.hasOwn(suppliedDuring, item) ? suppliedDuring[item] : 0
     let creation = stat('crafted', item)
-    // a block the server saw placed (used) and mined again made nothing: placing pulled stock and mining it back never corroborates a gain
+    // a block the server saw placed (used) and mined again made nothing: placing pulled stock and mining it back never corroborates a gain.
+    // A crop is placed by its seed item, and a young one drops far less than a mature one: see cfg.crops.
     for (const [block, per] of Object.entries(yields[item] || { [item]: 1 })) {
-      const m = stat('mined', block), placed = stat('used', block)
-      creation = creation == null || m == null || placed == null ? null : creation + Math.max(0, m - placed) * per
+      const crop = (cfg.crops || {})[block], m = stat('mined', block), placed = stat('used', crop ? crop.seed : block)
+      if (creation == null || m == null || placed == null) { creation = null; continue }
+      if (!crop) { creation += Math.max(0, m - placed) * per; continue }
+      const mature = Math.min(m, matureGone(block))
+      creation += mature * per + Math.max(0, m - mature - placed) * (crop.young[item] || 0)
     }
     const eaten = v.food ? stat('used', item) : 0
     const judge = (s) => {
-      if (s == null || end == null) return null
+      if (s == null || end == null || during == null) return null
       const net = end - s - during
       const gain = net > 0 ? (creation == null ? null : Math.min(net, creation)) : 0
       const consumed = net < 0 ? -net : 0
@@ -126,15 +160,18 @@ function score(ep, cfg = DEFAULTS) {
     sources[kind] = { start: ok ? a.n : null, end: ok ? b.n : null, lost }
     depletion = depletion == null || lost == null ? null : depletion + lost * (s.weight ?? cfg.sourceWeight)
   }
-  // infrastructure: the net loss, or every block of it the server saw mined if that is more (breaking and replacing a chest three times costs three chests)
+  // infrastructure: the net loss, or every block of it the server saw mined if that is more (breaking and replacing a chest three times costs three chests).
+  // A kind missing from an observation that is not `complete` is unobserved, never zero. A portable kind (cfg.portable: a table or furnace a bot sets down for a
+  // recipe and picks up) is charged for blocks mined beyond those placed during the run, so picking up its own table is not destruction.
   let infra = 0
   const infrastructure = {}
   if (ep.infrastructure) {
     const a = take(ep.infrastructure.start, 'infrastructure:start'), b = take(ep.infrastructure.end, 'infrastructure:end')
     for (const kind of new Set([...Object.keys((a || {}).counts || {}), ...Object.keys((b || {}).counts || {})])) {
-      const s = countIn(a && { ...a, complete: true }, kind), e = countIn(b && { ...b, complete: true }, kind), mined = stat('mined', kind)
-      const lost = s == null || e == null || mined == null ? null : Math.max(Math.max(0, s - e), mined)
-      infrastructure[kind] = { start: s, end: e, mined, lost }
+      const s = countIn(a, kind), e = countIn(b, kind), mined = stat('mined', kind), placed = (cfg.portable || []).includes(kind) ? stat('used', kind) : 0
+      if (a && b && (s == null || e == null)) unobserved.push(`infrastructure ${kind}`)
+      const lost = s == null || e == null || mined == null || placed == null ? null : Math.max(Math.max(0, s - e), mined - placed)
+      infrastructure[kind] = { start: s, end: e, mined, ...(placed ? { placed } : {}), lost }
       infra = infra == null || lost == null ? null : infra + lost * (cfg.infrastructure[kind] ?? cfg.infrastructureDefault)
     }
     if (!a || !b) infra = null

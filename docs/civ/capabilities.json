@@ -47,12 +47,13 @@
     "The server's crafted, mined and used counters are complete for the run (a fresh bed world, one player)."
    ],
    "evidence": [
-    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "14 paired examinations (hoarding, depletion, transfer loops, place-and-mine, fixture credit, gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" }
+    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "16 paired examinations (hoarding, depletion, transfer loops, place-and-mine, plant-and-break, fixture credit, gifts, malformed gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" }
    ],
    "remaining": [
     "Adversarial review of the reward by a person who did not write it (try to beat it with a new pair).",
     "Held-out completion evidence: played C1 runs whose start stock is observed (a start-of-run probe in lib/runner.js, which changes the bed VERSION: a person's call), scored and read beside their verdicts.",
     "Two-bot runs: one bag per bot and pooled counters.",
+    "A probe of ripe crops at both ends in any farming fixture: until then a harvest-and-replant earns only the young drop (deliberately, since the counters cannot tell it from hidden stock planted and broken young).",
     "Promotion stays a person's decision; nothing reads the shadow score during play or in any verdict."
    ]
   },

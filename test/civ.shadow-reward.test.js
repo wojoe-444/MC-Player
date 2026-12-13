@@ -119,6 +119,96 @@ test('losses: break-and-replace costs every time; unclassified deaths and failed
   assert.equal(SR.score(ep({ sources: { wheat: { start: { source: 'world-probe', n: 10 }, end: null } } })).score, null)
 })
 
+// ---- review findings on #749: each test below scored the gamed or broken episode wrongly before its fix
+
+test('a malformed supplied entry is unobserved, never "nothing supplied": the gift cannot read as production', () => {
+  const base = { bagEnd: { bread: 26 }, crafted: { bread: 26 }, chestStart: { wheat: 18 } }
+  for (const n of ['20', -20, 2.5, null, undefined]) {
+    const rep = SR.score(ep({ ...base, supplied: [{ item: 'bread', n, source: 'harness' }] }))
+    assert.equal(rep.score, null, `n = ${n}`); assert.equal(rep.items.bread.credited, null)
+    assert.ok(rep.unobserved.includes('supplied bread: malformed count'))
+    assert.equal(rep.items.wheat.net, -18, 'other items stay observed')
+  }
+  // one bad entry poisons that item even beside a good one; an entry whose item cannot be read, or a non-list, poisons every item
+  assert.equal(SR.score(ep({ ...base, supplied: [{ item: 'bread', n: 5 }, { item: 'bread', n: 'x' }] })).items.bread.net, null)
+  for (const supplied of [[{ item: 7, n: 20 }], [null], { bread: 20 }]) {
+    const rep = SR.score(ep({ ...base, supplied }))
+    assert.equal(rep.score, null); assert.equal(rep.items.wheat.net, null); assert.ok(rep.unobserved.includes('supplied: malformed entry'))
+  }
+  // a well-formed gift is still subtracted and the run still scores
+  assert.equal(SR.score(ep({ ...base, supplied: [{ item: 'bread', n: 20, source: 'harness' }] })).items.bread.credited, 6)
+})
+
+test('infrastructure: a kind missing from an observation that is not complete is unobserved, not zero', () => {
+  const e = ep({}); e.infrastructure.end = { source: 'world-probe', counts: { chest: 2, furnace: 1, crafting_table: 1 } }
+  let rep = SR.score(e)
+  assert.equal(rep.losses.infrastructure, null); assert.equal(rep.score, null); assert.ok(rep.unobserved.includes('infrastructure red_bed'))
+  assert.equal(rep.infrastructure.red_bed.end, null)
+  e.infrastructure.end.complete = true                                     // a complete observation that lacks the beds saw them gone
+  rep = SR.score(e)
+  assert.equal(rep.losses.infrastructure, 20); assert.equal(rep.infrastructure.red_bed.lost, 2)
+  const s = ep({}); s.infrastructure.end.counts = { ...s.infrastructure.end.counts, ladder: 5 }  // built during the run, never counted at the start
+  assert.equal(SR.score(s).losses.infrastructure, null)
+})
+
+test('a portable table or furnace set down and picked up again is not destruction; a chest broken and replaced still costs; a net loss always costs', () => {
+  assert.equal(SR.score(ep({ mined: { crafting_table: 2, furnace: 1 }, used: { crafting_table: 2, furnace: 1 } })).losses.infrastructure, 0)
+  assert.equal(SR.score(ep({ mined: { crafting_table: 1 }, used: { crafting_table: 1 } })).rankable, true)
+  assert.equal(SR.score(ep({ mined: { chest: 3 }, used: { chest: 3 } })).losses.infrastructure, 45)
+  assert.equal(SR.score(ep({ mined: { crafting_table: 1 } })).losses.infrastructure, 4, 'mined with nothing placed is the settlement\'s table')
+  assert.equal(SR.score(ep({ mined: { crafting_table: 3 }, used: { crafting_table: 1 } })).losses.infrastructure, 8)
+  assert.equal(SR.score(ep({ infraEnd: { red_bed: 2, chest: 2, furnace: 1, crafting_table: 0 }, mined: { crafting_table: 1 }, used: { crafting_table: 1 } })).losses.infrastructure, 4)
+  const bad = ep({ mined: { crafting_table: 1 } }); bad.stats.used = { crafting_table: 'one' }
+  assert.equal(SR.score(bad).losses.infrastructure, null)
+})
+
+test('crops: planting and breaking young crops corroborates nothing; full yield needs probed mature crops gone; honest replanting keeps its credit', () => {
+  const values = { carrot: { weight: 1, cap: 64 }, potato: { weight: 1, cap: 64 }, wheat: { weight: 1, cap: 64 }, wheat_seeds: { weight: 1, cap: 64 } }
+  const crops = (kind, start, end) => ({ [kind]: { start: { source: 'world-probe', n: 10, mature: start }, end: { source: 'world-probe', n: 10, mature: end } } })
+  const run = (o, sources = {}) => SR.score(ep({ ...o, extra: { values, sources } }))
+  // hidden stock planted and broken young: was creation 5 a carrot block, now nothing
+  for (const [item, block] of [['carrot', 'carrots'], ['potato', 'potatoes']]) {
+    const rep = run({ bagEnd: { [item]: 20 }, mined: { [block]: 4 }, used: { [item]: 4 } })
+    assert.equal(rep.items[item].creation, 0, item); assert.equal(rep.items[item].credited, 0); assert.equal(rep.items[item].uncorroborated, 20)
+  }
+  const wheat = run({ bagEnd: { wheat: 10, wheat_seeds: 12 }, mined: { wheat: 4 }, used: { wheat_seeds: 4 } })
+  assert.deepEqual([wheat.items.wheat.credited, wheat.items.wheat_seeds.credited], [0, 0])
+  // pre-existing crops broken with no planting and no maturity evidence earn only what a young crop drops
+  const young = run({ bagEnd: { carrot: 20, wheat: 5, wheat_seeds: 9 }, mined: { carrots: 4, wheat: 3 } })
+  assert.deepEqual([young.items.carrot.credited, young.items.wheat.credited, young.items.wheat_seeds.credited], [4, 0, 3])
+  // the honest harvest: ten mature carrots probed at the start and gone at the end, all replanted
+  const honest = { bagEnd: { carrot: 20 }, mined: { carrots: 10 }, used: { carrot: 10 } }
+  assert.equal(run(honest, crops('carrots', 10, 0)).items.carrot.credited, 20)
+  // ambiguous: the same harvest without the maturity probe is not credited (documented limit), nor with a probe from a bot's own source
+  assert.equal(run(honest).items.carrot.credited, 0)
+  const board = crops('carrots', 10, 0); board.carrots.start.source = 'board'
+  assert.equal(run(honest, board).items.carrot.credited, 0)
+  // the ripe crops still standing at the end were not harvested: young plantings broken beside them earn nothing
+  assert.equal(run(honest, crops('carrots', 10, 10)).items.carrot.credited, 0)
+  // a partial harvest is credited only as far as the probe saw ripe crops go
+  assert.equal(run({ bagEnd: { carrot: 40 }, mined: { carrots: 10 }, used: { carrot: 10 } }, crops('carrots', 10, 6)).items.carrot.credited, 20)
+})
+
+test('C1: the torches are markers, counted at the start and charged when gone at the end', () => {
+  assert.ok(C1.MARKERS.includes('torch'))
+  assert.equal(sc.expect().blocks['minecraft:torch'], L.torches.length)
+  for (const kind of new Set(C1.infraCells(L).map(([n]) => n))) assert.ok(C1.MARKERS.includes(kind), kind)
+  const { result, dir } = c1Run({ infraDown: [sc.probes().find(p => p.id.startsWith('c1.infra.torch')).id] })
+  const e = SO.fromC1Run(result, SO.readRun(dir).samples)
+  assert.equal(e.infrastructure.start.counts.torch, L.torches.length); assert.equal(e.infrastructure.end.counts.torch, L.torches.length - 1)
+  assert.equal(SR.score(e).infrastructure.torch.lost, 1)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('the parent remote low-loss death policy holds after these fixes', () => {
+  const trip = ep({ deaths: 1, chestEnd: { oak_log: 40 }, mined: { oak_log: 40, crafting_table: 1 }, used: { crafting_table: 1 } })
+  trip.deaths.remoteLowLoss = 1
+  const rep = SR.score(trip)
+  assert.equal(rep.rankable, true); assert.equal(rep.losses.infrastructure, 0); assert.equal(rep.score, 15)
+  trip.stats.used = {}                                                     // the settlement's own table destroyed: damage, so the death gates again
+  assert.equal(SR.score(trip).rankable, false)
+})
+
 // ---- the offline connection: a C1 result written the way the runner writes one, judged by the C1 scenario itself
 const sc = C1.byName('c1-chamber'), L = sc.c1.layout
 function c1Run({ left = {}, infraDown = [], stats, samples, deaths = 0 } = {}) {

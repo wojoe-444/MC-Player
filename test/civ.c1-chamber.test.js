@@ -31,7 +31,7 @@ test('the stage: ladders from the room to the surface with a wall behind each, t
   for (let y = L.shaft.y0; y <= SN.SURF; y++) assert.equal(sim.get(L.shaft.x, y, L.shaft.z), 'ladder')
   assert.equal(sim.get(L.shaft.x, SN.FEET, L.shaft.z), 'air', 'the shaft top is open')
   const exp = sc.expect().blocks
-  assert.deepEqual(exp, { 'minecraft:ladder': SN.SURF - L.shaft.y0 + 1, 'minecraft:red_bed': 4, 'minecraft:chest': 4, 'minecraft:crafting_table': 1, 'minecraft:furnace': 1 })
+  assert.deepEqual(exp, { 'minecraft:ladder': SN.SURF - L.shaft.y0 + 1, 'minecraft:red_bed': 4, 'minecraft:chest': 4, 'minecraft:crafting_table': 1, 'minecraft:furnace': 1, 'minecraft:torch': L.torches.length })
   // the verify step the bed runs on the saved world reads these counts
   assert.equal(Fx.verify(Fx.plan(sc, FLAT), exp).ok, true)
   assert.equal(Fx.verify(Fx.plan(sc, FLAT), { ...exp, 'minecraft:chest': 3 }).ok, false)
