@@ -43,6 +43,18 @@ function inject (bot) {
 
   let digAttempt = null
   let buildAttempt = null
+  const placementControls = new Set()
+  function holdPlacementControl (control) {
+    if (!bot.getControlState(control)) {
+      placementControls.add(control)
+      bot.setControlState(control, true)
+    }
+  }
+
+  function releasePlacementControl (control) {
+    if (placementControls.delete(control)) bot.setControlState(control, false)
+  }
+
   let digging = false
   let placing = false
   let placingBlock = null
@@ -136,6 +148,8 @@ function inject (bot) {
 
   function cancelEdits () {
     const interrupt = digAttempt?.started
+    releasePlacementControl('back')
+    releasePlacementControl('sneak')
     digAttempt = buildAttempt = null
     digging = placing = false
     placingBlock = returningPos = null
@@ -147,8 +161,11 @@ function inject (bot) {
     if (interrupt) bot.stopDigging()
   }
 
-  function resetPath (reason, clearStates = true, completingPlacement = false) {
-    if (!completingPlacement) cancelEdits()
+  function resetPath (reason, clearStates = true) {
+    // Terrain changes invalidate waypoints, even before our target updates.
+    // Only an already dispatched placement survives that invalidation.
+    const terrain = reason === 'block_updated' || reason === 'chunk_loaded'
+    if (!terrain || !buildAttempt?.dispatched) cancelEdits()
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
     path = []
     pathUpdated = false
@@ -385,11 +402,11 @@ function inject (bot) {
     // While the bot is not in the right position rotate the view and press back while crouching
     if (bot.entity.position.distanceTo(refBlock.clone().offset(edge.x + 0.5, 1, edge.z + 0.5)) > 0.4) {
       bot.lookAt(bot.entity.position.offset(viewVector.x, viewVector.y, viewVector.z), allowInstantTurn)
-      bot.setControlState('sneak', true)
-      bot.setControlState('back', true)
+      holdPlacementControl('sneak')
+      holdPlacementControl('back')
       return false
     }
-    bot.setControlState('back', false)
+    releasePlacementControl('back')
     return true
   }
 
@@ -418,9 +435,7 @@ function inject (bot) {
   bot.on('blockUpdate', (oldBlock, newBlock) => {
     if (!oldBlock || !newBlock) return
     if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
-      // Our placement can update the path before placeBlock settles. Replan,
-      // retaining only this dispatched placement's completion until then.
-      resetPath('block_updated', false, buildAttempt?.target?.equals(newBlock.position))
+      resetPath('block_updated', false)
     }
   })
 
@@ -460,6 +475,10 @@ function inject (bot) {
         resetPath('goal_moved', false)
       }
     }
+
+    // Wait for settlement before planning against a possibly missing scaffold
+    // or starting another edit with the same hand.
+    if (buildAttempt?.dispatched) return
 
     if (astarContext && astartTimedout) {
       const results = astarContext.compute()
@@ -592,14 +611,13 @@ function inject (bot) {
             const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
             if (!lockPlaceBlock.tryAcquire()) return
             if (interactableBlocks.includes(refBlock.name)) {
-              bot.setControlState('sneak', true)
+              holdPlacementControl('sneak')
             }
-            attempt.target = refBlock.position.offset(placingBlock.dx, placingBlock.dy, placingBlock.dz)
+            attempt.dispatched = true
             bot.placeBlock(refBlock, new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz))
               .then(function () {
                 if (buildAttempt !== attempt) return
-                // Dont release Sneak if the block placement was not successful
-                bot.setControlState('sneak', false)
+                releasePlacementControl('sneak')
                 if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
               })
               .catch(_ignoreError => {

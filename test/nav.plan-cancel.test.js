@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { goals, Movements } = require('./nav.helpers')
+const { goals, Movements, Vec3 } = require('./nav.helpers')
 const { setup } = require('./reach.helpers')
 
 const candidate = require('./fixtures/pathfinder-2.4.5').pathfinder
@@ -304,4 +304,110 @@ test('gate activation resumes walking without consuming a scaffold', async t => 
   assert.ok(result.ok, JSON.stringify({ result, gates, events: sim.events.slice(-3) }))
   assert.deepEqual(gates, ['oak_fence_gate'])
   assert.deepEqual(log.placed, [])
+})
+
+function invalidateBridge({ bot, sim }, reason, x = 5) {
+  if (reason === 'chunk_loaded') {
+    bot.emit('chunkColumnLoad', new Vec3(16, 0, 0))
+  } else {
+    const old = sim.set(x, 63, 0, 'dirt')
+    bot.emit('blockUpdate', old, bot.blockAt(old.position))
+  }
+}
+
+for (const reason of ['block_updated', 'chunk_loaded']) {
+  for (const delay of [0, 6]) test('bridge survives ' + reason + ' before confirmation, delay=' + delay, async t => {
+    const r = await course(t, 'placeBlock')
+    const { bot, sim, log } = r
+    sim.floor(10, 0, 14, 0, 63)
+    const tick = () => new Promise(resolve => bot.once('physicsTick', resolve))
+    const place = bot.placeBlock
+    const equip = bot.equip
+    let equips = 0
+    let sneak = 0
+    let walkingSneak = 0
+    bot.equip = (...args) => { equips++; return equip(...args) }
+    bot.on('physicsTick', () => {
+      if (bot.controlState.sneak) {
+        sneak++
+        if (bot.controlState.forward) walkingSneak++
+      }
+    })
+    bot.placeBlock = async (...args) => {
+      await tick()
+      invalidateBridge(r, reason, 12)
+      await place(...args)
+      for (let i = 0; i < delay; i++) await tick()
+    }
+    const result = await sim.goto(new goals.GoalBlock(13, 64, 0), { maxTicks: 160 })
+    assert.ok(result.ok)
+    assert.deepEqual(sim.events.filter(e => e.ev === 'path_reset').map(e => e.reason), [reason])
+    assert.deepEqual(log.placed, ['cobblestone@2,63,0'])
+    assert.equal(equips, 1)
+    assert.equal(walkingSneak, 0)
+    assert.equal(sneak, 18 + delay)
+    assert.ok(result.ticks <= 66 + delay)
+  })
+
+  test(reason + ' cannot preserve a placement across replacement', async t => {
+    const r = await course(t, 'placeBlock')
+    const calls = pause(r.bot, 'placeBlock')
+    await start(r, calls)
+    invalidateBridge(r, reason)
+    assert.equal(r.bot.pathfinder.isBuilding(), true)
+    await start(r, calls)
+    calls[0].resolve()
+    await flush()
+    assert.equal(r.bot.controlState.sneak, true)
+    assert.equal(r.bot.pathfinder.isBuilding(), true)
+    calls[1].resolve()
+    await flush()
+    assert.equal(r.bot.controlState.sneak, false)
+  })
+}
+
+test('placement leaves independently held sneak alone', async t => {
+  const r = await course(t, 'placeBlock')
+  const { bot } = r
+  bot.pathfinder.LOSWhenPlacingBlocks = false
+  const equips = pause(bot, 'equip')
+  const calls = pause(bot, 'placeBlock')
+  await start(r, equips)
+  bot.setControlState('sneak', true)
+  equips[0].resolve()
+  await flush()
+  invalidateBridge(r, 'chunk_loaded')
+  calls[0].resolve()
+  await flush()
+  assert.equal(bot.controlState.sneak, true)
+  assert.equal(bot.pathfinder.isBuilding(), false)
+})
+
+test('movement replacement retires a terrain-retained placement before rejection', async t => {
+  const r = await course(t, 'placeBlock')
+  const { bot, sim } = r
+  const calls = pause(bot, 'placeBlock')
+  await start(r, calls)
+  invalidateBridge(r, 'chunk_loaded')
+  bot.pathfinder.setMovements(new Movements(bot))
+  assert.equal(bot.pathfinder.isBuilding(), false)
+  bot.setControlState('sneak', true)
+  const before = sim.events.length
+  calls[0].reject()
+  await flush()
+  assert.equal(sim.events.length, before)
+  assert.equal(bot.controlState.sneak, true)
+})
+
+test('terrain reset during edge approach releases back and sneak only', async t => {
+  const r = await course(t, 'placeBlock')
+  const { bot, sim } = r
+  bot.pathfinder.setGoal(destination())
+  await sim.run(() => bot.controlState.back, 100)
+  assert.ok(bot.controlState.back && bot.controlState.sneak)
+  bot.setControlState('left', true)
+  invalidateBridge(r, 'block_updated')
+  assert.equal(bot.controlState.back, false)
+  assert.equal(bot.controlState.sneak, false)
+  assert.equal(bot.controlState.left, true)
 })
