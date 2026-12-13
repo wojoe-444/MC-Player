@@ -51,3 +51,9 @@ The requested Ozo restart at 3,878.7 seconds changed supervisor PID 36476 to 492
 | Server timeouts and matching automatic restarts | 11 | 9 |
 
 The result's zero ordinary restart counters for both players miss the child relaunches. The join tails independently show 11 and nine exit-and-restart lines. The server's remaining disconnects were Ozo at 19:34:05 Eastern for the requested restart and both players at 20:54:43 during shutdown. Timeouts began before the first deposit. The server logged 32 “Can't keep up” warnings, but the logs do not establish the cause of the timeouts. The extra clients exceeded the intervention budget even though work recovered.
+
+## Independent wheat check
+
+I ran `node tools/offline/lib/settlement-score.js` on the saved second segment with evaluator revision `d8934fb`. Both the original and stricter handoff checks passed. Ozo harvested and picked up six wheat and dropped none. Smeo harvested, picked up and dropped zero wheat, crafted two loaves and retained both. Neither player had wheat left. The board and barrel records above agree with these totals. Cumulative counts cannot identify individual items.
+
+The SHA-256 of result.json was `682a3f39fa3f04b6c0f605f76a0d454c7741d5d8e14f7beaf62dade4acc5d873` before and after rescoring. The original failed verdict stands. The prescribed role split tests coordination. It cannot establish that the pair would negotiate different roles under changed circumstances.
