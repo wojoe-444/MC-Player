@@ -632,3 +632,159 @@ test('tool and furnace cycles search for a station only when needed', async t =>
   assert.equal(S.count('cobblestone'), 2)
   assert.equal(S.count('stick'), 1)
 })
+
+async function earlyTimber(t, mode) {
+  const fs = require('node:fs'), path = require('node:path')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'early-timber-'))
+  const prior = process.env.BOT_REGISTRY
+  process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
+  t.after(() => {
+    if (prior === undefined) delete process.env.BOT_REGISTRY
+    else process.env.BOT_REGISTRY = prior
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const zone = { noDig: [{ x: -10, z: 0, r: 2 }] }
+  if (mode === 'zone') zone.workZone = { x: 0, z: 0, r: 12 }
+  fs.writeFileSync(path.join(dir, 'zone.json'), JSON.stringify(zone))
+  const r = await setup(t, {
+    build(s) {
+      buildOak(s, -10, 0)
+      s.fill(6, 64, -2, 6, 70, 2, 'stone')
+      if (mode !== 'alone') buildOak(s, 16, 0)
+      if (mode === 'limit') for (const z of [-5, 5]) buildOak(s, 18, z)
+      s.set(16, 64, 2, 'crafting_table')
+    }
+  })
+  const { S, bot, api, sim } = r
+  bot.findBlock = opts => {
+    const p = bot.findBlocks(opts)[0]
+    return p ? bot.blockAt(p) : null
+  }
+  api.statePath = f => path.join(dir, f)
+  api.profile = { get: () => ({ role: 'assistant', steps: ['wood', 'wooden-tools', 'scout'] }) }
+  bot.time.timeOfDay = 6000
+  bot.health = 20
+  sim.give('bread', 16)
+  if (mode === 'farm') api.treefarm = { naturalPolicy: () => ({ natural: false, why: 'reserve' }) }
+  const G = require('../brain/autopilot/goals')(S, {}, api, api.log)
+  t.after(() => G.dispose())
+  G.state.home = [0, 64, 0]
+  G.state.treeSeen = [[-10, 64, 0]]
+  require('../brain/autopilot/plan')(G, S, {}, api, api.log)
+  const scout = G.steps.find(s => s.id === 'scout')
+  assert.equal(scout.need(), false)
+  G.state.treeSeen = []
+  assert.equal(scout.need(), true)
+  G.state.treeSeen = [[-10, 64, 0]]
+  assert.equal(G.pick()?.id, 'wood')
+  return { ...r, G }
+}
+
+test('early timber behind stone with only a protected oak remembered', async t => {
+  const { S, G, bot, run, walks, dug, sim, logs } = await earlyTimber(t)
+  const { Recipe } = require('prismarine-recipe')(bot.registry)
+  S.resyncInventory = async () => {}
+  bot.inventory.count = id => S.count(bot.registry.items[id].name)
+  bot.recipesAll = id => Recipe.find(id, null)
+  bot.recipesFor = id => bot.recipesAll(id).filter(r => r.delta.every(d => d.count >= 0 || bot.inventory.count(d.id) >= -d.count))
+  bot.craft = async (recipe, times, table) => {
+    if (recipe.requiresTable) assert.equal(table?.name, 'crafting_table')
+    for (const d of recipe.delta) {
+      if (d.count > 0) sim.give(bot.registry.items[d.id].name, times * d.count)
+      else {
+        let left = -times * d.count
+        for (const i of S.items().filter(i => i.type === d.id)) {
+          const n = Math.min(i.count, left)
+          i.count -= n
+          left -= n
+        }
+        assert.equal(left, 0)
+      }
+    }
+  }
+  const result = await run(async () => {
+    await G.step()
+    assert.equal(S.logs(), 5)
+    assert.equal(G.pick()?.id, 'wooden-tools')
+    await G.step()
+  })
+  assert.deepEqual(logs.filter(l => /ERR/.test(l.tag)), [])
+  t.diagnostic(JSON.stringify({ walks: walks.length, distance: result.distXZ, remainingLogs: S.logs() }))
+  for (const tool of ['wooden_pickaxe', 'wooden_axe', 'wooden_sword']) assert.equal(S.count(tool), 1, tool)
+  assert.equal(G.pick(), null)
+  assert.deepEqual(walks.filter(w => !w.pickup).map(w => w.target), [[16, 64, 0]])
+  assert.ok(walks.every(w => w.escalate === false))
+  assert.ok(result.distXZ < 22)
+  assert.ok(dug.every(b => b.pos[0] >= 14 && /^oak_(log|leaves)$/.test(b.name)))
+})
+
+for (const mode of ['alone', 'zone', 'farm', 'banned', 'full', 'established', 'unreachable']) {
+  test('early timber respects cooldowns and stays put: ' + mode, async t => {
+    const { S, G, run, walks, dug, bot } = await earlyTimber(t, mode)
+    const targets = []
+    if (mode === 'established') G.state.farm = [[16, 64, 0]]
+    if (mode === 'unreachable') S.goto = async (goal, opts) => {
+      targets.push([goal.x, goal.y, goal.z, opts])
+      return { ok: false, err: 'no path' }
+    }
+    if (mode === 'full') bot.inventory.emptySlotCount = () => 1
+    if (mode === 'banned') S.ban('b16,64,0', 1800000)
+    const result = await run(async () => {
+      for (let i = 1; i <= 3; i++) {
+        assert.equal(G.pick()?.id, 'wood')
+        await G.step()
+        assert.equal(G.fails.wood, i)
+        assert.equal(G.pick(), null)
+        const wait = G.cool.wood - Date.now()
+        assert.ok(Math.abs(wait - i * 20000) < 200)
+        if (i < 3) await S.wait(wait + 50)
+      }
+    })
+    assert.equal(result.distXZ, 0)
+    assert.equal(walks.length + dug.length + S.logs(), 0)
+    if (mode === 'unreachable') assert.deepEqual(targets, [[16, 64, 0, { dig: false, ms: 45000, escalate: false }]])
+  })
+}
+
+test('early timber spends at most two fallback attempts across three hidden trunks', async t => {
+  const { S, G, run } = await earlyTimber(t, 'limit')
+  const targets = []
+  S.goto = async goal => {
+    targets.push([goal.x, goal.y, goal.z])
+    return { ok: false, err: 'no path' }
+  }
+  await run(() => G.step())
+  assert.equal(targets.length, 2)
+  await run(async () => {
+    await S.wait(G.cool.wood - Date.now() + 50)
+    await G.step()
+  })
+  assert.deepEqual(targets.sort(), [[16, 64, 0], [18, 64, -5], [18, 64, 5]])
+})
+
+test('early timber leaves field work and an already affordable pickaxe alone', async t => {
+  const { G, run, sim, walks, dug } = await earlyTimber(t)
+  G.projects = { inField: () => true }
+  assert.equal(G.pick(), null)
+  G.projects = null
+  sim.give('oak_log', 2)
+  await run(() => G.step())
+  assert.equal(G.pick()?.id, 'wooden-tools')
+  assert.equal(walks.length + dug.length, 0)
+})
+test('early timber avoids an approach to another owner’s remembered trunk', async t => {
+  const { G, bot, run, walks, dug } = await earlyTimber(t)
+  const prior = process.env.AUTOPILOT_WOOD_CHOICE
+  process.env.AUTOPILOT_WOOD_CHOICE = 'on'
+  t.after(() => {
+    if (prior === undefined) delete process.env.AUTOPILOT_WOOD_CHOICE
+    else process.env.AUTOPILOT_WOOD_CHOICE = prior
+  })
+  const { cellKey } = require('../brain/memory/world/ids')
+  const key = cellKey(bot.game?.dimension, new Vec3(16, 64, 0))
+  bot._memory = { world: { data: { cells: { [key]: { o: 'other' } } } } }
+  assert.equal(G.pick()?.id, 'wood')
+  await run(() => G.step())
+  assert.equal(walks.length, 0)
+  assert.equal(dug.length, 0)
+})
