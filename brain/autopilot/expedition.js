@@ -1,6 +1,7 @@
 // A shipment belongs to one iron mission. Only count new raw iron observed
 // during mining, then bound each subsequent receipt by what survived the trip.
 'use strict'
+const { HARD_AVOID } = require('../nav/blocks')
 const stages = ['prepare', 'descend', 'extract', 'return', 'deliver']
 function normalize(t) {
   if (!t || !stages.includes(t.stage)) return null
@@ -29,14 +30,45 @@ function route(G, S, LD, home) {
     const h = home(), p = pos(), feet = S.block(S.flo(p))
     return !!(h && S.bot.entity.onGround && p.y >= h.y - 1 && p.distanceTo(h) <= 8 && feet && feet.name !== 'ladder')
   }
-  async function walkHome() {
+  async function walkHome({ preparing = false } = {}) {
     const h = home()
     if (!h) return fail('missing home')
     if (!atHome()) {
       S.check()
       const ms = S.stepDeadline ? Math.min(90000, S.stepDeadline - Date.now() - 1000) : 90000
       if (ms < 1000) return fail('no walking time left')
-      await S.goto(new S.goals.GoalNear(h.x, h.y, h.z, 3), { dig: false, escalate: false, ms, maxMs: ms })
+      const local = preparing && pos().y < h.y - 1 && pos().distanceTo(h) <= 12
+      const goal = new S.goals.GoalNear(h.x, h.y, h.z, local ? 6 : 3)
+      const opts = { dig: false, escalate: false, ms, maxMs: ms }
+      if (local) {
+        // A stair can surface beside the shelter without reaching the bed.
+        // Keep the whole landing cell within eight blocks, never under the floor.
+        const near = goal.isEnd.bind(goal)
+        goal.isEnd = p => {
+          if (p.y < h.y - 1 || p.y > h.y + 1 || !near(p) || S.zoneRefuses(p)) return false
+          const q = S.v(p.x, p.y, p.z)
+          const feet = S.block(q), head = S.block(q.offset(0, 1, 0)), floor = S.block(q.offset(0, -1, 0))
+          return !!(feet && head && S.isAir(feet) && S.isAir(head) && S.solid(floor) &&
+            !HARD_AVOID.includes(floor.name))
+        }
+        // One ordinary walk. No same-height midpoint retry or ladder construction.
+        opts._closer = true
+        opts.noLadders = true
+      }
+      const end = Date.now() + ms
+      const walk = await S.goto(goal, opts)
+      if (local) {
+        S.check()
+        if (!walk.ok) return fail('no path back to home level')
+        // goal_reached can fire just before the last jump lands.
+        const until = Math.min(Date.now() + 500, end, S.stepDeadline || Infinity)
+        for (let i = 0; i < 10 && !S.bot.entity.onGround && Date.now() + 50 <= until; i++) {
+          S.check()
+          await S.wait(50)
+        }
+        S.check()
+        if (!goal.isEnd(S.flo(pos()))) return fail('no path back to home level')
+      }
     }
     return atHome() || fail('no path back to home level')
   }
