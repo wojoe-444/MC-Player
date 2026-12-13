@@ -37,7 +37,7 @@ The ordinary campaign inherits the switch and fingerprints it in the profile. No
 
 The fresh grove starts at tick 1000 with no walks. A starter pick before 1800 cannot switch. Once a pickaxe exists the starter need closes. Stock needs daytime and low reserves or a route demand. Farm policy, full bags, project guards, an approach within four blocks and a missing second visible column can all remove a comparison. Repeated travel to both still-standing trunks from the same vicinity is unlikely after harvesting. The timber picker and its recorder request forward walks only. Other map consumers still use the most sampled direction. Do not seed costs, refill trees, force steps or relax gates.
 
-Walk ages use wall time, including time spent waiting between runs. An hour-old checkpoint cannot provide a fresh walk at launch. Check that both candidate walks will still qualify 15 minutes from now before reserving time, then record their actual ages in both arms. Prefer hills for meaningful detours. See the [audit](WOOD-PROBE-AUDIT.md).
+Walk ages use wall time, including time spent waiting between runs. An hour-old checkpoint cannot provide a fresh walk at launch. Use the [read-only checkpoint screen](WOOD-PREFLIGHT.md) to check that both candidate walks can still qualify 15 minutes from now before reserving time, then record their actual ages in both arms. Prefer hills for meaningful detours. See the [audit](WOOD-PROBE-AUDIT.md).
 
 For an approved test, use an ordinary solo Ozo development campaign with a saved map. Prespecify its latest checkpoint and arm order before inspecting outcomes. Run these commands separately from the same commit and environment, replacing NAME and SEQ. Alternate order across campaigns.
 
