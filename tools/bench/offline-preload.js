@@ -63,6 +63,28 @@ function recordFirstCallback() {
     require('node:fs').appendFileSync('idle.log', `${new Date().toISOString()} lag startup ${process.pid} first-callback ${ms} ms ok\n`)
   } catch {}
 }
+// Keep save detail outside idle.log and its aggregate lag budget. Write time
+// includes waiting for the promise continuation, not just filesystem service.
+let slowSaves = 0
+process._offlineLightingSave = () => {
+  try {
+    if (slowSaves > 128) return
+    let since = process.hrtime.bigint(), phase = 'snapshot'
+    const ms = { snapshot: 0, write: 0, rename: 0 }
+    return next => {
+      try {
+        const now = process.hrtime.bigint()
+        ms[phase] = Math.floor(Number(now - since) / 1e6)
+        since = now
+        if (next === 'write' || next === 'rename') { phase = next; return }
+        if (Math.max(ms.snapshot, ms.write, ms.rename) < 1000 || slowSaves > 128) return
+        const row = ++slowSaves > 128 ? 'incomplete'
+          : `${new Date().toISOString()} ${process.pid} ${ms.snapshot} ${ms.write} ${ms.rename} ${phase} ${next}`
+        require('node:fs').appendFile('offline-lighting.log', row + '\n', () => {})
+      } catch {}
+    }
+  } catch {}
+}
 Module._load = function (request) {
   // Archived join.js versions treat port zero as the default public listener.
   if (request === 'prismarine-viewer' && process.env.VIEWER_PORT === '0') return {}

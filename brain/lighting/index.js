@@ -34,8 +34,8 @@ function register(api) {
   const overworld = () => String((bot.game && bot.game.dimension) || 'overworld').replace('minecraft:', '') === 'overworld'
   const blockAt = (p) => { try { return bot.blockAt(p) || null } catch { return null } }
 
-  // One deferred snapshot and at most one write. A save requested during I/O
-  // just flags a follow-up, which will serialize the latest map.
+  // Reserve the interval at snapshot time. Later samples stay dirty, but only
+  // forced saves or another elapsed interval queue a follow-up during I/O.
   let scheduled = null, writing = false, pending = false, stopped = false
   const tmp = file + '.' + randomUUID() + '.tmp'
   function snapshot() {
@@ -52,17 +52,24 @@ function register(api) {
     scheduled = null
     writing = true
     dirty = false
+    lastSave = api.now()
     let published = false
+    const timing = process._offlineLightingSave?.()
     try {
-      await fs.promises.writeFile(tmp, snapshot())
+      const json = snapshot()
+      timing?.('write')
+      await fs.promises.writeFile(tmp, json)
       // Reload calls stop synchronously and immediately re-reads the file.
       // Never leave a rename in flight across that boundary.
       if (!stopped) {
+        timing?.('rename')
         fs.renameSync(tmp, file)
         published = true
+        timing?.('ok')
         lastSave = api.now()
-      }
+      } else timing?.('stopped')
     } catch (e) {
+      timing?.('failed')
       dirty = true
       lastSave = -Infinity // retry on the next accepted sample, even after a forced save
       if (!stopped) log('state save failed: ' + e.message)
