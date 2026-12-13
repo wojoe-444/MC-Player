@@ -1,6 +1,6 @@
 # Review: #629 gameplay parity against parent 94e2394 (2026-12-13)
 
-This was an independent review sub-agent pass, based on code reading and two small serial fixtures. Nothing in production was changed. No server, bed, live state, held-out data or paid call was used, because an iron trial was running at the same time. The interleaved-search defect is already fixed on main (`test/nav.pathfinding.test.js`, "resuming interleaved searches"), so it is not repeated here.
+The initial review used code inspection and two synthetic fixtures. The follow-up added a third fixture and changed the planner. No server, bed, live state, held-out data or paid call was used, because an iron trial was running at the same time. The interleaved-search defect is already fixed on main (`test/nav.pathfinding.test.js`, "resuming interleaved searches"), so it is not repeated here.
 
 ## Finding: protection added during a dig search is ignored for the rest of that search
 
@@ -13,7 +13,9 @@ This was an independent review sub-agent pass, based on code reading and two sma
 
 **Impact:** for one search, the bot may plan to dig a block that the agreed rules protect: Walter's house shell, a recorded build or a farm or table cell. This can happen only when that state changes during the search. Blocks in `blocksCantBreak` (chests, beds, ladders, farmland and the like) are still checked on every call and are not affected. How often this happens in the field is **not measured**. It needs a protection change within a single 5 to 15 s search.
 
-**Suggested fix (not applied):** cache value 2 only when `mv.exclusionBreak` is still the stock prototype method, so any override disables it, or make the overriding module set a flag such as `_worldDependent`. Otherwise use value 1 and call `exclusionBreak` live, which costs one call per query. After the fix, change the pinned answer in the fixture to `false`.
+## Resolution
+
+The search now caches only the flow and falling-block checks. Every otherwise eligible break consults the current protection policy, including prototype overrides. Tests cover both granting and revoking permission during a search.
 
 ## Areas checked with no parity defect found
 
@@ -38,4 +40,4 @@ $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node --test test/review-629-established-cache.test.js test/nav.pathfinding.test.js
 ```
 
-At 15ae6c5, the original form of the first fixture fails (it expected `false`). Run in a detached worktree at 94e2394, the same assertion passes. Both files pass at this commit: 2 and 12 tests.
+At 15ae6c5, the original form of the first fixture fails (it expected `false`). Run in a detached worktree at 94e2394, the same assertion passes. The original review pinned the defect. Both changes of permission failed before the repair and pass after it.

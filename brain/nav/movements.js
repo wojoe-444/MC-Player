@@ -407,11 +407,6 @@ function configure(bot, mv, opts = {}) {
   })
 
   // ---- dig planning fast paths (safeToBreak & safeOrBreak) ----
-  const allBreakCallbacksWorldOnly = () => {
-    const arr = mv.exclusionAreasBreak
-    for (let i = 0; i < arr.length; i++) if (!arr[i]._worldDependent) return false
-    return true
-  }
   patch(mv, 'safeToBreak', (orig) => function (block) {
     if (!mv.canDig) return false
     if (!block || !block.type || mv.blocksCantBreak.has(block.type)) return false
@@ -420,7 +415,6 @@ function configure(bot, mv, opts = {}) {
     const p = block.position
     const s = computeScope.search
     const k = packRel(p.x, p.y, p.z, s.ax, s.ay, s.az)
-    const worldOnly = allBreakCallbacksWorldOnly()
     let staticOk = s.safeBreak.get(k)
     if (staticOk === undefined) {
       let ok = true
@@ -432,15 +426,13 @@ function configure(bot, mv, opts = {}) {
             mv.getBlock(p, 0, 0, 1).liquid) ok = false
       }
       if (ok && mv.dontMineUnderFallingBlock && mv.getBlock(p, 0, 1, 0).canFall) ok = false
-      if (ok && worldOnly) ok = mv.exclusionBreak(block) < 100
       if (s.safeBreak.size >= 120000) s.safeBreak.clear()
-      // Encode: 0 = fail, 1 = pass (flow/fall only), 2 = pass (including worldOnly exclusionBreak)
-      staticOk = ok ? (worldOnly ? 2 : 1) : 0
+      staticOk = ok
       s.safeBreak.set(k, staticOk)
     }
-    if (staticOk === 0) return false
-    if (staticOk === 2 && worldOnly) return true
-    return mv.exclusionBreak(block) < 100
+    // Only flow and falling-block checks are terrain facts. The autopilot
+    // can change protection without emitting a block update.
+    return staticOk && mv.exclusionBreak(block) < 100
   })
   patch(mv, 'safeOrBreak', (orig) => function (block, toBreak) {
     if (!computeScope) return orig.call(mv, block, toBreak)
