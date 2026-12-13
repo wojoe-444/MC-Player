@@ -88,3 +88,11 @@ After each arm the observed runner, server and clients exited, both
 listeners disappeared and the locks cleared. Raw output, runs and
 checkpoints remain private. One segment per arm cannot establish
 reliability, causality, restart durability or acceptance.
+
+## Did Ozo use the correction?
+
+A read-only check of the changed run found a second way for Ozo to learn the new block. Relative to Ozo's publication, Smeo published the correction at +4.608146 seconds. Ozo's first accepted copper sight at the public target came at +10.171528 seconds, 5.563382 seconds later. The observer recorded the running task as autopilot and confirmed a matching sight record. The final stored target was copper in changed and coal in enabled.
+
+The task label marks timing only. It cannot identify which routine requested the observation. The teaching code at this pin stops when it finds the reply and does not branch on its result. Correct final memory therefore cannot establish that the reply changed Ozo's behaviour.
+
+For a feedback experiment, keep the target occluded from Ozo until the decision and verify equal starting coal records across arms. Compare an authenticated correction with no reply, a confirmation and feedback disabled. Count a voluntary recheck separately from a successful direct observation. If Ozo independently sees the changed cell first, label the opportunity lost. A later mining choice needs a separate test because this field supplies no mining goal.
