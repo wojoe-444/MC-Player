@@ -240,9 +240,18 @@ module.exports = function makeSkills({ bot, api, log }) {
     let r
     if (nav) {
       let offAbort = null
-      if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { try { nav.nav.stop('aborted') } catch {} })
+      const ctx = S.ctx, deadline = S.stepDeadline
+      const isAborted = () => !!(ctx?.aborted || (deadline && Date.now() > deadline))
       try {
-        const res = await nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted: () => S.aborted() })
+        const walk = nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted })
+        const run = nav.reach.run?.goal === goal ? nav.reach.run : null
+        if (ctx?.onAbort) offAbort = ctx.onAbort(() => {
+          if (run ? nav.reach.run !== run || run.cancelled === 'replaced' : nav.nav?.current && nav.nav.current.goal !== goal) return
+          try { nav.nav.stop('aborted') } catch {}
+        })
+        const res = await walk
+        // A displaced walk must bypass stopMoving and the caller's fallback walks.
+        if (res.err === 'replaced' || run?.cancelled === 'replaced') throw Object.assign(new Error('navigation replaced'), { name: 'AbortError' })
         r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
       } finally { if (offAbort) try { offAbort() } catch {} }
     } else {

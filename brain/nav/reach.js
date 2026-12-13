@@ -105,7 +105,8 @@ class Breaches {
     const standable = (s) => { const f = bot.blockAt(s.offset(0, -1, 0)), a = bot.blockAt(s), h = bot.blockAt(s.offset(0, 1, 0)); return f && a && h && f.boundingBox === 'block' && !HAZARD.test(f.name) && a.boundingBox === 'empty' && h.boundingBox === 'empty' }
     for (const attempt of [0, 1]) {
       if (r.stopped(run)) return false
-      if (await r.placeAt(cell, item.name, { fromFarSide: u })) return true
+      if (await r.placeAt(cell, item.name, { fromFarSide: u, run })) return true
+      if (r.stopped(run)) return false
       // not placeable from here: walk to the far side (through the opening) and try again
       const s = spots.find(standable)
       if (!s || attempt) return false
@@ -127,7 +128,7 @@ class Breaches {
       let ok = false
       try { if (this.r.bot._keepOpen && this.r.bot._keepOpen(rec)) continue } catch {}
       try { ok = await this.sealOne(rec, run) } catch (e) { this.r.log('breach seal failed: ' + e.message) }
-      if (!ok && ++rec.tries < 3) keep.push(rec)
+      if (!ok && (this.r.stopped(run) || ++rec.tries < 3)) keep.push(rec)
     }
     this.left = keep
     if (keep.length) this.r.log(`breach: ${keep.length} block(s) still to put back`)
@@ -160,15 +161,30 @@ class Reach {
 
   // ---------- run bookkeeping ----------
   stopped(run) { return !run || run.cancelled || (run.isAborted && run.isAborted()) || this.run !== run }
-  cancel(why = 'stopped') { if (this.run) { this.run.cancelled = why; try { this.bot.clearControlStates() } catch { /* ignore */ } } }
+  // setMovements resets controls. Release dig mode at handoff, never in a stale continuation.
+  releaseDig(run) {
+    if (!run.digMode) return
+    run.digMode = false
+    this.nav.leaveDigMode()
+  }
+  cancel(why = 'stopped') {
+    const run = this.run
+    if (!run || run.cancelled) return
+    run.cancelled = why
+    this.releaseDig(run)
+    try { this.bot.clearControlStates() } catch { /* ignore */ }
+  }
   internal(fn) { this.internalSet++; try { return fn() } finally { this.internalSet-- } }
   // Somebody (stop, a routine, the chat) changed the pathfinder goal while we steer by hand: that is a stop or a new job.
-  onGoalUpdated() {
+  onGoalUpdated(goal) {
     const run = this.run
-    if (!run || this.phase !== 'manual' || this.internalSet) return
-    run.cancelled = 'goal changed'
+    if (!run || this.internalSet || (this.phase !== 'manual' && this.phase !== 'placing')) return
+    if (goal) run.cancelled = 'replaced'
+    else if (!run.cancelled) run.cancelled = 'goal changed'
+    this.releaseDig(run)
   }
   async ticks(n, run) {
+    if (run && this.stopped(run)) return
     await new Promise((res) => { let k = 0; const f = () => { if (++k >= n || (run && this.stopped(run))) { this.bot.removeListener('physicsTick', f); res() } }; this.bot.on('physicsTick', f) })
   }
 
@@ -247,8 +263,9 @@ class Reach {
     const t0 = this.t
     const secs = () => +(((this.t - t0) * 50) / 1000).toFixed(1)
     const label = opts.label || 'there'
-    if (this.run) this.run.cancelled = 'replaced'
-    const run = this.run = { id: ++this.seq, cancelled: false, isAborted: opts.isAborted || null, label }
+    if (this.run) this.cancel('replaced')
+    this.phase = null
+    const run = this.run = { id: ++this.seq, cancelled: false, isAborted: opts.isAborted || null, label, goal }
     try {
       let r = null
       if (!opts.startAtDig) r = await nav.gotoOnce(goal, opts)
@@ -267,6 +284,7 @@ class Reach {
       this.stats.escalations++
       this.log(`reach: "${label}" ${r ? 'failed (' + r.err + ')' : 'starts digging'}; escalating toward ${target.x},${target.y},${target.z}`)
       const res = await this.escalate(goal, target, run, opts)
+      if (this.stopped(run)) return { label, ok: false, secs: secs(), err: this.run !== run || run.cancelled === 'replaced' ? 'replaced' : 'aborted' }
       this.last = { label, ok: res.ok, err: res.err || null, via: res.via || null, secs: secs(), at: Date.now() }
       if (res.ok) this.stats.solved++; else if (!this.stopped(run)) this.stats.gaveUp++
       this.log(`reach: "${label}" ${res.ok ? 'arrived via ' + res.via : 'ended: ' + res.err} after ${secs()}s`)
@@ -282,6 +300,7 @@ class Reach {
     const start = this.t
     let best = this.dist(target), stall = 0, via = 'plan'
     nav.enterDigMode()
+    run.digMode = true
     const breaches = new Breaches({ reach: this })
     breaches.begin(); this.open.add(breaches)
     try {
@@ -314,9 +333,9 @@ class Reach {
       }
       return { ok: false, err: this.stopped(run) ? 'aborted' : 'out of time' }
     } finally {
-      this.phase = null
-      if (this.run === run) this.internal(() => { try { bot.pathfinder.setGoal(null) } catch { /* ignore */ } try { bot.clearControlStates() } catch { /* ignore */ } })     // not when a newer go-to already took over
-      nav.leaveDigMode()
+      if (this.run === run) this.phase = null
+      if (this.run === run && !run.cancelled) this.internal(() => { try { bot.pathfinder.setGoal(null) } catch { /* ignore */ } try { bot.clearControlStates() } catch { /* ignore */ } })     // not when a newer go-to already took over
+      this.releaseDig(run)
       try { await breaches.finish(run) } catch (e) { this.log('breach clean-up: ' + e.message) }
       this.open.delete(breaches)
       this.addPending(breaches.left || [])
@@ -340,6 +359,7 @@ class Reach {
     let fails = 0, did = 0
     while (did++ < steps && !this.stopped(run)) {
       await this.lethalPause(run)
+      if (this.stopped(run)) break
       if (this.satisfied(goal)) return { ok: true }
       const here = this.feet()
       const k = `${here.x},${here.y},${here.z}`
@@ -348,6 +368,7 @@ class Reach {
       const move = this.chooseMove(here, target, visits, fails)
       if (!move) { if (++fails > 4) return { ok: false, err: 'boxed in' }; await this.ticks(10, run); continue }
       const ok = await this.doMove(move, run)
+      if (this.stopped(run)) break
       if (ok) fails = 0; else { fails++; if (move.cell) this.banCell(move.cell) }
       if (fails > 6) return { ok: false, err: 'could not make the move' }
     }
@@ -428,6 +449,7 @@ class Reach {
     if (move.type === 'pillar') return this.pillar(run)
     if (move.type === 'down') return this.digDown(run)
     for (const d of move.doors) {
+      if (this.stopped(run)) return false
       const b = this.blk(d.x, d.y, d.z)
       if (b && B.isHandOpenable(b.name)) { const pr = b.getProperties ? b.getProperties() : {}; if (pr.open !== true) { try { await bot.activateBlock(b) } catch { /* try the next thing */ } await this.ticks(4, run) } }
     }
@@ -435,7 +457,7 @@ class Reach {
     if (move.place) {
       if (!(await this.ensureBlocks(1, run))) return false
       const it = this.scaffoldItem()
-      if (!it || !(await this.placeAt(new Vec3(move.place.x, move.place.y, move.place.z), it.name, {}))) return false
+      if (!it || !(await this.placeAt(new Vec3(move.place.x, move.place.y, move.place.z), it.name, { run }))) return false
       this.stats.placed++
     }
     return this.walkInto(move, run)
@@ -454,6 +476,7 @@ class Reach {
 
   // Dig one cell: the block must be diggable, in reach, and in view (when something else is in the way, that gets dug first).
   async digCell(c, run, depth = 0) {
+    if (this.stopped(run)) return false
     const bot = this.bot
     const b = this.blk(c.x, c.y, c.z)
     if (!b) return false
@@ -468,8 +491,10 @@ class Reach {
       return false
     }
     await this.equipFor(b)
+    if (this.stopped(run)) return false
     try {
       await bot.lookAt(new Vec3(c.x + 0.5, c.y + 0.5, c.z + 0.5), true)
+      if (this.stopped(run)) return false
       await bot.dig(b, true)
     } catch (e) { this.log(`dig ${b.name} at ${c.x},${c.y},${c.z}: ${e.message}`); return false }
     this.stats.dug++
@@ -479,7 +504,8 @@ class Reach {
   }
 
   // Put `itemName` into the empty cell, against any solid neighbour face that can be seen and reached.
-  async placeAt(cell, itemName, { fromFarSide = null } = {}) {
+  async placeAt(cell, itemName, { fromFarSide = null, run }) {
+    if (this.stopped(run)) return false
     const bot = this.bot
     const it = bot.inventory.items().find(i => i.name === itemName)
     if (!it) return false
@@ -500,15 +526,25 @@ class Reach {
     }
     if (!cands.length) return false
     cands.sort((a, b) => a.score - b.score)
+    const phase = this.phase
+    this.phase = 'placing'
     try {
       await bot.equip(it, 'hand')
       for (const c of cands.slice(0, 2)) {
-        try { await bot.lookAt(c.ref.position.offset(0.5 + c.face.x * 0.5, 0.5 + c.face.y * 0.5, 0.5 + c.face.z * 0.5), true); await bot.placeBlock(c.ref, c.face) } catch (e) { this.log(`place ${itemName} at ${cell.x},${cell.y},${cell.z}: ${e.message}`); continue }
-        await this.ticks(2)
+        if (this.stopped(run)) return false
+        try {
+          await bot.lookAt(c.ref.position.offset(0.5 + c.face.x * 0.5, 0.5 + c.face.y * 0.5, 0.5 + c.face.z * 0.5), true)
+          if (this.stopped(run)) return false
+          await bot.placeBlock(c.ref, c.face)
+        } catch (e) { this.log(`place ${itemName} at ${cell.x},${cell.y},${cell.z}: ${e.message}`); continue }
+        await this.ticks(2, run)
+        if (this.stopped(run)) return false
         const now = this.blk(cell.x, cell.y, cell.z)
         if (now && now.boundingBox !== 'empty') { if (fromFarSide) this.stats.sealed++; return true }
       }
-    } catch (e) { this.log('place failed: ' + e.message) }
+    } catch (e) { this.log('place failed: ' + e.message) } finally {
+      if (this.run === run) this.phase = phase
+    }
     return false
   }
 
@@ -533,6 +569,7 @@ class Reach {
   }
 
   async walkInto(move, run) {
+    if (this.stopped(run)) return false
     const bot = this.bot
     const { x, y, z } = move.cell
     const cx = x + 0.5, cz = z + 0.5
@@ -547,6 +584,7 @@ class Reach {
         // see): the hold ends here and the caller re-plans. Before, jump stayed held for the whole 70 ticks (6 jumps on the spot, work order flag-jumping)
         if (dh < best - 0.05) { best = dh; idle = 0 } else if (++idle > 20 && move.dy > 0) return false
         await bot.lookAt(new Vec3(cx, p.y + 1.62, cz), true)
+        if (this.stopped(run)) return false
         bot.setControlState('forward', true)
         bot.setControlState('sprint', false)
         bot.setControlState('jump', move.dy > 0 && dh < 1.6 && bot.entity.onGround)
@@ -554,7 +592,7 @@ class Reach {
       }
       const p = bot.entity.position
       return Math.hypot(cx - p.x, cz - p.z) < 0.8 && Math.abs(p.y - y) < 1.2
-    } finally { bot.clearControlStates() }
+    } finally { if (this.run === run && !run.cancelled) bot.clearControlStates() }
   }
 
   // Jump and place a block under the feet; repeat. Needs two free cells above the head.
@@ -562,6 +600,7 @@ class Reach {
     const bot = this.bot
     if (!(await this.ensureBlocks(1, run))) return false
     const f = this.feet()
+    if (this.stopped(run)) return false
     for (const dy of [1, 2]) { const c = { x: f.x, y: f.y + dy, z: f.z }; const b = this.blk(c.x, c.y, c.z); if (!b || this.isHazard(b)) return false; if (b.boundingBox !== 'empty' && !(await this.digCell(c, run))) return false }
     const it = this.scaffoldItem(); if (!it) return false
     const ref = this.blk(f.x, f.y - 1, f.z)
@@ -569,21 +608,31 @@ class Reach {
     // a torch (or grass, a flower) in the feet cell: the block cannot go there, so it goes first. The server refused the scaffold block
     // into a wall torch 30 times running in OzoGo444's shaft (08:09-08:10) and the climb stalled
     // the tool that drops it first, as digCell does (snow drops only with a shovel; the scaffold block in hand dug it with nothing: flag-cannot-harvest)
-    { const fb = this.blk(f.x, f.y, f.z); if (fb && fb.name !== 'air' && fb.name !== 'cave_air' && fb.boundingBox === 'empty' && !this.isHazard(fb) && !/water|lava/.test(fb.name)) { await this.equipFor(fb); try { await bot.dig(fb, true) } catch {} await this.ticks(4, run) } }
+    if (this.stopped(run)) return false
+    const fb = this.blk(f.x, f.y, f.z)
+    if (fb && fb.name !== 'air' && fb.name !== 'cave_air' && fb.boundingBox === 'empty' && !this.isHazard(fb) && !/water|lava/.test(fb.name)) {
+      await this.equipFor(fb)
+      if (this.stopped(run)) return false
+      try { await bot.dig(fb, true) } catch {}
+      await this.ticks(4, run)
+      if (this.stopped(run)) return false
+    }
     try {
       markPlacing(bot, 4000)
       // the one jump-and-place implementation (brain/motor): forced look, ground start, top-of-jump timing, a refusal costs one jump of up to 3, Held proof of the hand
       const eq = await motor.equip(bot, it)
+      if (this.stopped(run)) return false
       if (!eq.ok) { this.log('pillar: ' + eq.reason); return false }
       const r = await motor.jumpPlaceUnder(bot, {
         ref, feetY: f.y, held: eq.value, reequip: () => { markPlacing(bot, 4000); return motor.equip(bot, it) },   // another layer swapped a sword in mid-pillar (all 10 pillar_failing flags of 2026-11-10): take the block back, refuse if it will not come back
-         tick: () => this.ticks(1, run), stopped: () => this.stopped(run),
+        ownsControls: () => this.run === run && !run.cancelled,
+        tick: () => this.ticks(1, run), stopped: () => this.stopped(run),
         log: (s) => this.log(s)
       })
       if (r.ok) this.stats.placed++
       else if (r.by !== 'aborted') this.log('pillar refused: ' + JSON.stringify({ by: r.by, why: r.reason }))
       return r.ok
-    } catch (e) { this.log('pillar: ' + e.message); return false } finally { bot.clearControlStates() }
+    } catch (e) { this.log('pillar: ' + e.message); return false } finally { if (this.run === run && !run.cancelled) bot.clearControlStates() }
   }
 
   // Dig the block under the feet and drop one level, after checking there is something safe below that.
@@ -612,6 +661,7 @@ class Reach {
   async rebuildPending({ isAborted = null } = {}) {
     const list = this.pending.splice(0)
     if (!list.length) return 0
+    if (this.run) this.cancel('replaced')
     const run = this.run = { id: ++this.seq, cancelled: false, isAborted, label: 'rebuild' }
     const br = new Breaches({ reach: this, list })
     try { const left = await br.finish(run); this.addPending(br.left || []); return left } finally { if (this.run === run) this.run = null; this.persistBreaches() }

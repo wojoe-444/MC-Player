@@ -284,9 +284,15 @@ test('protected shelter approach suppresses even the ordinary exterior escalatio
   assert.ok(calls.length >= 4 && calls.every(c => c.opts.escalate === false))
 })
 
-for (const reason of ['cutoff', 'cancel']) test(reason + ' during equip leaves a late dig after ordinary home navigation stops', async t => {
+for (const reason of ['cutoff', 'cancel', 'deadline', 'replacement', 'replacement then abort']) test(reason + ' during equip prevents a late shelter dig', async t => {
   const { G, bot, nav, calls, drive, S } = await blocked(t)
   const events = []
+  const listeners = () => ['physicsTick', 'goal_updated', 'goal_reached', 'path_update', 'blockUpdate'].map(k => bot.listenerCount(k))
+  // The cached dig Movements installs a persistent block index on first use.
+  nav.enterDigMode()
+  nav.leaveDigMode()
+  const before = listeners()
+  const replacement = new goals.GoalBlock(10, 64, 10)
   const equip = bot.equip
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
@@ -299,7 +305,18 @@ for (const reason of ['cutoff', 'cancel']) test(reason + ' during equip leaves a
   }
   bot.equip = async (...args) => {
     await equip(...args)
-    if (reason === 'cutoff') {
+    await new Promise(resolve => setImmediate(resolve))
+    if (reason.startsWith('replacement')) {
+      bot.pathfinder.setGoal(replacement)
+      bot.setControlState('forward', true)
+      // The stale context can still notify its listener before equip settles.
+      if (reason === 'replacement then abort') {
+        S.ctx.aborted = true
+        cancel()
+      }
+    } else if (reason === 'deadline') {
+      now = S.stepDeadline + 1
+    } else if (reason === 'cutoff') {
       now = S.stepDeadline + 1
       nav.stop('cutoff')
     } else {
@@ -310,8 +327,15 @@ for (const reason of ['cutoff', 'cancel']) test(reason + ' during equip leaves a
   }
   // Record the attempted edit without changing terrain.
   bot.dig = async block => { events.push('dig ' + block.name) }
-  await assert.rejects(drive(G.enterShelter), { name: reason === 'cutoff' ? 'StepTimeout' : 'AbortError' })
-  assert.deepEqual(events, ['stopped', 'dig stone'])
+  await assert.rejects(drive(G.enterShelter), { name: ['cutoff', 'deadline'].includes(reason) ? 'StepTimeout' : 'AbortError' })
+  assert.deepEqual(events, ['stopped'])
+  assert.equal(cancel, null)
+  assert.equal(nav.current, null)
+  assert.equal(nav.reach.run, null)
+  assert.equal(nav.digDepth, 0)
+  assert.deepEqual(listeners(), before)
+  assert.equal(bot.getControlState('forward'), reason.startsWith('replacement'))
+  if (reason.startsWith('replacement')) assert.equal(bot.pathfinder.goal, replacement)
   assert.deepEqual(calls.map(c => c.opts.escalate), [false, true])
 })
 

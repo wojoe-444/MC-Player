@@ -149,3 +149,54 @@ test('lava is never walked into, dug beside, or bridged blindly: the bot goes ro
     assert.deepEqual(touched, [])
   } finally { r.close() }
 })
+
+for (const stage of ['tool failure', 'lookAt']) test('manual dig checks cancellation after ' + stage, async t => {
+  const { bot, nav, close } = await setup(sim => { flat(sim); sim.set(2, 64, 0, 'stone') })
+  t.after(close)
+  const reach = nav.reach
+  const run = reach.run = { cancelled: false }
+  const events = []
+  bot.pathfinder.bestHarvestTool = () => bot.inventory.items().find(i => i.name === 'iron_pickaxe')
+  bot.heldItem = null
+  bot.equip = async () => {
+    if (stage !== 'tool failure') return
+    await new Promise(resolve => setImmediate(resolve))
+    nav.stop()
+    events.push('stop')
+    throw new Error('tool unavailable')
+  }
+  bot.lookAt = async () => {
+    events.push('look')
+    await new Promise(resolve => setImmediate(resolve))
+    nav.stop()
+    events.push('stop')
+  }
+  bot.dig = async () => { events.push('dig') }
+  assert.equal(await reach.digCell({ x: 2, y: 64, z: 0 }, run), false)
+  assert.deepEqual(events, stage === 'tool failure' ? ['stop'] : ['look', 'stop'])
+})
+
+for (const stage of ['equip', 'lookAt', 'placeBlock']) test('breach repair interrupted during ' + stage + ' stays pending without another action', async t => {
+  const { bot, nav, close } = await setup(sim => { flat(sim); sim.set(3, 64, 0, 'stone') })
+  t.after(close)
+  const reach = nav.reach
+  const rec = { x: 2, y: 64, z: 0, name: 'cobblestone', from: { x: 0, y: 64, z: 0 }, tries: 2 }
+  reach.addPending([rec])
+  const events = []
+  for (const method of ['equip', 'lookAt', 'placeBlock']) {
+    bot[method] = async () => {
+      events.push(method)
+      if (stage !== method) return
+      await new Promise(resolve => setImmediate(resolve))
+      nav.stop()
+      if (method === 'placeBlock') throw new Error('placement refused')
+    }
+  }
+  nav.gotoOnce = async () => { events.push('walk'); return { ok: false } }
+  assert.equal(await reach.rebuildPending(), 1)
+  const methods = ['equip', 'lookAt', 'placeBlock']
+  assert.deepEqual(events, methods.slice(0, methods.indexOf(stage) + 1))
+  assert.equal(rec.tries, 2)
+  assert.deepEqual(reach.pending, [rec])
+  assert.equal(reach.run, null)
+})

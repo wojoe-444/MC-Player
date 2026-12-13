@@ -71,3 +71,16 @@ Verified offline with 140 passing tests.
 ~~~sh
 node --test --test-concurrency=1 test/iron-home-obstruction.test.js test/iron-home-preparation.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js
 ~~~
+
+## Follow-up to the late dig audit (3eef2f8, cherry-picked from d23837a)
+
+The iron hold, cooldowns, cargo policy and terrain permissions remain unchanged. The two original assertions recorded a stone dig after stop on the manual Reach path. They now require zero dig requests. Ordinary autopilot navigation passes the captured step deadline and context through its abort predicate. Reach checks the originating run again after tool preparation and aiming, before digging or placing. Interrupted repairs remain pending without consuming another retry. Dig movements are released at handoff because restoring movements clears controls.
+
+The sealed stair exercises the real navigator with a simulated bot. It covers deadline plus stop, deadline alone, context abort, a replacement goal, and a replacement followed by the old abort callback. It checks the resulting error, absence of further walks and digs, listener counts after warming the movement index, released dig mode, and the forward key and replacement goal. The ordinary simulated success still opens the stair and reaches the shaft gate. Separate tests interrupt manual digging on failed tool equip and aim, breach repair on equip, aim and a rejected placement, and pillar re-equipping while another owner holds jump.
+
+These checks cover new requests from the manual Reach code. An edit already passed to Mineflayer may still finish. The independent pathfinder equip callbacks and ladder construction are outside this fix. No global cutoff for terrain edits has been established. Keep the hold.
+
+~~~powershell
+$env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
+node --test --test-concurrency=1 test/iron-home-obstruction.test.js test/iron-home-preparation.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js test/nav.reach.test.js test/motor.test.js test/pickup-navigation.test.js test/fix-flag-jumping-step.test.js test/nav.ladder.test.js
+~~~
