@@ -5,11 +5,15 @@
 //   * writes are atomic (tmp + rename), debounced, and bounded (caps below); the memory is a cache of what was seen, so losing it costs time, never correctness
 'use strict'
 const fs = require('fs')
+const { randomUUID } = require('crypto')
 const path = require('path')
 const { safeName } = require('./ids')
 
 const VERSION = 1
 const KIND = 'world-memory'
+// A newer writer for the same file can cancel a timer or staged write without
+// waiting for filesystem callbacks. Each attempt owns a separate temporary file.
+const pending = new Map()
 const CAPS = { cells: 20000, containers: 500, hazards: 500, places: 300, legs: 400, trail: 4000, corrections: 100 }
 
 const blank = (world, player, t) => ({
@@ -23,6 +27,7 @@ function fileFor(dir, worldId, player) { return path.join(dir, 'world', safeName
 
 function openStore({ dir, world, player, now = Date.now, log = () => {}, saveDelayMs = 4000 }) {
   const file = fileFor(dir, world.id, player)
+  const key = path.resolve(file)
   const status = { file, loaded: 'new', readOnly: false, quarantined: null, saveErrors: 0, lastSavedAt: null }
   let data = null, dirty = false, timer = null
   const aside = (why) => {
@@ -42,25 +47,96 @@ function openStore({ dir, world, player, now = Date.now, log = () => {}, saveDel
   }
   if (!data) data = blank(world, player, now())
 
+  let writing = null, due = false, superseded = false
+  const tempFile = () => file + '.' + randomUUID() + '.tmp'
+  function cancel() {
+    if (timer) clearTimeout(timer)
+    timer = writing = null
+    dirty = due = superseded = false
+    pending.delete(key)
+  }
+  if (status.readOnly || status.quarantined) pending.get(key)?.()
+
+  function failed(e) {
+    // Keep a retry cancellable too: a replacement handle may save before
+    // this one gets another touch or is disposed.
+    pending.set(key, cancel)
+    dirty = true
+    status.saveErrors++
+    log('world memory save failed: ' + e.message)
+  }
   function save() {
     if (status.readOnly) return false
-    dirty = false
+    pending.get(key)?.()
+    let tmp
     try {
       data.updated = now()
       fs.mkdirSync(path.dirname(file), { recursive: true })
-      const tmp = file + '.tmp'
+      tmp = tempFile()
       fs.writeFileSync(tmp, JSON.stringify(data)); safeRename(tmp, file)
       status.lastSavedAt = data.updated
+      dirty = false
       return true
-    } catch (e) { status.saveErrors++; log('world memory save failed: ' + e.message); return false }
+    } catch (e) {
+      if (tmp) { try { fs.unlinkSync(tmp) } catch {} }
+      failed(e)
+      return false
+    }
+  }
+  async function routineSave() {
+    if (writing) { due = true; return }
+    const tmp = tempFile()
+    writing = tmp
+    let published = false
+    try {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true })
+      if (writing !== tmp) return
+      // This snapshot includes any touches during directory creation.
+      if (timer) clearTimeout(timer)
+      timer = null
+      due = false
+      data.updated = now()
+      dirty = false
+      await fs.promises.writeFile(tmp, JSON.stringify(data))
+      // No await between the freshness check and rename: dispose/reload
+      // must never race a rename already handed to the filesystem.
+      if (writing !== tmp) return
+      if (dirty) {
+        // If observations outpace two consecutive writes, checkpoint the
+        // latest state synchronously once instead of starving persistence.
+        if (superseded) save()
+        else superseded = true
+        return
+      }
+      safeRename(tmp, file)
+      superseded = false
+      published = true
+      status.lastSavedAt = data.updated
+    } catch (e) {
+      if (writing === tmp) failed(e)
+    } finally {
+      if (!published) fs.promises.unlink(tmp).catch(() => {})
+      if (writing === tmp) {
+        writing = null
+        if (due) { due = false; if (dirty) routineSave() }
+        if (!dirty && !timer && !writing) pending.delete(key)
+      }
+    }
   }
   function touch() {
+    if (status.readOnly) return
     dirty = true
-    if (timer || status.readOnly) return
-    timer = setTimeout(() => { timer = null; if (dirty) save() }, saveDelayMs)
+    if (timer || due) return
+    if (pending.get(key) !== cancel) {
+      pending.get(key)?.()
+      pending.set(key, cancel)
+    }
+    timer = setTimeout(() => { timer = null; routineSave() }, saveDelayMs)
     if (timer.unref) timer.unref()
   }
-  function dispose() { if (timer) clearTimeout(timer); timer = null; if (dirty) save() }
+  function dispose() {
+    if ((dirty || writing) && !save()) pending.delete(key)
+  }
   return { file, data, status, save, touch, dispose }
 }
 
