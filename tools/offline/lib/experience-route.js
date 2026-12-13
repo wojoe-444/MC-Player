@@ -257,7 +257,7 @@ async function shutdown(srv, monitor) {
   verifyStop(child, srv.log())
 }
 
-async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan, launch = S.start, run = play, guardMs = 30000,
+async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan, launch = S.start, onConnect, run = play, guardMs = 30000,
   prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = ctx.course?.seed ?? seed } = {}) {
   const { bedDir, build, modules, java, jar } = ctx
   checked(await preflight({ bedDir }))
@@ -309,6 +309,9 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
       levelType: 'minecraft\\:flat', generatorSettings, structures: false, seed: worldSeed, difficulty, minutes: 0, jarInPlace: true,
       bundlerDir: path.join(bedDir, 'bundler'), onChild(child) { monitor.server = own(child) } })
+    // A resumed study must freeze before synchronous workspace checks.
+    // Keep this inside the session so a failed command still tears down the server.
+    if (onConnect && !ctx.failure) await onConnect(srv.rcon, installed)
     monitor.check()
     result = await run(srv.rcon, installed, ctx, spec, monitor)
     monitor.check()

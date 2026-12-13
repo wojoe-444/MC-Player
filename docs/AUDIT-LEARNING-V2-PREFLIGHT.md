@@ -2,7 +2,13 @@
 
 **Reviewed revision:** main at `7180c25` (#558, `settled-base-learning-v2`). **Scope:** whether the v2 fixes for F1, F4 and F5 from [the earlier audit](AUDIT-SETTLEMENT-LEARNING.md) give probe evidence that can be interpreted, and what to check before `init`. **Method:** I read the harness (`learning.js`, `learning-trial.js`, `learning-bed.js`, `experience-route.js` session, `guard.js`, `bench/lib/server.js`) and the brain's daylight gates. Then I drove the real `R.session` and the real `learning-bed` `play()` against a model server clock in [`test/offline.audit-learning-v2.test.js`](../test/offline.audit-learning-v2.test.js). **Not done:** no server, bed, study `init`, live or held-out data, deployment or paid calls. Production code, existing tests and guides are unchanged. Nothing here measures how the bot plays.
 
-## Recommendation
+## Integration follow-up
+
+The same 1.35-second synthetic stall still disqualified a pair after #559 moved process scans into workers. Workspace checks can still block. On a saved learning world the first command after connection is now tick freeze, before the first post-launch workspace check. Ordinary route trials and fresh-world staging keep their existing order. The guard remains active. The model now implements the verified shutdown required by #559. V2 retains the original failure as a control with the hook disabled. V3 requires matched starts with the hook enabled.
+
+This cannot recover ticks elapsed before the connection opens. The 20-tick pair tolerance is unchanged. A guarded rehearsal and opportunity reporting remain outstanding. No study has been initialized.
+
+## Original recommendation
 
 **NO-GO for `init` on `7180c25`. GO once fix A lands, V3 passes and the rehearsal below passes. Fix B, or at least fix C, should land in the same pre-freeze change.**
 

@@ -169,11 +169,16 @@ async function play(rc, { bot, saved }, ctx, job, monitor, launch = start) {
   await cmd('save-all flush')
   return { trace, ticks, live, zero, clock: { saved: saved?.time ?? null, zero, day, daytime, frozen: zero + ticks }, seconds: (Date.now() - wall) / 1000 }
 }
+async function freezeResume(rc, installed) {
+  if (!installed.saved) return
+  const reply = await rc.cmd('tick freeze')
+  assert.match(reply, /frozen/i, 'could not freeze resumed world')
+}
 async function run(ctx, base, job, input, check) {
   const dir = file(base, 'scratch'), bot = file(dir, 'bot'), state = A.stateDirOf(bot)
   const before = input.world && crafted(input.world), prior = input.start.memoryFiles.length ? done(input.state) : []
   const result = await R.session(ctx, dir, job, {
-    prepare: (d, b, m) => install(d, b, m, input), run: play, check, difficulty: 'normal', worldSeed: T.policy.seed,
+    prepare: (d, b, m) => install(d, b, m, input), onConnect: freezeResume, run: play, check, difficulty: 'normal', worldSeed: T.policy.seed,
     // Runtime logs are allowed outside state. Verify every original code file.
     verify(installed) {
       const files = K.treeHash(ctx.build.dir, { exclude: [{ test: C.skipRel }] }).files
@@ -198,4 +203,4 @@ async function run(ctx, base, job, input, check) {
   return { ...result, crafted: before == null || after == null || after < before ? null : after - before,
     ideas: ideas && prior ? ideas.filter(id => !prior.includes(id)).length : null }
 }
-module.exports = { flags, environment, install, run, play, done }
+module.exports = { flags, environment, install, run, play, done, freezeResume }

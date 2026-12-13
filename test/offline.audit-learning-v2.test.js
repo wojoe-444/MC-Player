@@ -4,8 +4,7 @@
 // Evidence and interpretation: docs/AUDIT-LEARNING-V2-PREFLIGHT.md.
 //
 // * CONTROL   a falsification attempt that the current harness defeats. Must pass.
-// * GAP       a synthetic negative control the current harness wrongly accepts.
-//             Marked `todo`; it asserts the DESIRED behaviour and passes once fixed.
+// * REGRESSION   requires the learning resume hook to prevent drift.
 // * LIMIT     documents current behaviour a reader must know. Passes today.
 // * ANALYSIS  exact arithmetic over the frozen constants. Passes today.
 //
@@ -71,7 +70,7 @@ function fakeServer(events) {
 // synchronous harness work that a wall-clock timer schedules after the server
 // is up: learning.js check() walks the whole workspace every 30 s, and the
 // session guard runs a PowerShell process scan every 30 s.
-async function probeArm(t, arm, stallMs = 0, freezeOnConnect = false) {
+async function probeArm(t, arm, stallMs = 0, freezeOnConnect = true) {
   const root = fs.mkdtempSync(join(os.tmpdir(), 'learning-v2-audit-'))
   t.after(() => F.removeInside(os.tmpdir(), root))
   const code = join(root, 'code')
@@ -98,11 +97,16 @@ async function probeArm(t, arm, stallMs = 0, freezeOnConnect = false) {
       const child = Object.assign(new EventEmitter(), { pid: 1, exitCode: null, signalCode: null, kill() {} })
       onChild(child)
       server.start()
-      if (freezeOnConnect) await server.cmd('tick freeze')
       up = true
       events.push('server up')
-      return { rcon: { cmd: server.cmd, close() {} }, async stop() { child.exitCode = 0; child.emit('close') } }
+      const stop = () => { child.exitCode = 0; child.emit('close') }
+      return { rcon: { cmd: async c => {
+        if (c !== 'stop') return server.cmd(c)
+        stop()
+        return 'Stopping the server'
+      }, close() {} }, stop, log: () => '[Server thread/INFO]: Stopping server\nSaving players\nSaving worlds\nThreadedAnvilChunkStorage: All dimensions are saved' }
     },
+    onConnect: freezeOnConnect ? B.freezeResume : undefined,
     run: (rc, installed, ctx, spec, monitor) => B.play(rc, installed, ctx, spec, monitor, () => {}),
     check,
     verify: () => build.digest
@@ -136,27 +140,29 @@ test('CONTROL V1 two honest probe arms through the real session and play() are m
   assert.equal(curve.delta.efficiency, 0)
 })
 
-test('LIMIT V2 harness checks run after the server is up and before the first tick freeze', async t => {
-  const { events, result } = await probeArm(t, 'reset', SCAN_MS)
+test('LIMIT V2 without the resume hook harness checks run after the server is up and before the first tick freeze', async t => {
+  const { events, result } = await probeArm(t, 'reset', SCAN_MS, false)
   const first = events.indexOf('tick freeze')
   assert.deepEqual(events.slice(0, first + 1), ['server up', 'harness check', 'harness check', 'tick freeze'])
   // One process-scan-sized stall is charged to this arm's start clock.
   assert.ok(result.clock.zero - SAVED > T.policy.probeJitter, 'stall ticks ' + (result.clock.zero - SAVED))
 })
 
-test('GAP V3 one harness stall of a single guard scan in one arm decides probe eligibility',
-  { todo: 'wall-clock timers can run synchronous work between server-up and the first freeze; 1.35 s = 27 ticks > 20' }, async t => {
+test('REGRESSION V3 a synchronous harness stall does not disqualify the resumed pair', async t => {
     const retained = await probeArm(t, 'retained'), reset = await probeArm(t, 'reset', SCAN_MS)
     const curve = pairReport({ retained: asRow(retained), reset: asRow(reset) }).curves.find(c => c.kind === 'probe')
     const drift = [retained, reset].map(a => a.result.clock.zero - SAVED)
     assert.equal(curve.status, 'matched', 'start drift by arm ' + JSON.stringify(drift) + '; reset events ' + JSON.stringify(reset.events))
   })
 
-// Audit-only oracle for the proposed fix: the launcher freezes on RCON connect,
-// before control returns to any timer, stop check or resource walk.
-test('CONTROL V3b oracle: freezing on RCON connect makes the same stall harmless', async t => {
+test('CONTROL V3b freeze before the first workspace check and reject command failures', async t => {
+  await assert.rejects(B.freezeResume({ cmd: async () => 'Unknown command' }, { saved: {} }), /could not freeze/)
+  await B.freezeResume({ cmd: async () => assert.fail('new world should be staged first') }, {})
   const retained = await probeArm(t, 'retained', 0, true), reset = await probeArm(t, 'reset', SCAN_MS, true)
-  assert.deepEqual([retained, reset].map(a => a.result.clock.zero - SAVED), [0, 0])
+  for (const a of [retained, reset]) {
+    assert.deepEqual(a.events.slice(0, 3), ['server up', 'tick freeze', 'harness check'])
+    assert.ok(a.result.clock.zero - SAVED <= 2)
+  }
   assert.equal(pairReport({ retained: asRow(retained), reset: asRow(reset) }).curves.find(c => c.kind === 'probe').status, 'matched')
 })
 
