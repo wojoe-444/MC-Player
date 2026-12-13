@@ -840,12 +840,18 @@ function addressedToMe(t) {
 }
 // Two-way chat: player messages go to chat.log (watched by Claude); lines Claude appends to outbox.txt are said in game.
 const fs = require('fs')
+// Only reserve the offline roster names for the matching campaign client. They can be ordinary players on LAN.
+function offlineCampaignPeer(sender) {
+  if (process.env.BENCH_NAME !== bot.username || !process.env.BOT_WORLD_ID?.startsWith('campaign:')) return false
+  return (bot.username === 'OzoOffline' && sender === 'SmeoOffline') ||
+    (bot.username === 'SmeoOffline' && sender === 'OzoOffline')
+}
 bot.on('messagestr', m => {
   console.log('MSG', m)
   const g = /^<([^>]+)> (.*)$/.exec(m) || /^(\S+) whispers to you: (.*)$/.exec(m)
   // two bots share the world (Walter 2026-11-04): they never answer each other, and a request goes to the bot it names
   // ("ozo ...", "smeo ..."); one that names neither goes to the assistant (brain/state/role.json), the hillclimber ignores it
-  if (g && g[1] !== bot.username && !/^(OzoGo444|Smeo444)$/.test(g[1]) && addressedToMe(g[2])) {
+  if (g && g[1] !== bot.username && !/^(OzoGo444|Smeo444)$/.test(g[1]) && !offlineCampaignPeer(g[1]) && addressedToMe(g[2])) {
     fs.appendFileSync('chat.log', `${g[1]}: ${g[2]}\n`)
     logChatContext(g[1], g[2])
     lastChatAt = Date.now()
