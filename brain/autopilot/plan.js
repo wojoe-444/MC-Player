@@ -76,6 +76,15 @@ module.exports = function plan(G, S, M, api, log) {
 
   // ---------- steps ----------
   const torchFuel = () => cnt(/^(coal|charcoal)$/)
+  // A cancelled plank craft can leave 48 wood units (no refill due) but
+  // only eleven logs. Resume from that bag without converting another log.
+  const hasPreparedFuel = () => {
+    if (S.logs() !== 11 || S.inProjectField?.()) return false
+    const fuel = S.fuelPlan(3)
+    // Cancellation after the stick craft leaves only the two fuel planks.
+    const required = cnt('stick') >= 3 ? 2 : 4
+    return fuel?.have >= required && /_planks$/.test(fuel.name) && !/^(crimson|warped)_/.test(fuel.name)
+  }
   const logName = () => { const t = {}; for (const i of S.items()) if (LOG_RE.test(i.name)) t[i.name]   // (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09)
     = (t[i.name] || 0) + i.count; return Object.entries(t).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || null }
   // never go underground with a single pickaxe and no way to make another: that stranded the bot at y-22 with no tool and no wood (2026-11-03)
@@ -270,10 +279,29 @@ module.exports = function plan(G, S, M, api, log) {
       else st.noSleepUntil = Date.now() + 5 * 60000
       return true } },
 
-    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || (S.logs() >= 12 && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
+    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || ((S.logs() >= 12 || hasPreparedFuel()) && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
       if (!torchFuel()) {
         const ln = logName(); if (!ln) return false
-        if (S.logs() < 12) return false          // keep a wood reserve: the last logs are the next pickaxe, not torches (it stranded itself with none)
+        if (S.logs() < 12 && !hasPreparedFuel()) return false
+        // At the wood-stock threshold, one log gives two planks for three
+        // charcoal and two for sticks. Make sticks before the furnace can
+        // take a spare plank. Leave project inventory to its normal budget.
+        if (S.logs() === 12 && cnt('torch') < 20 && S.count(ln) >= 4 && /_(log|wood)$/.test(ln) && !S.inProjectField?.()) {
+          const planks = ln.replace(/^stripped_/, '').replace(/_(log|wood)$/, '_planks')
+          const fuel = S.fuelPlan(3)
+          if (fuel && (LOG_RE.test(fuel.name) || (fuel.name === planks && fuel.have === 1))) {
+            S.check()
+            const target = cnt(planks) + 4
+            await S.craft(planks, target, { noTable: true, onHandOnly: true })
+            S.check()
+          }
+        }
+        if (hasPreparedFuel() && cnt('stick') < 3) {
+          S.check()
+          await S.craft('stick', 3, { noTable: true, onHandOnly: true })
+          S.check()
+          if (cnt('stick') < 3) return false
+        }
         // the wood reserve counts all logs: 8 oak + 4 birch gave count(oak) - 8 = 0 to smelt and the step failed every minute (torches failed x10)
         // Budget the whole bag. A log can be input or fuel, never both.
         // One extra log makes up to eight sticks for the six torch batches.
@@ -286,7 +314,7 @@ module.exports = function plan(G, S, M, api, log) {
           if (S.logs() >= reserve + batch + burn &&
               (fuel.name !== ln || S.count(ln) >= batch + burn)) break
         }
-        if (!batch) return false
+        if (batch <= 0) return false
         const got = await S.smelt(ln, batch, { minLogsAfterSmelt: 8 + (cnt('stick') < batch ? 1 : 0) })
         note('charcoal from ' + ln + ': ' + got)
       }
