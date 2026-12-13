@@ -28,7 +28,8 @@ const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
 //     When connections cannot be read, a join.js older than JOIN_LIVE_SEC counts (when in doubt, up).
 const JOIN_LIVE_SEC = 120
 function classify(processes, { bedDir = '' } = {}) {
-  const mine = norm(bedDir), reasons = []
+  // Require a path separator so a sibling like bed-live cannot be ignored.
+  const mine = bedDir ? norm(bedDir).replace(/\\$/, '') + '\\' : '', reasons = []
   for (const p of processes || []) {
     const name = String(p.name || '').toLowerCase(), cmd = String(p.cmd || ''), lc = norm(cmd)
     if (/^javaw?(\.exe)?$/.test(name)) {
@@ -66,8 +67,8 @@ function readProcesses(onFailure, bedDir) {
     if (r.error || r.status !== 0) return failed(r)
     return r.stdout.split('\n').filter(Boolean).map(l => { const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); return m ? { pid: +m[1], name: path.basename(m[2]), cmd: m[3] } : null }).filter(Boolean)
   }
-  // Only worldUp knows which rows classify will ignore. Require a directory
-  // separator beyond its substring check. Restrict folding to ASCII so that
+  // Only worldUp knows which rows classify will ignore. Match the same
+  // directory boundary. Restrict folding to ASCII so that
   // PowerShell and JS agree, and never interpolate arbitrary paths as code.
   const mine = typeof bedDir === 'string' ? bedDir.replace(/\//g, '\\') : ''
   const outside = /^[A-Za-z]:\\[A-Za-z0-9_. \\-]+$/.test(mine)

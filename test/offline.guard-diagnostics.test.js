@@ -112,10 +112,11 @@ test('Windows bed filter agrees with full classification and keeps independent l
   const bedDir = 'C:/test bed'
   const full = g.classify(g.listProcesses(), { bedDir })
   assert.deepEqual(Array.from(full.reasons), [
-    'live bot playing (join.js pid 3)', 'live bot playing (join.js pid 6)',
+    'live bot playing (join.js pid 3)', 'live bot playing (join.js pid 4)',
+    'live bot playing (join.js pid 5)', 'live bot playing (join.js pid 6)',
     'live bot playing (join.js pid 8)', 'Minecraft client running (pid 9)'
   ])
   assert.deepEqual(g.worldUp({ bedDir }), full)
-  // Prefix siblings still get queried, even though classify ignores them.
+  // Prefix siblings are queried and classified as live.
   assert.deepEqual(calls, [[1, 2, 3, 4, 5, 6, 7, 8, 12], [3, 4, 5, 6, 7, 8, 12]])
 })
