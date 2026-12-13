@@ -21,6 +21,11 @@ module.exports = function plan(G, S, M, api, log) {
   const cnt = (re) => S.count(re)
   M.st = st                                                       // mining.js keeps seen spawners in the plan state
   const cobbleRe = /^(cobblestone|cobbled_deepslate)$/
+  const usablePick = it => it.name.endsWith('_pickaxe') && rankOf(it.name) <= 4 &&
+    (bot.registry?.items?.[it.type]?.maxDurability ?? it.maxDurability) - (it.durabilityUsed ?? 0) >= 3
+  const usablePicks = () => S.items().filter(usablePick).length
+  // A single craft batch uses one recipe, so two partial stacks of different materials cannot be pooled.
+  const stoneBatches = () => Math.floor(Math.max(cnt('cobblestone'), cnt('cobbled_deepslate')) / 3)
   const IRONKIT = require('./ironkit')
   const ids = (re) => FS.blockIds(bot, re)
   const findBlocks = (o) => FS.findBlocks(bot, o)
@@ -284,8 +289,6 @@ module.exports = function plan(G, S, M, api, log) {
       if (!chests.length) return false
       const tools = [/_pickaxe$|_sword$|_axe$|^shield$/, 9]
       const want = [[cobbleRe, 48], [/_log$/, 16], [/_planks$/, 8], [/^stick$/, 8], [/^torch$/, 64], [/^(coal|charcoal)$/, 32], [/^(bread|dried_kelp|cooked_[a-z_]+|baked_potato|apple|sweet_berries|carrot)$/, 32], tools, [/^crafting_table$/, 1], [/^furnace$/, 1], [/_sapling$/, 8], [/^(raw_iron|iron_ingot)$/, 64], [/^dirt$/, 16], [/^(string|fishing_rod)$/, 8]]
-      const usablePick = it => it.name.endsWith('_pickaxe') && rankOf(it.name) <= 4 &&
-        (bot.registry?.items?.[it.type]?.maxDurability ?? it.maxDurability) - (it.durabilityUsed ?? 0) >= 3
       let took = 0
       for (const cp of chests) {
         S.check()
@@ -354,7 +357,7 @@ module.exports = function plan(G, S, M, api, log) {
     // and the picker ran the step again and again (the same fault as wooden-tools and stone-tools in goals.js)
     { id: 'tool-kit', budget: 240000, need: () => {
       // the run crafts a table first when the bag has none (four planks), then the pickaxe; a stone pickaxe with no table in the bag is made at a remembered or known table
-      const kitUnits = S.logs() * 4 + S.planks(), kitTable = S.has('crafting_table') ? 0 : 4, kitSticks = S.count('stick') >= 2 ? 0 : 2, kitCobble = cnt(cobbleRe) >= 3
+      const kitUnits = S.logs() * 4 + S.planks(), kitTable = S.has('crafting_table') ? 0 : 4, kitSticks = S.count('stick') >= 2 ? 0 : 2, kitCobble = stoneBatches() > 0
       const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && ((st.tables || []).length > 0 || !!knownTable(48)))
       // the iron kit (ironkit.js) counts a log as eight sticks and a plank as two, but its craft needs a table (four planks when none is in the bag,
       // remembered or known) and the sticks as planks: two planks make four sticks. Due only when the planks cover the table and those sticks.
@@ -363,7 +366,7 @@ module.exports = function plan(G, S, M, api, log) {
         const kitStickWood = (n) => 2 * Math.ceil(Math.max(0, n - S.count('stick')) / 4)
         return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
       }
-      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (S.count(/^(stone|iron|diamond)_pickaxe$/) < 2 && kitCobble && S.logs() + S.planks() + S.count('stick') >= 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
+      return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (kitCobble && !route.trip()?.cargo && usablePicks() < 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
       const tbl = S.tableNear(4.5)
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
@@ -373,12 +376,18 @@ module.exports = function plan(G, S, M, api, log) {
         if (target) { const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, escalate: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok) }
       }
       if (!S.has('crafting_table')) await S.craft('crafting_table', 1)
-      if (cnt(cobbleRe) >= 3) await S.craft('stone_pickaxe', Math.min(2, S.count('stone_pickaxe') + Math.floor(cnt(cobbleRe) / 3)))
-      else if (tier('pickaxe') < 1) await S.craft('wooden_pickaxe', 1)
+      // Craft takes an inventory total. Worn stone picks count toward that total but cannot fill a spare slot.
+      const before = usablePicks()
+      const sticks = S.count('stick') + 4 * Math.floor((S.logs() * 4 + S.planks()) / 2)
+      const make = Math.min(Math.max(0, 2 - before), stoneBatches(), Math.floor(sticks / 2))
+      if (make) await S.craft('stone_pickaxe', S.count('stone_pickaxe') + make)
+      else if (!stoneBatches() && tier('pickaxe') < 1) await S.craft('wooden_pickaxe', 1)
+      // Check the bag before any iron craft can hide a missing stone pick.
+      const replaced = !make || usablePicks() >= before + make
       // the iron pickaxe and the ladders: the bag held the ingots and sticks for 14 h and no step made them (brain/autopilot/ironkit.js)
       if (IRONKIT.wants(S)) { if (!tbl && S.has('crafting_table') === false) await S.craft('crafting_table', 1); await IRONKIT.make(S, note) }
       note(`tool-kit: pickaxes ${S.count(/_pickaxe$/)}, table in bag ${S.has('crafting_table')}`)
-      return tier('pickaxe') >= 1 && !IRONKIT.wants(S) } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
+      return replaced && tier('pickaxe') >= 1 && !IRONKIT.wants(S) } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
 
     // ---- wood stock: logs feed charcoal -> torches -> the mine. With no logs the whole chain stopped and the bot wandered (and drowned exploring). ----
     { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && (route.needsWood() || S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4)), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
