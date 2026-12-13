@@ -17,10 +17,7 @@ const sameItems = (a, b, kaLen, kbLen) => {
 function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfig = {}, rules = {}, now = Date.now, log = () => {} }) {
   const never = new Set(rules.neverTakeItems || ['lava_bucket'])
   const roleRules = rules.furnaceChestRules || {}
-  const roleBlockSets = {}
-  for (const [role, r] of Object.entries(roleRules)) {
-    if (Array.isArray(r)) roleBlockSets[role] = new Set(r)
-  }
+  const blockedItems = role => Array.isArray(roleRules[role]) ? roleRules[role] : null
 
   // key -> role of the furnace-station chests (fuel / input / output). A double chest has two halves, so a chest next to a
   // configured one on the same level counts as the same chest.
@@ -51,8 +48,8 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
     if (never.has(item)) return false
     if (!role) return true
     if (roleRules[role] === 'all') return false
-    const set = roleBlockSets[role]
-    return !(set && set.has(item))
+    const blocked = blockedItems(role)
+    return !(blocked && blocked.includes(item))
   }
   function allowed(pos, item) {
     if (never.has(item) || isReserved(pos)) return false
@@ -88,13 +85,11 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
     for (const e of out.values()) {
       const len = Object.keys(e.items).length
       const { x, y, z } = e.pos
-      let twin = false
-      if (len > 0) {
-        const n1 = byCoord.get(`${x + 1},${y},${z}`)
-        const n2 = n1 && sameItems(n1.items, e.items, n1.len, len) ? true : (() => { const a = byCoord.get(`${x - 1},${y},${z}`); return !!a && sameItems(a.items, e.items, a.len, len) })()
-        const n3 = n2 || (() => { const a = byCoord.get(`${x},${y},${z + 1}`); return !!a && sameItems(a.items, e.items, a.len, len) })()
-        twin = n3 || (() => { const a = byCoord.get(`${x},${y},${z - 1}`); return !!a && sameItems(a.items, e.items, a.len, len) })()
+      const matches = (nx, nz) => {
+        const neighbor = byCoord.get(`${nx},${y},${nz}`)
+        return neighbor && sameItems(neighbor.items, e.items, neighbor.len, len)
       }
+      const twin = len && (matches(x + 1, z) || matches(x - 1, z) || matches(x, z + 1) || matches(x, z - 1))
       if (!twin) {
         keep.push(e)
         byCoord.set(`${x},${y},${z}`, { items: e.items, len })
@@ -119,12 +114,12 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
       if (reserved && reserved.has(coordKey)) continue
       const role = stationRoles.get(coordKey) || null
       if (role && roleRules[role] === 'all') continue
-      const blocked = role ? roleBlockSets[role] : null
+      const blocked = role ? blockedItems(role) : null
       const items = e.items
       for (const name in items) {
         if (!Object.prototype.hasOwnProperty.call(items, name)) continue
         const it = byName[name]
-        if (!it || never.has(name) || (blocked && blocked.has(name))) continue
+        if (!it || never.has(name) || (blocked && blocked.includes(name))) continue
         m.set(it.id, (m.get(it.id) || 0) + items[name])
       }
     }
@@ -149,12 +144,12 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
       if (reserved && reserved.has(coordKey)) continue
       const role = stationRoles.get(coordKey) || null
       if (role && roleRules[role] === 'all') continue
-      const blocked = role ? roleBlockSets[role] : null
+      const blocked = role ? blockedItems(role) : null
       const items = new Map()
       const raw = e.items
       for (const name in raw) {
         if (!Object.prototype.hasOwnProperty.call(raw, name)) continue
-        if (!never.has(name) && !(blocked && blocked.has(name))) items.set(name, raw[name])
+        if (!never.has(name) && !(blocked && blocked.includes(name))) items.set(name, raw[name])
       }
       pool.push({ e, items, d: from.distanceTo(e.pos), used: false })
     }

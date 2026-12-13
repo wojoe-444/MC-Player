@@ -45,7 +45,7 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
     }
   }
 
-  // Per-call filtered recipe list cache and stack-independent failed-subgoal memo (scoped to this planCraft call only).
+  // Per-call filtered recipe list cache and path-specific failed-subgoal memo (scoped to this planCraft call only).
   const recCache = new Map()
   const getRecipes = (name) => {
     let rs = recCache.get(name)
@@ -57,34 +57,37 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
   }
   const failMemo = new Map()
 
-  // take(name, n, depth, stack) -> { ok, missing, table, used, minLoop }.
+  // take(name, n, depth, stack) -> { ok, missing, table, used }.
   // On ok: true, `inv` holds the updated ledger. On ok: false, `inv` is rolled back to its entry state.
   // used = how many units of what the bag really holds this attempt spends: of two equally short attempts the one that uses what is in the bag is the one worth reporting.
   function take(name, n, depth, stack) {
-    if (over) return { ok: true, missing: [], table: false, used: 0, minLoop: Infinity }
-    if (++nodes > MAX_NODES) { over = true; return { ok: true, missing: [], table: false, used: 0, minLoop: Infinity } }
+    if (over) return { ok: true, missing: [], table: false, used: 0 }
+    if (++nodes > MAX_NODES) { over = true; return { ok: true, missing: [], table: false, used: 0 } }
     const hold = inv[name] || 0
     if (hold >= n) {
       setInv(name, hold - n)
-      return { ok: true, missing: [], table: false, used: n, minLoop: Infinity }
+      return { ok: true, missing: [], table: false, used: n }
     }
     const short = n - hold
     // an item already being made higher up (iron_ingot <- iron_block <- 9 iron_ingot) is a loop, not a source: it counts as short, and the attempt that needs it is the worst one
-    const loopDepth = stack.get(name)
-    if (loopDepth !== undefined) return { ok: false, missing: [{ name, count: short, loop: true }], table: false, used: hold, minLoop: loopDepth }
+    if (stack.has(name)) return { ok: false, missing: [{ name, count: short, loop: true }], table: false, used: hold }
     const rs = depth >= MAX_DEPTH ? [] : getRecipes(name)
-    if (!rs.length) return { ok: false, missing: [{ name, count: short }], table: false, used: hold, minLoop: Infinity }
+    if (!rs.length) return { ok: false, missing: [{ name, count: short }], table: false, used: hold }
 
-    const mKey = `${stateId}|${depth}|${n}|${name}`
+    // A path that did not encounter a loop can still loop under a different ancestor.
+    const mKey = JSON.stringify([stateId, depth, n, name, ...stack.keys()])
     const cached = failMemo.get(mKey)
-    if (cached !== undefined) return cached
+    if (cached && nodes + cached.cost <= MAX_NODES) {
+      nodes += cached.cost // keep the same fail-open boundary as a full traversal
+      return cached.out
+    }
+    const startNodes = nodes
 
     const entryMark = uLen
     if (hold > 0) setInv(name, 0)
     const baseMark = uLen
-    const myDepth = stack.size + 1
-    let best = null, minLoop = Infinity
-    stack.set(name, myDepth)
+    let best = null
+    stack.add(name)
     for (let ri = 0; ri < rs.length; ri++) {
       const r = rs[ri]
       const per = Math.max(1, r.result && r.result.count || 1), times = Math.ceil(short / per)
@@ -95,7 +98,6 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
         const ing = ings[ii]
         const sub = take(ing.name, ing.count * times, depth + 1, stack)
         used += sub.used
-        if (sub.minLoop < minLoop) minLoop = sub.minLoop
         if (!sub.ok) {
           ok = false
           const sm = sub.missing
@@ -112,7 +114,7 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
         stack.delete(name)
         const leftover = times * per - short
         if (leftover > 0) setInv(name, (inv[name] || 0) + leftover)
-        return { ok: true, missing: [], table: needTable, used, minLoop: Infinity }
+        return { ok: true, missing: [], table: needTable, used }
       }
       rollback(baseMark)
       let total = 0, common = 0
@@ -126,17 +128,17 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
     rollback(entryMark)
     // every way to make it needs the thing itself (a compress/decompress loop), or there was none: then the item is the raw material that is short
     const out = !best
-      ? { ok: false, missing: [{ name, count: short }], table: false, used: hold, minLoop: minLoop < myDepth ? minLoop : Infinity }
-      : { ok: false, missing: best.miss, table: best.table, used: best.used, minLoop: minLoop < myDepth ? minLoop : Infinity }
-    if (!over && minLoop >= myDepth) failMemo.set(mKey, out)
+      ? { ok: false, missing: [{ name, count: short }], table: false, used: hold }
+      : { ok: false, missing: best.miss, table: best.table, used: best.used }
+    if (!over) failMemo.set(mKey, { out, cost: nodes - startNodes })
     return out
   }
 
-  let res = take(item, count, 0, new Map())
+  let res = take(item, count, 0, new Set())
   let needsTable = !!res.table
   // a recipe that needs a table, and no table at hand: the table is one more thing to make (4 planks); the plan asks for it once
   if (res.ok && needsTable && !tableOk) {
-    const t = take('crafting_table', 1, 1, new Map())
+    const t = take('crafting_table', 1, 1, new Set())
     if (!t.ok) res = { ok: false, missing: t.missing, table: true }
   }
   if (!res.ok && !over) {

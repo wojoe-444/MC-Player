@@ -13,16 +13,6 @@ const DEFAULTS = { maxDepth: 3, budget: 6000 }
 const DEFAULT_FORBIDDEN = ['lava_bucket', 'water_bucket', 'milk_bucket', 'powder_snow_bucket']
 // when nothing separates the variants (all ingredients missing), report the ordinary one: oak before cherry, cobblestone before blackstone
 const WOODS = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'bamboo', 'crimson', 'warped', 'cobblestone', 'cobbled_deepslate', 'blackstone']
-const WOOD_RANK_BY_REG = new WeakMap()
-
-function getWoodRanks(registry) {
-  let ranks = WOOD_RANK_BY_REG.get(registry)
-  if (!ranks) {
-    ranks = new Map()
-    WOOD_RANK_BY_REG.set(registry, ranks)
-  }
-  return ranks
-}
 
 function createPlanContext(opts) {
   const { registry, recipesOf } = opts
@@ -33,7 +23,7 @@ function createPlanContext(opts) {
     const id = idOf(forbList[i])
     if (id != null) forbidden.add(id)
   }
-  const woodRanks = getWoodRanks(registry)
+  const woodRanks = new Map()
   const inputsCache = new Map()
   const prefCache = new Map()
   const decompressCache = new Map()

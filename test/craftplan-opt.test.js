@@ -99,13 +99,7 @@ test('craftplan: exact decision parity with reference across ordinary mining/cra
         for (const allowTable of [true, false]) {
           const ref = refPlanCraft({ item, count: 1, have, recipesOf, tableOk, allowTable })
           const opt = planCraft({ item, count: 1, have, recipesOf, tableOk, allowTable })
-          // If reference did not hit MAX_NODES, optimized must match bit-for-bit on decision fields
-          if (!ref.unknown) {
-            assert.deepEqual(stripNodes(opt), stripNodes(ref), `mismatch for ${item} tableOk=${tableOk} allowTable=${allowTable} bag=${JSON.stringify(have)}`)
-          } else {
-            // If reference hit MAX_NODES and failed open, optimized either matches unknown or finds exact answer
-            assert.equal(typeof opt.ok, 'boolean')
-          }
+          assert.deepEqual(opt, ref, `mismatch for ${item} tableOk=${tableOk} allowTable=${allowTable} bag=${JSON.stringify(have)}`)
         }
       }
     }
@@ -152,4 +146,12 @@ test('craftplan: caller have object is never mutated, dynamic recipesOf is live,
   const run = planCraft({ item: 'x', count: 1, have: {}, recipesOf: (n) => n.length > 6 ? [] : loop(n), tableOk: true })
   assert.equal(run.ok, true)
   assert.equal(run.unknown, true)
+})
+
+test('memoized failures consume the same search budget as repeated branches', () => {
+  const recipe = name => ({ ingredients: [{ name, count: 1 }] })
+  const repeated = Array(2100).fill(recipe('sub'))
+  const opts = { item: 'root', recipesOf: name => name === 'root' ? repeated : name === 'sub' ? [recipe('raw')] : [] }
+  assert.deepEqual(planCraft(opts), refPlanCraft(opts))
+  assert.equal(planCraft(opts).unknown, true)
 })

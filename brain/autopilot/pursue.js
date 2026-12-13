@@ -19,17 +19,12 @@ const SOURCES = {
   sugar_cane: { plant: /^sugar_cane$/ }, wheat: { plant: /^wheat$/ }
 }
 const SMELT = { iron_ingot: 'raw_iron', gold_ingot: 'raw_gold' }
-const PARSED_RECIPES_BY_MC = new WeakMap()
 
 function getParsedRecipes(mc, name) {
-  let byName = PARSED_RECIPES_BY_MC.get(mc)
-  if (!byName) { byName = new Map(); PARSED_RECIPES_BY_MC.set(mc, byName) }
-  let parsed = byName.get(name)
-  if (parsed !== undefined) return parsed
   const it = mc.itemsByName[name]
   const rs = it ? mc.recipes[it.id] : null
-  if (!rs || !rs.length) { byName.set(name, null); return null }
-  parsed = new Array(rs.length)
+  if (!rs || !rs.length) return null
+  const parsed = new Array(rs.length)
   for (let ri = 0; ri < rs.length; ri++) {
     const r = rs[ri]
     const m = {}
@@ -43,7 +38,6 @@ function getParsedRecipes(mc, name) {
     if (r.ingredients) for (let j = 0; j < r.ingredients.length; j++) add(r.ingredients[j])
     parsed[ri] = { m, keys: Object.keys(m), out: (r.result && r.result.count) || 1 }
   }
-  byName.set(name, parsed)
   return parsed
 }
 
@@ -141,11 +135,16 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
     const r = recipeOf(name, countCache); return !!r && Object.keys(r.m).length > 0 && Object.keys(r.m).every(k => canSource(k, depth + 1, countCache))
   }
   if (PJ && PJ.bind) PJ.bind({ supports: (item) => canSource(item) })
-  function current() { const pj = PJ ? PJ.pursueGoal() : null; if (pj) return { name: pj[0], n: pj[1], project: true }; for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
+  function current(pj = PJ ? PJ.pursueGoal() : null) { if (pj) return { name: pj[0], n: pj[1], project: true }; for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
 
   // the pickaxe each tool tier needs (SOURCES[..].tool): a goal blocked by tier pursues that pickaxe first
   const TIER_PICK = { 2: 'stone_pickaxe', 3: 'iron_pickaxe', 4: 'diamond_pickaxe' }
-  const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need: () => helpers.daylightOk() && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && !!current(), run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
+  function need() {
+    // Even shadow projects refresh their graph and record offers on each poll.
+    const pj = PJ ? PJ.pursueGoal() : null
+    return helpers.daylightOk() && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && !!current(pj)
+  }
+  const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
   async function work(goal, depth) {
     if (!goal) { why('no goal left to pursue'); return false }
     if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth && !goal.project) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }

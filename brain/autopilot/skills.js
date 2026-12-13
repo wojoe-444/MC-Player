@@ -113,7 +113,10 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.passable = (b) => !!b && b.boundingBox === 'empty' && !S.isLiquid(b)
   S.solid = (b) => !!b && b.boundingBox === 'block' && !S.isLiquid(b)
   S.eye = () => los.eyeOf(bot)
-  S.canSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
+  const defaultCanSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
+  S.canSee = defaultCanSee
+  // Only the stock sight check treats a voxel position exactly like its Block.
+  S.sightDefReader = () => S.canSee === defaultCanSee ? los.fastDefReader(bot) : null
   const exposedWith = (p, defAt) => {
     for (let i = 0; i < SIX.length; i++) {
       const off = SIX[i]

@@ -139,10 +139,11 @@ test('chests: live index updates, live reserved-set revocation, and empty double
       '10,64,0': { items: { iron_ingot: 8 }, at: 1 }
     }))
     const reserved = new Set()
+    const output = ['bucket']
     const chests = chestsMod.create({
       dir, overlayFile,
       furnaceConfig: { stations: [{ units: [{ fuel: [20, 64, 0], output: [25, 64, 0] }] }] },
-      rules: { neverTakeItems: ['lava_bucket'], furnaceChestRules: { fuel: 'all', output: ['bucket'] }, reserved: () => reserved }
+      rules: { neverTakeItems: ['lava_bucket'], furnaceChestRules: { fuel: 'all', output }, reserved: () => reserved }
     })
 
     // Double chest deduped; empty adjacent chests both kept (matching Object.keys(e.items).length guard)
@@ -168,12 +169,14 @@ test('chests: live index updates, live reserved-set revocation, and empty double
     assert.equal(chests.allowed(new Vec3(21, 64, 0), 'coal'), false)
     assert.equal(chests.allowed(new Vec3(26, 64, 0), 'bucket'), false)
     assert.equal(chests.allowed(new Vec3(26, 64, 0), 'glass'), true)
+    output.push('glass')
+    assert.equal(chests.allowed(new Vec3(26, 64, 0), 'glass'), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('recipebook: packet updates and direct Map mutations keep index synchronized', () => {
+test('recipebook: packet updates and direct Map mutations stay visible', () => {
   const client = new EventEmitter()
   const bot = { _client: client }
   const book = createRecipeBook(bot)
@@ -203,6 +206,16 @@ test('recipebook: packet updates and direct Map mutations keep index synchronize
     data: { result: { type: 'item', data: idOf('stick') }, width: 1, height: 2, ingredients: [{ type: 'item', data: plankId }] }
   })
   assert.deepEqual(book.find(stickRec), { id: 20, shaped: true, width: 1, height: 2, score: 2 })
+
+  const display = book.map.get(20).data
+  display.ingredients[0].data = idOf('stone')
+  assert.equal(book.find(stickRec).id, 10)
+  display.ingredients[0].data = plankId
+  display.result.data = idOf('stone')
+  assert.equal(book.find(stickRec).id, 10)
+  display.result.data = idOf('stick')
+  assert.equal(book.find(stickRec).id, 20)
+  assert.equal(book.map.set, Map.prototype.set)
 
   // Remove exact display via packet — falls back to tag display
   client.emit('recipe_book_remove', { recipeIds: [20] })

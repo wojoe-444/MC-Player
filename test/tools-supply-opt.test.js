@@ -69,6 +69,11 @@ test('mining/tools: single-pass choose, canHarvest, needTier, and shortage react
   assert.equal(tools.choose(blk('iron_ore')), stonePick, 'lowest capable tier for iron ore')
   assert.equal(tools.choose(blk('deepslate_diamond_ore')), ironPick, 'iron pick for diamond ore')
   assert.equal(tools.shortage(miningCfg.ores.diamond), null)
+  const oldTier = miningCfg.ores.iron.tier
+  try {
+    miningCfg.ores.iron.tier = 2
+    assert.equal(tools.choose(blk('iron_ore')), ironPick)
+  } finally { miningCfg.ores.iron.tier = oldTier }
 
   // Wear down iron pickaxe below minOreUses -> shortage triggers immediately
   ironPick.durabilityUsed = mcData.items[ironPick.type].maxDurability - 10
@@ -174,16 +179,18 @@ test('pursue: need() short-circuits before reading goals.json and observes live 
       toolTier: (k) => k === 'pickaxe' && bag.stone_pickaxe ? 2 : 0,
       foodPoints: () => (bag.bread || 0) * 5
     }
-    let supports = null
+    let supports = null, polls = 0
     const step = makePursue({ state: {}, cool: {}, note: () => {}, save: () => {} }, S, {}, { statePath: (f) => path.join(tmp, f) }, () => {}, {
       forward: null,
-      projects: { pursueGoal: () => null, bind: (o) => { supports = o.supports } },
+      projects: { pursueGoal: () => { polls++; return null }, bind: (o) => { supports = o.supports } },
       daylightOk: () => day
     })
     assert.equal(step.need(), false, 'night short-circuits false')
+    assert.equal(polls, 1, 'project refresh still runs at night')
     day = true
     assert.equal(step.need(), true, 'daytime with goal in goals.json returns true')
 
+    assert.equal(polls, 2, 'one project refresh per poll')
     // Live edit of goals.json on disk takes effect immediately (no stale cache)
     fs.writeFileSync(goalsFile, JSON.stringify([]))
     assert.equal(step.need(), false, 'emptied goals.json observed immediately')
@@ -192,6 +199,17 @@ test('pursue: need() short-circuits before reading goals.json and observes live 
 
     assert.equal(supports('enchanting_table'), true)
     assert.equal(supports('bedrock'), false)
+    const id = mcData.itemsByName.bedrock.id
+    const old = mcData.recipes[id]
+    try {
+      mcData.recipes[id] = [{ ingredients: [mcData.itemsByName.diamond.id] }]
+      assert.equal(supports('bedrock'), true)
+      mcData.recipes[id][0].ingredients[0] = id
+      assert.equal(supports('bedrock'), false)
+    } finally {
+      if (old === undefined) delete mcData.recipes[id]
+      else mcData.recipes[id] = old
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

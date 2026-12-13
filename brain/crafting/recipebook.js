@@ -35,58 +35,13 @@ function slotItems(d) {
   }
 }
 
-const MAP_VER = Symbol('recipeBookVersion')
-
-function trackMap(map) {
-  if (map[MAP_VER] !== undefined) return true
-  try {
-    map[MAP_VER] = 0
-    const origSet = map.set, origDel = map.delete, origClear = map.clear
-    map.set = function (k, v) { map[MAP_VER]++; return origSet.call(this, k, v) }
-    map.delete = function (k) { const r = origDel.call(this, k); if (r) map[MAP_VER]++; return r }
-    map.clear = function () { if (this.size) map[MAP_VER]++; return origClear.call(this) }
-    return true
-  } catch {
-    return false
-  }
-}
-
 function createRecipeBook(bot) {
   const map = bot._recipeBook instanceof Map ? bot._recipeBook : (bot._recipeBook = new Map())
-  const tracked = trackMap(map)
   const client = bot._client
   if (client && typeof client.on === 'function' && !bot._recipeBookListening) {
     bot._recipeBookListening = true
     client.on('recipe_book_add', (p) => { if (p.replace) map.clear(); for (const e of p.entries || []) if (e && e.recipe) map.set(e.recipe.displayId, e.recipe.display) })
     client.on('recipe_book_remove', (p) => { for (const id of p.recipeIds || []) map.delete(id) })
-  }
-
-  let indexedVer = -1
-  let byResult = null
-  function ensureIndex() {
-    if (!tracked) return null
-    const ver = map[MAP_VER]
-    if (byResult && indexedVer === ver) return byResult
-    byResult = new Map()
-    for (const [id, disp] of map) {
-      if (!disp || (disp.type !== 'crafting_shaped' && disp.type !== 'crafting_shapeless')) continue
-      const d = disp.data || {}
-      const resId = slotItem(d.result)
-      if (resId == null) continue
-      const shaped = disp.type === 'crafting_shaped'
-      let any = false
-      const have = new Set()
-      for (const ing of d.ingredients || []) {
-        const s = slotItems(ing)
-        if (s === 'any') any = true
-        else for (let i = 0; i < s.length; i++) have.add(s[i])
-      }
-      let bucket = byResult.get(resId)
-      if (!bucket) byResult.set(resId, (bucket = []))
-      bucket.push({ id, shaped, width: d.width || null, height: d.height || null, any, have, score: any ? 1 : 2 })
-    }
-    indexedVer = ver
-    return byResult
   }
 
   function find(recipe) {
@@ -101,27 +56,7 @@ function createRecipeBook(bot) {
       for (let i = 0; i < shapeH; i++) if (recipe.inShape[i].length > w) w = recipe.inShape[i].length
       shapeW = w
     }
-    const idx = ensureIndex()
-    if (idx) {
-      const bucket = idx.get(recipe.result.id)
-      if (!bucket) return null
-      let best = null
-      for (let i = 0; i < bucket.length; i++) {
-        const e = bucket[i]
-        if (e.shaped !== isShaped) continue
-        if (isShaped && (e.width !== shapeW || e.height !== shapeH)) continue
-        if (!e.any) {
-          let ok = true
-          for (let j = 0; j < needIds.length; j++) if (!e.have.has(needIds[j])) { ok = false; break }
-          if (!ok) continue
-        }
-        if (!best || e.score > best.score) {
-          best = { id: e.id, shaped: e.shaped, width: e.width, height: e.height, score: e.score }
-          if (e.score === 2) break
-        }
-      }
-      return best
-    }
+    // Displays and their nested ingredients can change in place. Scan the live book.
     let best = null
     for (const [id, disp] of map) {
       if (!disp || (disp.type !== 'crafting_shaped' && disp.type !== 'crafting_shapeless')) continue
@@ -137,7 +72,8 @@ function createRecipeBook(bot) {
       for (let j = 0; j < needIds.length; j++) if (!have.has(needIds[j]) && !any) { ok = false; break }
       if (!ok) continue
       const score = any ? 1 : 2     // a display that names the very items wins over one that only has tags
-      if (!best || score > best.score) best = { id, shaped, width: d.width || null, height: d.height || null, score }
+      if (score === 2) return { id, shaped, width: d.width || null, height: d.height || null, score }
+      if (!best) best = { id, shaped, width: d.width || null, height: d.height || null, score }
     }
     return best
   }

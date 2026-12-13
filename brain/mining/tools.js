@@ -5,9 +5,6 @@ const SHOVEL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mud|clay|grave
 const EMPTY_ARR = Object.freeze([])
 const EMPTY_OBJ = Object.freeze({})
 
-const BLOCK_TIER = new Map()
-for (const o of Object.values(cfg.ores)) for (const name of o.blocks) if (!BLOCK_TIER.has(name)) BLOCK_TIER.set(name, o.tier)
-
 module.exports = function makeTools({ bot, limits, log = () => {} }) {
   const reg = bot.registry
   const durLeft = (it) => { const max = reg.items[it.type] && reg.items[it.type].maxDurability; return max ? max - (it.durabilityUsed || 0) : 999 }
@@ -42,7 +39,14 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
   }
 
   // minimum pickaxe tier for a block (ores in config; everything else any pickaxe)
-  const needTier = (b) => BLOCK_TIER.get(b.name) || 0
+  function needTier(b) {
+    for (const key in cfg.ores) {
+      if (!Object.hasOwn(cfg.ores, key)) continue
+      const ore = cfg.ores[key]
+      if (ore.blocks.includes(b.name)) return ore.tier
+    }
+    return 0
+  }
   const canHarvest = (b) => {
     const req = needTier(b)
     const items = bot.inventory.items()
