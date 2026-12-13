@@ -73,6 +73,7 @@ function register(api) {
     if (dist > cfg.directMax) {
       const r = await route.travel({ nav, bot, goals: api.goals, map: step.dim === 0 && dimOf(bot) === 0 ? getMap() : null, log, isAborted },
         step.to, { legLen: cfg.legLen })
+      if (route.interrupted(r.err)) return r
       if (!r.ok) log(`long route to ${label} ended (${r.err}); going on by escalating go-to`)
     }
     const t = step.to
@@ -135,15 +136,22 @@ function register(api) {
   let watching = null
   function unwatch() { if (watching) { bot.removeListener('physicsTick', watching); watching = null } }
 
+  // Scheduler marks ctx aborted before calling the hook. A safety goal or a
+  // successor walk can already own movement while the old task settles.
+  function abortWalk() {
+    if (nav.owner?.request.isAborted?.()) nav.stop('aborted')
+  }
+
   function submitTrip(t) {
     trip = t
     return api.scheduler.submit({
       name: 'nav', key: 'nav', replace: true, priority: api.PRIORITY.CHAT, onUserStop: 'cancel', state: {},
-      abort: () => nav.stop('aborted'),
+      abort: abortWalk,
       async run(ctx) {
         ctx.progress(t.label)
+        const generation = nav.generation
         await api.safehand.ensureSafeForMove().catch(() => {})
-        const r = await runTrip(ctx, t)
+        const r = generation === nav.generation ? await runTrip(ctx, t) : { ok: false, err: 'replaced' }
         if (r.handoff) return { status: 'done' }
         const secs = Math.round((api.now() - t.startedAt) / 1000)
         trip = null
@@ -256,7 +264,7 @@ function register(api) {
   api.commands.add({
     name: 'nav-tidy', help: 'close the doors', risk: 'low', match: /\b(close|shut)\b.*\bdoors?\b.*\b(behind|left open|you opened)\b|^(close|shut) (the )?(doors?|gates?)$/,
     run() {
-      api.scheduler.submit({ name: 'nav-tidy', priority: api.PRIORITY.CHAT, onUserStop: 'cancel', abort: () => nav.stop('aborted'), async run(ctx) {
+      api.scheduler.submit({ name: 'nav-tidy', priority: api.PRIORITY.CHAT, onUserStop: 'cancel', abort: abortWalk, async run(ctx) {
         const left = await nav.tidy({ isAborted: () => ctx.aborted })
         api.say(left ? `${left} door(s) still open.` : 'No doors left open.')
       } })
@@ -280,7 +288,7 @@ function register(api) {
     const state = { goal, label, dynamic, queued: false }
     const task = api.scheduler.submit({
       name: 'nav', key: 'nav', replace: true, priority: api.PRIORITY.CHAT, onUserStop: 'cancel', state,
-      abort: () => nav.stop('aborted'),
+      abort: abortWalk,
       async run(ctx) {
         const { goal: g, label: l, dynamic: dyn } = ctx.state
         if (ctx.state.queued && !ctx.resumed) { ctx.state.queued = false; if (!dyn) api.say('On my way.') }

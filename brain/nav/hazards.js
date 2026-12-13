@@ -89,7 +89,8 @@ class HazardGuard {
     const report = this.t - this.lastReport > 200
     if (report) this.lastReport = this.t
     this.onHazard({ kind: danger, pos: p.clone(), exit, report })
-    if (bot.pathfinder) bot.pathfinder.setGoal(null)
+    this.pausing = true
+    try { bot.pathfinder?.setGoal(null) } finally { this.pausing = false }
     this.escape = { left: 60, exit }
   }
 
