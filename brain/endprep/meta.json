@@ -1,0 +1,16 @@
+{
+  "name": "endprep",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in End expedition prep for a human: finds the stronghold with eyes of ender, walks the route from the pickup chest to the End portal and back without digging, and stages the agreed End kit in the pickup chest from the shared warehouse. No dragon combat.",
+  "requires": [
+    "autopilot",
+    "charcoal",
+    "warehouse",
+    "nav"
+  ],
+  "provides": [
+    "endprep"
+  ],
+  "claims": []
+}

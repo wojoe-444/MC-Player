@@ -203,7 +203,21 @@
     "A bounded played run (runs and minutes stated) on observed, unsupplied Nether stock (for example quartz the bot or a person mined in the same run), to separate production from moving supplied cargo."
    ]
   },
-  { "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "planned", "unlocks": ["civ-33"] },
+  {
+   "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "provisional",
+   "requires": ["civ-13", "civ-23"], "unlocks": ["civ-33"],
+   "assumptions": [
+    "An eye of ender flies straight at the stronghold for at most 12 blocks, its bearing reads to within the test's 0.6 degree noise, and an eye that flies under 6 blocks came down within about 8 blocks of its target; the throw's entity events are simulated.",
+    "Walter names the pickup chest and a block of the portal room, and the access to the portal already exists or is his to make: the bot walks plainly and never digs a way in.",
+    "Walking either arrives or fails where a test says (a stand-in for nav places the bot); the warehouse is a stocked fixture; a chest slot holds 64; fetch and store move items between chest and bag."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/endprep.test.js", "at": "2026-12-13", "result": "pass", "summary": "triangulation within its claimed uncertainty under bearing noise; route verified only by a round trip with frames seen in line of sight, and no-access, no-portal, one-way, low health and food each stop and report; kit sized to the empty frames, staged above the reserve, read back, picked up and replaced with only the gap; stale route or short eyes not ready; End, kit and warehouse holds each release only their own; chat module over real fetch, store and line-of-sight skills; no attack, dig, place or portal-use call; breaking each rule fails a test" }],
+   "remaining": [
+    "A played run that throws real eyes at a real stronghold, measuring the bearing error and the came-down threshold, and picks the eyes up again.",
+    "A real long walk from the settlement to a real portal room and back (chunk loading, night, mobs, silverfish, the stronghold's corridors), with the frames read in play.",
+    "A kit staged from observed, unsupplied warehouse stock, picked up by the human, who then fights the dragon."
+   ]
+  },
   { "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "planned", "unlocks": [] }
  ]
 }

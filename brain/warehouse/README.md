@@ -28,7 +28,7 @@ under the board's exclusive lock (`brain/board/store.js` `acquire`: a lock of a 
 
 ## Other jobs on the same book
 
-The expedition kit job (`brain/kits`, CIV-23) draws on the same warehouse chests and book through `runRestock`. Its requests are named `kit:ITEM`; each
+The expedition kit job (`brain/kits`, CIV-23) draws on the same warehouse chests and book through `runRestock`. Its requests are named `kit:ITEM`, while End kits use `end:ITEM` and coordination uses `coord:`; each
 job's restart releases only its own held reservations (`ownsHold`). The trade order job (`brain/supply`, CIV-30) takes emeralds from the same chests
 and book to pay villagers; its requests are named `trade:ITEM`, and the warehouse job keeps those too. `put`, `spread` and `giveBack` are exported for it. `keepBag(item)` names the bot's own items of a kind (its food stack, restart fuel):
 a delivery or a return never hands those over, and carried items the bag no longer holds above them are booked as lost.

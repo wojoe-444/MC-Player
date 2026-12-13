@@ -22,7 +22,8 @@ request to that read and includes queueing, walking and any failed tries in betw
 
 - **Warehouse reserve and other consumers.** Reservations go through the shared warehouse book (`bot-shared/warehouse-book.json`). `warehouse keep ITEM N`
   holds for kits too, and so does every other consumer's reservation. Kit reservations are named `kit:ITEM`; a kit restart releases only those, and the
-  warehouse job releases only its own.
+  warehouse job releases only its own. Another job that packs through `runKit` passes its own `holdPrefix` (the End expedition kit of
+  `brain/endprep` uses `end:`), so neither job releases the other's holds.
 - **The bot's own bag.** Whatever the bag holds of a kit item when the run starts (minus what it already carries for the kit) is the bot's own: its food
   stack, its restart charcoal. It is never delivered or returned as warehouse stock. If the bot eats carried food on the way, the shortfall is booked
   as lost and fetched again, not made up from its own food.

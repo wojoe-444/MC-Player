@@ -114,7 +114,7 @@ module.exports = function register(api) {
     book
   }
 }
-function ownsWarehouseHold(hold) { return !/^(kit|coord|trade):/.test(hold.request || '') }
+function ownsWarehouseHold(hold) { return !/^(kit|end|coord|trade):/.test(hold.request || '') }
 module.exports.ownsWarehouseHold = ownsWarehouseHold
 module.exports.meta = require('./meta.json')
 module.exports.BOOK = BOOK
