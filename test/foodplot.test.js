@@ -112,6 +112,17 @@ test('only its own cells: other crops, torches, a stone floor and dark cells are
   clean(r)
 })
 
+test('plot corners must fit and carrot permission cannot authorize digging the water hole', async () => {
+  const restricted = rig({ rules: { workZone: { x: 4, z: 4, r: 5 } } })
+  assert.equal(restricted.engine.define(ZONE).ok, false)
+  const rules = { noDig: [{ x: 4, z: 4, r: 0.5 }], allow: [{ x0: 0, x1: 8, y0: 60, y1: 61, z0: 0, z1: 8, blocks: '^carrots$' }] }
+  const plot = rig({ soil: 'dirt', inv: { carrot: 100, iron_hoe: 1, water_bucket: 1 }, rules })
+  assert.equal(plot.engine.define(ZONE).ok, true)
+  await run(plot)
+  assert.equal(name(plot.bot, 4, 60, 4), 'dirt')
+  assert.equal(plot.bot.count('water_bucket'), 1)
+})
+
 test('agreed zones: a noDig circle keeps carrots off its cells unless an allow box names carrots; a plot outside the work zone is refused', async () => {
   const rules = { workZone: { x: 0, z: 0, r: 100 }, noDig: [{ x: 0, z: 0, r: 2.5 }] }
   const r = rig({ soil: 'dirt', inv: { carrot: 100, iron_hoe: 1, water_bucket: 1 }, config: { startCells: 80 }, rules })

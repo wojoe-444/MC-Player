@@ -1,0 +1,13 @@
+{
+  "name": "charcoal",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in charcoal processing: stocked logs into one furnace, net charcoal into an output chest, restart fuel kept, stop at a target.",
+  "requires": [
+    "autopilot"
+  ],
+  "provides": [
+    "charcoal"
+  ],
+  "claims": []
+}

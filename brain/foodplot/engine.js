@@ -194,9 +194,12 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     guard(ctx, sum)
     if (!(await stepBeside(ctx, { x: wx, z: wz }))) return (waterStatus = 'unreachable')
     if (soft) {
+      await safehand.stow()
+      guard(ctx, sum)
       const cell = at(wx, wy, wz)
+      if (!cell || cell.name !== b.name || P.noDigAt(rulesFn(), wx, wy, wz, cell.name)) return (waterStatus = 'blocked')
       if (!los.canSee(cell)) return (waterStatus = 'nosight')
-      try { await safehand.stow(); await bot.dig(cell, true) } catch (e) { log(`water hole: ${e.message}`) }
+      try { await bot.dig(cell, true) } catch (error) { log(`water hole: ${error.message}`) }
       sum.actions++
       await ctx.sleep(C.dropWaitMs)
       const hole = at(wx, wy, wz)
@@ -322,6 +325,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       actions: 0, needs: new Set(), capped: null, expandedTo: null, expandWhy: null, chestFull: false, fetched: false, capacity: 0, counts: {} }
     rulesCache = rulesFn()
     try {
+      if (P.outsideWorkZone(rulesCache, zone())) return { status: 'done' }
       await safehand.stow()
       state.lastRun = now(); save()
       await within({ id: state.plot.id, kind: 'farm', label: 'Food plot' }, () => cycle(ctx, sum, { expand }))

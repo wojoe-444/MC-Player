@@ -104,8 +104,8 @@ function noDigAt(rules, x, y, z, block = CROP.block) {
 function outsideWorkZone(rules, zone) {
   const w = rules && rules.workZone
   if (!w || !Number.isFinite(w.r) || !zone) return false
-  const c = centre(zone)
-  return Math.hypot(c.x - w.x, c.z - w.z) > w.r
+  return Math.hypot(Math.max(Math.abs(zone.x0 - w.x), Math.abs(zone.x1 - w.x)),
+    Math.max(Math.abs(zone.z0 - w.z), Math.abs(zone.z1 - w.z))) > w.r
 }
 
 module.exports = { CROP, TILLABLE, OTHER_CROPS, key, normZone, noDigAt, outsideWorkZone, inZone, zoneCells, centre, owns, layout, classify, reserve, produced, banked, depositable, expansion }

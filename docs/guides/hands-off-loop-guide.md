@@ -183,6 +183,8 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 32. **Check the whole run window.** Compare the time until the next reservation with setup, measurement and cleanup time. Record a skipped trial separately from a measured failure.
 
+33. **Keep supplied inputs and earned outcomes in separate ledgers.** A stocked fixture speeds up development, but record the starting bag and the supplied stock apart, and credit only items observed leaving the supply and arriving in the bag. Keep a status as a record of proof rather than of stock, and do not let missing evidence or supplied inputs certify it. Report assumptions, executable evidence and remaining certification as three lists. See [the CIV doctrine](../civ/DOCTRINE.md). *(Transfers.)*
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
