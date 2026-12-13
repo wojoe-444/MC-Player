@@ -26,6 +26,12 @@ under the board's exclusive lock (`brain/board/store.js` `acquire`: a lock of a 
 - A `held` hold expires after 10 minutes (a crashed bot). A restarted run releases its own held holds and re-reads.
 - An unreadable book stops the run before anything is taken.
 
+## Other jobs on the same book
+
+The expedition kit job (`brain/kits`, CIV-23) draws on the same warehouse chests and book through `runRestock`. Its requests are named `kit:ITEM`; each
+job's restart releases only its own held reservations (`ownsHold`). `keepBag(item)` names the bot's own items of a kind (its food stack, restart fuel):
+a delivery or a return never hands those over, and carried items the bag no longer holds above them are booked as lost.
+
 ## Stops and cancellation
 
 `warehouse stop` cancels the job and releases this bot's held reservations at once; another bot's are never touched. Items already in

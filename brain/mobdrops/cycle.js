@@ -146,10 +146,11 @@ async function collect(io, cfg, st, { save, log, now }) {
       if (left <= 0 || here <= 0) continue
       if (io.freeSlots() < 2) { bagFull = true; break }
       const before = io.count(kind)
-      await io.fetch(pos, kind, Math.min(here, left))
-      const got = Math.max(0, io.count(kind) - before)
-      if (got) { L.take(st, kind, got); cyc.taken[kind] = (cyc.taken[kind] || 0) + got }
-      left -= got
+      try { await io.fetch(pos, kind, Math.min(here, left)) } finally {
+        const got = Math.min(here, left, Math.max(0, io.count(kind) - before))
+        if (got) { L.take(st, kind, got); cyc.taken[kind] = (cyc.taken[kind] || 0) + got; save() }
+        left -= got
+      }
     }
     save()
   }
@@ -161,7 +162,7 @@ async function collect(io, cfg, st, { save, log, now }) {
     for (const [k, w] of Object.entries(w2)) if (w.arrived) cyc.arrived[k] = (cyc.arrived[k] || 0) + w.arrived
   }
   save()
-  const r = await deposit(io, cfg, st, cyc)
+  const r = await deposit(io, cfg, st, cyc, save)
   // renewal: a kind that arrived after a read that saw none of it, and reached its chest as credit in this collection
   for (const [k, w] of Object.entries(win)) {
     if (!(w.fromEmpty && w.fresh > 0 && (cyc.credited[k] || 0) > 0)) continue
@@ -190,7 +191,7 @@ async function collect(io, cfg, st, { save, log, now }) {
 }
 
 // store every kind the job holds in its own chest; only what that chest is seen to gain counts as stored
-async function deposit(io, cfg, st, cyc) {
+async function deposit(io, cfg, st, cyc, save) {
   const byChest = new Map()
   for (const kind of Object.keys(st.bag)) {
     const pos = routeOf(cfg, kind); if (!pos) continue
@@ -204,14 +205,25 @@ async function deposit(io, cfg, st, cyc) {
     const before = await io.readChest(pos)
     if (!before || before.error) return { status: 'unreachable', why: `output chest ${key(pos)}: ${before ? before.error : 'no read'}` }
     const moved = {}
-    for (const kind of kinds) {
-      const want = L.trimBag(st, kind, io.count(kind))
-      if (want <= 0) continue
-      if (roomFor(before, kind) <= 0) { full = full || { status: 'output-full', why: `the ${kind} chest at ${key(pos)} is full; ${want} stay in my bag` }; continue }
-      const bag0 = io.count(kind)
-      try { await io.store(pos, kind, want) } finally { moved[kind] = Math.min(want, Math.max(0, bag0 - io.count(kind))) }
+    let after
+    try {
+      for (const kind of kinds) {
+        const want = L.trimBag(st, kind, io.count(kind))
+        if (want <= 0) continue
+        if (roomFor(before, kind) <= 0) { full = full || { status: 'output-full', why: `the ${kind} chest at ${key(pos)} is full; ${want} stay in my bag` }; continue }
+        const bag0 = io.count(kind)
+        try { await io.store(pos, kind, want) } finally { moved[kind] = Math.min(want, Math.max(0, bag0 - io.count(kind))) }
+      }
+      after = await io.readChest(pos)
+    } finally {
+      if (!after || after.error) {
+        for (const [kind, count] of Object.entries(moved)) {
+          st.events.unverified[kind] = (st.events.unverified[kind] || 0) + count
+          L.trimBag(st, kind, L.held(st, kind) - count)
+        }
+        save()
+      }
     }
-    const after = await io.readChest(pos)
     if (!after || after.error) return { status: 'unreachable', why: `could not read the output chest at ${key(pos)} back` }
     for (const [kind, m] of Object.entries(moved)) {
       const gained = Math.max(0, tally(after, kind) - tally(before, kind))
@@ -223,8 +235,9 @@ async function deposit(io, cfg, st, cyc) {
       const fresh = L.settle(st, kind, stored)
       if (stored) cyc.stored[kind] = (cyc.stored[kind] || 0) + stored
       if (fresh) { cyc.credited[kind] = (cyc.credited[kind] || 0) + fresh; st.credited[kind] = (st.credited[kind] || 0) + fresh }
-      if (L.held(st, kind) > 0) full =full || { status: 'output-full', why: `the ${kind} chest took ${stored}; ${L.held(st, kind)} stay in my bag` }
+      if (L.held(st, kind) > 0) full = full || { status: 'output-full', why: `the ${kind} chest took ${stored}; ${L.held(st, kind)} stay in my bag` }
     }
+    save()
   }
   return full
 }

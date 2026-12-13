@@ -28,24 +28,27 @@ function normalizeConfig(c = {}) {
 }
 
 // st: persisted run state { carry: [{ hold, item, from, request, n }], results }; updated in place, `save()` after each change
-async function runRestock(io, config, st, { book, by, save = () => {}, log = () => {} } = {}) {
+// keepBag(item): how many of `item` in the bag are the bot's own (a food stack, restart fuel): never delivered or returned as warehouse stock.
+// ownsHold(hold): which of this bot's held reservations a restart may release (default all); another job's reservations stay its own.
+async function runRestock(io, config, st, { book, by, save = () => {}, log = () => {}, keepBag = () => 0, ownsHold = () => true } = {}) {
   const cfg = normalizeConfig(config)
   if (!cfg.warehouse.length) return { status: 'not-configured', why: 'name at least one warehouse chest', results: [] }
   if (!cfg.requests.length) return { status: 'not-configured', why: 'no restock requests', results: [] }
   st.carry = st.carry || []
   st.totals = st.totals || { taken: 0, delivered: 0, returned: 0, lost: 0, shortTaken: 0 }
-  const released = book.release(by, 'restart')
+  const released = book.release(by, 'restart', ownsHold)
+  const spare = (item) => Math.max(0, io.count(item) - Math.max(0, keepBag(item) || 0))
   if (released.length) log(`released ${released.length} reservation(s) left from an earlier run`)
 
   const results = []
   for (const req of cfg.requests) {
     const mine = st.carry.filter(c => c.request === req.id)
-    if (mine.length) await deliver(io, book, st, req, save, log)
+    if (mine.length) await deliver(io, book, st, req, save, log, spare)
   }
-  for (const c of [...st.carry]) await giveBack(io, book, st, c, save, log)
+  for (const c of [...st.carry]) await giveBack(io, book, st, c, save, log, spare)
   for (const req of cfg.requests) {
     io.checkpoint()
-    results.push(await serve(io, book, by, cfg, st, req, save, log))
+    results.push(await serve(io, book, by, cfg, st, req, save, log, spare))
   }
   st.results = results; save()
   const short = results.filter(r => r.status !== 'stocked')
@@ -54,7 +57,7 @@ async function runRestock(io, config, st, { book, by, save = () => {}, log = () 
     : { status: 'stocked', why: 'every consumer chest is at its level', results, totals: st.totals }
 }
 
-async function serve(io, book, by, cfg, st, req, save, log) {
+async function serve(io, book, by, cfg, st, req, save, log, spare) {
   const res = (status, why, extra = {}) => ({ id: req.id, item: req.item, level: req.level, status, why, ...extra })
   if (!(await io.goto(req.chest, 'consumer chest'))) return res('unreachable', 'cannot reach the consumer chest')
   const dest = await io.readChest(req.chest)
@@ -95,8 +98,8 @@ async function serve(io, book, by, cfg, st, req, save, log) {
       save()
     }
   }
-  const d = await deliver(io, book, st, req, save, log)
-  for (const c of st.carry.filter(c => c.request === req.id)) await giveBack(io, book, st, c, save, log)
+  const d = await deliver(io, book, st, req, save, log, spare)
+  for (const c of st.carry.filter(c => c.request === req.id)) await giveBack(io, book, st, c, save, log, spare)
   const after = d.after ?? have
   const status = after >= req.level ? 'stocked' : d.error ? 'unreachable' : 'short'
   const why = after >= req.level ? `holds ${after}/${req.level}` : d.error || `holds ${after}/${req.level}; the warehouse had too little free`
@@ -131,8 +134,8 @@ function spread(entries, n, fn) {
   }
 }
 
-// store the carried items of `req` in its chest (the chest read back is the truth), at most what the chest still needs
-async function deliver(io, book, st, req, save, log) {
+// store the carried items of `req` in its chest (the chest read back is the truth), at most what the chest still needs and never the bot's own
+async function deliver(io, book, st, req, save, log, spare = (item) => io.count(item)) {
   const mine = st.carry.filter(c => c.request === req.id)
   const total = mine.reduce((a, c) => a + c.n, 0)
   if (!total) return { delivered: 0 }
@@ -141,7 +144,7 @@ async function deliver(io, book, st, req, save, log) {
   const before = await io.readChest(req.chest)
   if (!before || before.error) return { delivered: 0, error: `consumer chest: ${before ? before.error : 'no read'}` }
   const b0 = tally(before, req.item)
-  const give = Math.min(total, Math.max(0, req.level - b0), roomFor(before, req.item), io.count(req.item))
+  const give = Math.min(total, Math.max(0, req.level - b0), roomFor(before, req.item), spare(req.item))
   if (give <= 0) return { delivered: 0, after: b0 }
   const book1 = (delivered, lost) => {
     spread(mine, delivered, (c, m) => book.settle(c.hold, { delivered: m }))
@@ -162,8 +165,8 @@ async function deliver(io, book, st, req, save, log) {
   return { delivered: arrived, after: now }
 }
 
-// carried items that were not delivered go back to the chest they came from; what the bag no longer holds is recorded as lost
-async function giveBack(io, book, st, c, save, log) {
+// carried items that were not delivered go back to the chest they came from; what the bag no longer holds above the bot's own is recorded as lost
+async function giveBack(io, book, st, c, save, log, spare = (item) => io.count(item)) {
   io.checkpoint()
   const record = (returned, lost) => {
     if (returned + lost <= 0) return
@@ -174,7 +177,7 @@ async function giveBack(io, book, st, c, save, log) {
     save()
     log(`returned ${returned} ${c.item} to ${keyOf(c.from)}${lost ? `, ${lost} lost` : ''}`)
   }
-  const inBag = Math.min(c.n, io.count(c.item))
+  const inBag = Math.min(c.n, spare(c.item))
   record(0, c.n - inBag)
   if (inBag <= 0 || !(await io.goto(c.from, 'warehouse chest'))) return
   const before = await io.readChest(c.from)

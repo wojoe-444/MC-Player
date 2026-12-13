@@ -73,6 +73,25 @@ function world({ collector = {}, outputs = {}, bag = {}, hopper = true, freeSlot
 const cfg = (o = {}) => ({ ...POS, ...o })
 const run = (w, st, o = {}, opts = {}) => runMobDrops(w.io, cfg(o), st, opts)
 
+for (const failure of ['abort', 'unreadable']) test(`no second deposit of personal bones after ${failure}`, async () => {
+  const fixture = world({ bag: { bone: 6 } })
+  const state = {}
+  await run(fixture, state)
+  fixture.mobs({ bone: 4 })
+  fixture.onStore = () => {
+    if (failure === 'abort') throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+    fixture.failRead = () => true
+  }
+  if (failure === 'abort') await assert.rejects(run(fixture, state), /cancelled/)
+  else await run(fixture, state)
+  fixture.onStore = fixture.failRead = null
+  await run(fixture, state)
+  assert.equal(fixture.n('store'), 1)
+  assert.equal(fixture.bag.bone, 6)
+  assert.equal(state.events.unverified.bone, 4)
+  assert.equal(state.credited.bone || 0, 0)
+})
+
 test('config: needs a collector and one sorting rule; a sorting chest may not be the collector; kinds by plain words', () => {
   assert.match(configGap(normalizeConfig({})), /mob drops collector/)
   assert.match(configGap(normalizeConfig({ collectors: [C] })), /mob drops store bone/)
