@@ -26,15 +26,39 @@ function tail(file, limit) {
   finally { if (fd != null) fs.closeSync(fd) }
 }
 
-function capture(dir) {
+function capture(dir, expectedClients) {
   const idle = tail(path.join(dir, 'idle.log'), 4 * 1024 * 1024)
   const saves = tail(path.join(dir, 'offline-lighting.log'), 64 * 1024)
-  if (!idle && !saves) return null
+  if (!idle && !saves && expectedClients === undefined) return null
   const lag = idle ? parseIdle(idle) : { rows: [], truncated: true }
+  const clients = new Map()
   if (saves) {
     const lighting = []
     let incomplete = saves.truncated
     for (const line of saves.lines) {
+      if (expectedClients !== undefined && line.startsWith('save ')) {
+        const mark = /^save ([1-9]\d{0,9}) (0|[1-9]\d{0,2}) (ready|begin|below|slow)$/.exec(line)
+        if (!mark || +mark[2] > 512 || (+mark[2] === 0) !== (mark[3] === 'ready')) {
+          incomplete = true
+          continue
+        }
+        const pid = +mark[1], id = +mark[2], event = mark[3]
+        if (!clients.has(pid)) {
+          if (clients.size >= 32) { incomplete = true; continue }
+          clients.set(pid, { pid, ready: false, begins: new Set(), ends: new Set(), slow: 0 })
+        }
+        const c = clients.get(pid)
+        if (!id) {
+          if (c.ready) incomplete = true
+          c.ready = true
+        } else {
+          const ids = event === 'begin' ? c.begins : c.ends
+          if (ids.has(id)) incomplete = true
+          ids.add(id)
+          if (event === 'slow') c.slow++
+        }
+        continue
+      }
       const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) ([1-9]\d{0,9}) (\d{1,9}) (\d{1,9}) (\d{1,9}) (snapshot|write|rename) (ok|failed|stopped)$/.exec(line)
       if (!m || !Number.isFinite(Date.parse(m[1])) || Math.max(+m[3], +m[4], +m[5]) < 1000) {
         incomplete = true
@@ -46,6 +70,17 @@ function capture(dir) {
     }
     lag.lighting = lighting.slice(-128)
     lag.lightingTruncated = incomplete || lighting.length > 128
+  }
+  if (expectedClients !== undefined) {
+    // A balanced prefix says nothing about an entirely lost suffix.
+    const observed = Array.from(clients.values(), ({ pid, ready, begins, ends, slow }) => {
+      const started = begins.size, finished = ends.size
+      if (!ready || started !== finished || Math.max(0, ...begins, ...ends) !== started ||
+          slow !== lag.lighting.filter(r => r.pid === pid).length) lag.lightingTruncated = true
+      return { pid, ready, started, finished, slow }
+    })
+    if (!clients.size || clients.size !== expectedClients || lag.lighting?.some(r => !clients.has(r.pid))) lag.lightingTruncated = true
+    lag.lightingProgress = observed
   }
   return lag
 }

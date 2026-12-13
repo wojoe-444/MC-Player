@@ -28,6 +28,7 @@ process._offlineBrainStartup = next => {
       started = next === 'done' ? now : undefined
       if (incomplete) details.push(`${new Date().toISOString()} lag module ${process.pid} incomplete\n`)
       require('node:fs').appendFileSync('idle.log', timings.splice(0).concat(details.splice(0)).join(''))
+      if (next === 'done' && progress) progress(0, 'ready')
     } else {
       phase = next
       since = now
@@ -66,9 +67,20 @@ function recordFirstCallback() {
 // Keep save detail outside idle.log and its aggregate lag budget. Write time
 // includes waiting for the promise continuation, not just filesystem service.
 let slowSaves = 0
+// The supervisor also loads this file. Only attached clients report readiness.
+// Independent appends may arrive out of order or disappear on forced exit.
+let attempts = 0
+const progress = process.env.OFFLINE_LIGHTING_PROGRESS === '1' && ((id, event) => {
+  try {
+    if (id > 512 && !(id === 513 && event === 'begin')) return
+    require('node:fs').appendFile('offline-lighting.log', `save ${process.pid} ${id} ${event}\n`, () => {})
+  } catch {}
+})
 process._offlineLightingSave = () => {
   try {
     if (slowSaves > 128) return
+    const id = progress && ++attempts
+    if (progress) progress(id, 'begin')
     let since = process.hrtime.bigint(), phase = 'snapshot'
     const ms = { snapshot: 0, write: 0, rename: 0 }
     return next => {
@@ -77,7 +89,9 @@ process._offlineLightingSave = () => {
         ms[phase] = Math.floor(Number(now - since) / 1e6)
         since = now
         if (next === 'write' || next === 'rename') { phase = next; return }
-        if (Math.max(ms.snapshot, ms.write, ms.rename) < 1000 || slowSaves > 128) return
+        const slow = Math.max(ms.snapshot, ms.write, ms.rename) >= 1000
+        if (progress) progress(id, slow ? 'slow' : 'below')
+        if (!slow || slowSaves > 128) return
         const row = ++slowSaves > 128 ? 'incomplete'
           : `${new Date().toISOString()} ${process.pid} ${ms.snapshot} ${ms.write} ${ms.rename} ${phase} ${next}`
         require('node:fs').appendFile('offline-lighting.log', row + '\n', () => {})
