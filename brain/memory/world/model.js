@@ -188,7 +188,7 @@ function createWorldMemory(opts) {
     for (const l of D.legs) {
       if (l.dim !== dim || !l.ok) continue
       const fwd = near(l.a, from) && near(l.b, to), rev = near(l.b, from) && near(l.a, to)
-      if ((fwd || rev) && (!best || l.ok > best.l.ok)) best = { l, rev: !fwd }
+      if ((fwd || (rev && !q.forwardOnly)) && (!best || l.ok > best.l.ok)) best = { l, rev: !fwd }
     }
     const d = I.dist(from, to)
     if (best) {

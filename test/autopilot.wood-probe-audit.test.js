@@ -205,7 +205,7 @@ for (const stock of [false, true]) {
     assert.equal(await r.step(), -20)
   })
 
-  test(id + ': arriving from the grove first hides the same forward walks behind the reverse leg', async t => {
+  test(id + ': the picker uses outbound evidence even when the default estimate selects the reverse leg', async t => {
     const r = rig(t, { stock })
     // Treeless start reached from the grove: the first stored leg is grove -> start.
     r.bot.entity.position = stand(FAR)
@@ -218,7 +218,9 @@ for (const stock of [false, true]) {
     assert.equal(far.basis, 'walked-reverse')
     const forward = r.bot._memory.world.data.legs.find(l => l.a[0] === 0 && l.b[0] === -20)
     assert.deepEqual([forward.ok, forward.min, forward.max], [2, 6, 6])
-    assert.equal(await r.step(), 16)
+    const outbound = r.bot._memory.world.travelCost(ORIGIN, FAR, { forwardOnly: true })
+    assert.equal(outbound.basis, 'walked')
+    assert.equal(await r.step(), -20)
   })
 
   test(id + ': a replay launched an hour after the last walk cannot switch', async t => {

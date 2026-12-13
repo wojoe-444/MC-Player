@@ -9,7 +9,11 @@ node --test --test-concurrency=1 test/autopilot.wood-probe-audit.test.js
 
 Nine checks pass in about 20 s. The #569 test (`test/autopilot.wood-choice.test.js`) still passes 33 of 33.
 
-## Verdict
+## Follow-up
+
+The findings below describe #569. The current regression checks the original reverse estimate through the default map query and requires both timber steps to choose the faster forward walk through a direction-specific query. The one-hour wall clock and observer timing are unchanged.
+
+## Original verdict
 
 Don't spend the slot on a checkpoint until a cheap preflight shows the checkpoint can produce a switch at all. As written, a normal development checkpoint will very likely return `no opportunity`. The design guarantees that result, but the report reads it as if no opportunity happened to arise. The replay can be launched and compared mechanically. The probe does not feed the picker, and the comparison guards hold. The problem is that the evidence the picker needs is unlikely to exist when the replay starts.
 

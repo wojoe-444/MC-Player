@@ -45,7 +45,7 @@ function choose(S, logs, want, budgetMs, refused) {
   const plans = []
   for (const blocks of columns.values()) {
     const start = blocks[0], p = start.position
-    const leg = world.travelCost(from, p)
+    const leg = world.travelCost(from, p, { forwardOnly: true })
     // Nearby endpoints are coalesced within eight blocks by world memory.
     // Require repeated, consistent forward walks. A fresh failure vetoes
     // even a good historical mean. Guesses never displace the plain choice.
