@@ -62,3 +62,22 @@ test('missing files give empty results instead of throwing', (t) => {
   assert.deepEqual(r.lives, [])
   assert.deepEqual(r.observer.windows, [])
 })
+
+test('first callback separates early gameplay stalls even with a reused PID', t => {
+  const dir = runDir(t)
+  const log = path.join(dir, 'bot', 'join.log')
+  fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace('pid 12', 'pid 11'))
+  const file = path.join(dir, 'result.json')
+  const result = JSON.parse(fs.readFileSync(file))
+  result.clientLag.ozo.rows = [
+    { at: T0 + 100, ms: 50, kind: 'startup', pid: 11, phase: 'register' },
+    { at: T0 + 600, ms: 500, kind: 'startup', pid: 11, phase: 'first-callback' },
+    { at: T0 + 2600, ms: 2000, kind: 'stall', pid: 11 },
+    { at: T0 + 104000, ms: 900, kind: 'startup', pid: 11, phase: 'register' }
+  ]
+  fs.writeFileSync(file, JSON.stringify(result))
+  const [one, two] = analyse(dir).lives
+  assert.equal(one.startupStall, null)
+  assert.deepEqual(one.phases, { register: 50, 'first-callback': 500 })
+  assert.deepEqual(two.phases, { register: 900 })
+})

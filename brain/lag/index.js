@@ -5,6 +5,7 @@
 // Reload the other modules after this one to get their timers covered.
 module.exports = function register(api) {
   const { bot } = api
+  const registeredAt = Date.now()
   let timer = null, worst = 0, stalls = 0
   const startup = process._offlineBrainStartup
   const log = m => api.log('lag', startup ? `pid ${process.pid} ${m}` : m)
@@ -41,8 +42,9 @@ module.exports = function register(api) {
     start() {
       // start() runs before other handles start. Only two callbacks give
       // us a gameplay interval independent of registration and startup.
-      let last
       const recordFirst = startup?.firstCallback?.()
+      // Preserve the original first-interval warning outside instrumented startup.
+      let last = recordFirst ? undefined : registeredAt
       timer = origSI(() => {
         const now = Date.now(), previous = last
         last = now
