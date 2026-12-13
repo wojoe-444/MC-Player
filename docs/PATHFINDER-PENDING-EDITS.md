@@ -35,3 +35,9 @@ Only a route waiting on that hand fails. A walk can cross the deadline and finis
 The deadline never frees the hand. Only fulfillment or rejection does. The former overlapping placement tests now require serialization because an outstanding placeBlock may still need the hand. Digs and gate activations retain their overlapping callback tests. A promise that never settles leaves planner edits unavailable indefinitely. Other inventory users are outside this guard.
 
 The real Mineflayer generic_place and place_block plugins run against an in-memory write recorder. Pausing lookAt proves that zero writes can have occurred at timeout. A late rejection sends nothing. A late success still records one block_place after a replacement walk starts. Retiring callbacks cannot cancel that write, prevent a late swap or undo a world change. Preventing the write would need cancellation inside Mineflayer before dispatch. No live server behavior or safe production recovery is established.
+
+## When a request can still change the hand or world
+
+Run `node --test test/nav.hand-settlement.test.js` for two offline checks using the installed Mineflayer plugins and an in-memory packet sink. With a full hotbar on 1.21.6, a stock pickaxe swap wrote three inventory clicks before its promise settled, without a server response. The autopilot wrapper adds its own waits and retries. This one stock path gives no general time bound.
+
+The placement check pauses aim, lets the caller reach a simulated cutoff, then resumes aim. The first placement packet is written **after** the cutoff. Calling placeBlock and sending the packet are distinct events. The five-second block confirmation wait starts only after general placement returns. Abandoning the promise cannot prevent a later write. A planner timeout must preserve hand ownership through settlement, and a cancelled planner cannot promise that an already invoked placement will stay unsent. Neither test contacts a server.
