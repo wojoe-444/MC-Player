@@ -33,12 +33,42 @@ function inject (bot) {
   let dynamicGoal = false
   let path = []
   let pathUpdated = false
-  // A reset invalidates the edit but cannot cancel a pending inventory swap.
-  // Replan and select a fresh item on a later tick once the hand is free.
-  let equipping = false
+  // placeBlock can still be waiting for lookAt before writing its packet.
+  // Only settlement frees the hand, even after a reset or deadline.
+  let tick = 0
+  let pendingHand = null
+  async function withHand (operation, run) {
+    pendingHand = { operation, deadline: tick + 120 }
+    try {
+      return await run()
+    } finally {
+      pendingHand = null
+    }
+  }
+
   function equipHand (item) {
-    equipping = true
-    return bot.equip(item, 'hand').finally(() => { equipping = false })
+    return withHand('equip', () => bot.equip(item, 'hand'))
+  }
+
+  function handBlocked () {
+    if (!pendingHand) return false
+    if (tick >= pendingHand.deadline) {
+      const goal = stateGoal
+      const reason = pendingHand.operation + '_timeout'
+      cancelEdits()
+      stopPathing = false
+      stateGoal = astarContext = null
+      path = []
+      pathUpdated = astartTimedout = false
+      stateMovements.clearCollisionIndex()
+      // fullStop would snap a crouching bot to the center of the gap.
+      bot.clearControlStates()
+      // Upstream goto treats an empty path_update as success. Reject it
+      // first, then retire Navigator (including Reach's manual fallback).
+      bot.emit('path_stop', reason, goal)
+      if (!stateGoal) bot.emit('goal_updated', null, false)
+    }
+    return true
   }
 
   let digAttempt = null
@@ -163,9 +193,9 @@ function inject (bot) {
 
   function resetPath (reason, clearStates = true) {
     // Terrain changes invalidate waypoints, even before our target updates.
-    // Only an already dispatched placement survives that invalidation.
+    // Preserve a call in progress, even if it hasn't sent a packet yet.
     const terrain = reason === 'block_updated' || reason === 'chunk_loaded'
-    if (!terrain || !buildAttempt?.dispatched) cancelEdits()
+    if (!terrain || !buildAttempt?.placing) cancelEdits()
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
     path = []
     pathUpdated = false
@@ -454,6 +484,7 @@ function inject (bot) {
   })
 
   function monitorMovement () {
+    tick++
     // Test freemotion
     if (stateMovements && stateMovements.allowFreeMotion && stateGoal && stateGoal.entity) {
       const target = stateGoal.entity
@@ -478,7 +509,7 @@ function inject (bot) {
 
     // Wait for settlement before planning against a possibly missing scaffold
     // or starting another edit with the same hand.
-    if (buildAttempt?.dispatched) return
+    if (buildAttempt?.placing && handBlocked()) return
 
     if (astarContext && astartTimedout) {
       const results = astarContext.compute()
@@ -522,7 +553,7 @@ function inject (bot) {
 
     // Handle digging
     if (digging || nextPoint.toBreak.length > 0) {
-      if (equipping) return
+      if (handBlocked()) return
       if (!digging && bot.entity.onGround) {
         const attempt = { started: false }
         digAttempt = attempt
@@ -566,7 +597,7 @@ function inject (bot) {
         fullStop()
       }
 
-      if (equipping) return
+      if (handBlocked()) return
       // Open gates or doors
       if (placingBlock?.useOne) {
         if (!lockUseBlock.tryAcquire()) return
@@ -613,8 +644,8 @@ function inject (bot) {
             if (interactableBlocks.includes(refBlock.name)) {
               holdPlacementControl('sneak')
             }
-            attempt.dispatched = true
-            bot.placeBlock(refBlock, new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz))
+            attempt.placing = true
+            withHand('place', () => bot.placeBlock(refBlock, new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz)))
               .then(function () {
                 if (buildAttempt !== attempt) return
                 releasePlacementControl('sneak')
