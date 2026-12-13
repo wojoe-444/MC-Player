@@ -295,13 +295,18 @@ test('dry run of paired development manifests, controls and missing evidence', a
     r.train()
     r.restart()
     await r.run()
-    pair.push({ manifest, campaign: { resume: { ok: true }, stop: 'time' }, woodStart: { inv: {}, day: 6000 },
+    pair.push({ manifest, campaign: { resume: { ok: true }, stop: 'time' }, woodStart: { inv: {}, day: 6000, pos: [0, 64, 0], hp: 20, food: 20, deaths: 0 },
       woodProbe: evidence(r, arm) })
   })
   const [off, on] = pair
   assert.notEqual(off.manifest.runKey, on.manifest.runKey)
   assert.equal(probe.compare(off, on), 'changed first choice')
-  assert.equal(probe.compare(off, { ...on, woodStart: { inv: { oak_log: 1 } } }), 'unmatched start')
+  assert.equal(probe.compare(off, { ...on, woodStart: { ...on.woodStart, inv: { oak_log: 1 } } }), 'unmatched start')
+  const missingHp = pair.map(r => ({ ...r, woodStart: { ...r.woodStart, hp: null } }))
+  assert.equal(probe.compare(...missingHp), 'incomplete')
+  const missingTarget = structuredClone(on)
+  delete missingTarget.woodProbe.steps[0].attempts[0].target
+  assert.equal(probe.compare(off, missingTarget), 'incomplete')
   assert.equal(probe.compare(off, { ...on, restarts: 1 }), 'incomplete')
   const ready = { event: 'ready', arm: 'on' }
   assert.equal(probe.collect([], 'on').status, 'incomplete')

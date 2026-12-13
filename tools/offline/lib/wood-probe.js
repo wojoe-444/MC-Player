@@ -32,6 +32,12 @@ function collect(rows, arm) {
     changed ? 'changed choice' : arm === 'off' && attempts.length ? 'control' : 'no opportunity' }
 }
 
+const point = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)
+function validStart(s) {
+  return point(s?.pos) && [s.hp, s.food, s.day, s.deaths].every(Number.isFinite) &&
+    s.inv && typeof s.inv === 'object' && !Array.isArray(s.inv)
+}
+
 function compare(off, on) {
   const controls = r => {
     const { profile, code, dependencies, conditionKey, botRandom, bedVersion } = r.manifest
@@ -40,12 +46,17 @@ function compare(off, on) {
   }
   for (const [r, arm] of [[off, 'off'], [on, 'on']]) {
     if (r.error || r.aborted || !r.campaign?.resume?.ok || r.campaign.saved || r.campaign.stop !== 'time' || r.restarts ||
-        !r.woodStart || r.woodProbe?.arm !== arm || r.woodProbe.status === 'incomplete' ||
-        r.manifest.profile.flags.AUTOPILOT_WOOD_CHOICE !== arm) return 'incomplete'
+        !validStart(r.woodStart) || r.woodProbe?.arm !== arm || r.woodProbe.status === 'incomplete' ||
+        r.manifest?.profile?.flags?.AUTOPILOT_WOOD_CHOICE !== arm) return 'incomplete'
   }
   if (!same(controls(off), controls(on))) return 'unmatched start'
   if (!on.woodProbe.changed) return 'no opportunity'
   const a = off.woodProbe.steps[0], b = on.woodProbe.steps[0]
+  for (const step of [a, b]) {
+    const attempt = step?.attempts?.[0]
+    if (attempt && (!point(attempt.from) || !point(attempt.chosen) || !point(attempt.target) ||
+        !attempt.visible?.length || !attempt.visible.every(point))) return 'incomplete'
+  }
   const first = s => s && [s.step, s.origin, s.before, s.inventory, s.quota, s.attempts[0]?.from, s.attempts[0]?.visible]
   if (off.woodProbe.changed || !a?.attempts.length || !b?.attempts[0]?.chosenSeconds || !same(first(a), first(b)) ||
       same(a.attempts[0].target, b.attempts[0].target) || same(a.attempts[0].chosen, b.attempts[0].chosen)) return 'unmatched choice'
