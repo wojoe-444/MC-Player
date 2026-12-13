@@ -122,3 +122,94 @@ test('missing, torn, internally inconsistent or uncovered evidence is unknown', 
     unknown()
   }
 })
+
+function ironBaseline() {
+  const { request, version } = require('../tools/offline/lib/baseline-canaries')
+  const sc = require('../tools/offline/scenarios').scenarios.find(s => s.name === 'iron-shaft-round-trip')
+  const world = require('../tools/offline/worlds').DEV[0]
+  const commit = 'a'.repeat(40)
+  const flags = request({ list: [sc], set: 'dev', hostCanary: true, fsCanary: true })
+  const manifest = require('../tools/offline/lib/manifest').runManifest({
+    cond: { scenario: sc.name }, code: { commit }, world, fresh: true, bedVersion: version('test', flags)
+  })
+  return { ...flags, sc, world, commit, manifest, ignoreWorld: false }
+}
+
+test('baseline requires a paired dev iron request and a guarded, pinned ordinary run', t => {
+  const { request } = require('../tools/offline/lib/baseline-canaries')
+  const host = require('../tools/offline/lib/host-canary')
+  const o = ironBaseline(), dir = temp(t)
+  assert.equal(request({}), null)
+  for (const override of [{ set: 'legacy' }, { set: 'acceptance' }, { allowAcceptance: true },
+    { list: [o.sc, o.sc] }, { list: [{ name: 'other' }] }, { hostCanary: false }, { fsCanary: false }]) {
+    assert.throws(() => request({ ...o, list: [o.sc], set: 'dev', ...override }))
+  }
+  for (const override of [{ baselineCanaries: undefined }, { hostCanary: 1 }, { fsCanary: false },
+    { ignoreWorld: true }, { ignoreWorld: undefined }, { ports: {} }, { guardEveryMs: 0 }, { worldUp: () => false },
+    { field: {} }, { woodProbe: {} }, { sc: { ...o.sc, projectTrial: {} } }, { bots: ['ozo'] }, { campaign: {} },
+    { world: { ...o.world, set: 'acceptance' } }, { manifest: null }, { commit: 'HEAD' },
+    { manifest: { ...o.manifest, fresh: false } }, { manifest: { ...o.manifest, bedVersion: 'test' } }]) {
+    for (const worker of [host, canary]) assert.equal(worker.start({ ...o, ...override }, dir), null)
+  }
+  assert.deepEqual(fs.readdirSync(dir), [])
+})
+
+test('dev iron workers close on early stop and remove scratch', async t => {
+  const o = ironBaseline(), dir = temp(t)
+  const stopHost = require('../tools/offline/lib/host-canary').start(o, dir)
+  const stopProbe = canary.start(o, dir)
+  const files = ['fs-canary.jsonl', 'host-canary.jsonl']
+  try {
+    for (let i = 0; i < 150 && !files.every(f => fs.statSync(path.join(dir, f), { throwIfNoEntry: false })?.size); i++) await delay(20)
+  } finally { await Promise.all([stopProbe(), stopHost()]) }
+  assert.deepEqual(fs.readdirSync(dir).sort(), files)
+  assert.equal(require('../tools/offline/lib/host-canary').start(o, dir), null)
+  const rows = fs.readFileSync(path.join(dir, files[0]), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.deepEqual(rows.pop(), { complete: rows.length })
+  assert.ok(rows.length && fs.statSync(path.join(dir, files[1])).size)
+})
+
+test('partial abort keeps only bracketed measurements, never emits a score or changes strict reporting', t => {
+  const { partialReport } = require('../tools/offline/fs-latency')
+  const dir = temp(t), f = fixture(dir)
+  const file = path.join(dir, 'result.json')
+  const save = overrides => fs.writeFileSync(file, JSON.stringify({ outcome: 'aborted', aborted: 'private',
+    pass: false, clientLag: { private: f.lag }, ...overrides }))
+  const unknown = { incomplete: true, signal: 'unknown' }
+  assert.deepEqual(partialReport(dir), unknown)
+  f.lag.rows.push({ at: 1800, ms: 1000, kind: 'timer' }, { at: 5100, ms: 1100, kind: 'stall' })
+  save()
+  const before = fs.readFileSync(file)
+  const r = partialReport(dir)
+  assert.deepEqual(Object.keys(r), ['incomplete', 'windows'])
+  assert.equal(r.incomplete, true)
+  assert.deepEqual(r.windows.map(w => w.signal), ['filesystem', 'unknown', 'unknown'])
+  assert.doesNotMatch(JSON.stringify(r), /private|pass|score|outcome/)
+  assert.deepEqual(report(dir), { signal: 'unknown' })
+  assert.deepEqual(fs.readFileSync(file), before)
+  for (const change of [{ outcome: 'pass' }, { aborted: '' }, { pass: true }, { error: 'private' },
+    { fixtureInvalid: true }, { clientLag: { x: { ...f.lag, truncated: true } } }]) {
+    save(change)
+    assert.deepEqual(partialReport(dir), unknown)
+  }
+  for (const name of ['host-canary.jsonl', 'fs-canary.jsonl']) {
+    f.save()
+    save()
+    const evidence = path.join(dir, name)
+    fs.appendFileSync(evidence, '{"private"')
+    assert.deepEqual(partialReport(dir).windows.map(w => w.signal), ['unknown', 'unknown', 'unknown'])
+    fs.unlinkSync(evidence)
+    assert.deepEqual(partialReport(dir).windows.map(w => w.signal), ['unknown', 'unknown', 'unknown'])
+  }
+})
+
+test('instrumentation leaves ordinary keys intact and gives diagnostics a separate run key', () => {
+  const { version } = require('../tools/offline/lib/baseline-canaries')
+  const { runManifest } = require('../tools/offline/lib/manifest')
+  const o = ironBaseline()
+  const options = { cond: o.manifest.conditions, code: o.manifest.code, world: o.world }
+  const plain = runManifest({ ...options, bedVersion: 'test' })
+  assert.equal(version('test', null), 'test')
+  assert.equal(plain.conditionKey, o.manifest.conditionKey)
+  assert.notEqual(plain.runKey, o.manifest.runKey)
+})
