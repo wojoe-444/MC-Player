@@ -46,6 +46,8 @@ function invalid(e) {
   if (!OUTCOMES.has(e.outcome)) return 'unknown outcome'
   if (!Array.isArray(e.legs) || !e.legs.every(l => l && FP.test(l.fp))) return 'bad legs'
   if (!Number.isInteger(e.dispatches) || e.dispatches < 0) return 'bad dispatch count'
+  if (e.legs.some(l => !Number.isSafeInteger(l.dispatches) || l.dispatches < 0) ||
+      e.legs.reduce((n, l) => n + l.dispatches, 0) > e.dispatches) return 'bad leg dispatch count'
   if (e.mode === 'off' && (e.read || e.considered || e.routeFound || e.legs.length || e.dispatches || e.outcome !== 'mode-off')) return 'mode off but acted'
   if (e.read && e.mode === 'off') return 'read with mode off'
   if (e.considered && !e.read) return 'considered without a read'
@@ -95,7 +97,8 @@ function assess(text, opts = {}) {
     if (!e.read) reason = 'no read'
     else if (!e.altered) reason = 'no change'
     else if (!e.dispatches) reason = 'not dispatched'
-    else if (!retainedLeg) reason = 'learned in arm'
+    else if (!legs.some(l => l.dispatches)) reason = 'no leg dispatched'
+    else if (!legs.some(l => l.armBaseline && l.dispatches)) reason = 'learned in arm'
     if (reason) {
       noCredit[reason] = (noCredit[reason] || 0) + 1
       if (reason === 'learned in arm') n.learnedInArmUsed++

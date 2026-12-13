@@ -76,10 +76,9 @@ function createUse({ net, nav, bot, goals, now = Date.now, log = () => {}, cfg =
     stats.tried++
     log(`travel: "${label}" is a recurring obstacle (${hits} times); walking ${r.legs.length} verified leg(s) instead of digging (${r.totals.ticks} ticks, reliability ${r.totals.reliability})`)
     const t0 = ticks(), tried = new Set()
-    const walker = E.on ? E.wrapNav(nav) : nav
     let walked = [], failure = null
     for (let attempt = 0; attempt <= C.maxReplans && r && r.ok; attempt++) {
-      const res = await follow({ net, nav: walker, goals, bot, legs: r.legs, isAborted, boat: boat(), ticks, log, label: `the verified route to ${label}` })
+      const res = await follow({ net, nav, onDispatch: E.on ? E.dispatch : undefined, goals, bot, legs: r.legs, isAborted, boat: boat(), ticks, log, label: `the verified route to ${label}` })
       walked = walked.concat(res.walked || [])
       if (res.ok) { failure = null; break }
       if (res.aborted) { out.code = 'aborted'; return null }
@@ -103,7 +102,8 @@ function createUse({ net, nav, bot, goals, now = Date.now, log = () => {}, cfg =
       return null                                                    // reach.js digs, from wherever the walk got to
     }
     // on the far side: the real goal, the plain way (it is short now, or the obstacle is gone)
-    const fin = await walker.gotoOnce(goal, { label, ms: 30000, isAborted, noLadders: false })
+    E.dispatch()
+    const fin = await nav.gotoOnce(goal, { label, ms: 30000, isAborted, noLadders: false })
     if (!fin.ok) { net.obstacleTried(from, to, false); stats.handedBack++; set('arrived near, the last step failed: ' + fin.err); out.code = 'last-step-failed'; return null }
     net.obstacleTried(from, to, true)
     net.obstacleSolved(from, to, 'verified-route')

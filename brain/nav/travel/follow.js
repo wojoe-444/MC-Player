@@ -24,7 +24,7 @@ function waypointsOf(seg) {
   return out
 }
 
-async function follow({ net, nav, goals, bot, legs, isAborted = () => false, boat = null, ticks = () => 0, log = () => {}, label = 'the verified route' }) {
+async function follow({ net, nav, goals, bot, legs, onDispatch, isAborted = () => false, boat = null, ticks = () => 0, log = () => {}, label = 'the verified route' }) {
   const walked = []
   for (const leg of legs) {
     const seg = leg.seg || leg
@@ -41,6 +41,7 @@ async function follow({ net, nav, goals, bot, legs, isAborted = () => false, boa
         if (isAborted()) return { ok: false, aborted: true, why: 'aborted', walked }
         const w = P(wps[i])
         const goal = new goals.GoalNear(Math.floor(w.x), Math.floor(w.y), Math.floor(w.z), 1.5)
+        onDispatch?.(seg)
         const r = await nav.gotoOnce(goal, { label: `${label} (${seg.id} ${i + 1}/${wps.length})`, ms: STEP_MS, isAborted, noLadders: seg.mode !== 'ladder' })
         if (r.ok) continue
         if (isAborted() || r.err === 'aborted' || r.err === 'replaced' || r.err === 'goal changed') return { ok: false, aborted: true, why: r.err || 'aborted', walked }

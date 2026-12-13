@@ -119,7 +119,7 @@ learned, so the per-episode `atBaseline` flag alone would over-credit; the tests
 
 Credit (`assess(text, { baseline })`): no file is `unknown`, a header and no episode is `no-opportunity`; mode off (no read), read without a change (shadow, not recurring, cooling, no route, late, missing),
 a change with zero dispatches, and a route whose every leg was learned in the arm all earn no retained credit. A record that skips a stage (dispatched without a chosen route, arrived without a dispatch,
-a shadow that walked, mode off that read, an episode before its header, an unknown outcome) is invalid. `retainedArrived` needs `arrived` as well as use. The harness does not set these variables yet.
+a shadow that walked, mode off that read, an episode before its header, an unknown outcome) is invalid. `retainedArrived` needs `arrived` as well as use. A mixed route earns retained credit only when the pathfinder receives a waypoint from a retained leg. The final approach counts toward total dispatches only. The harness does not set these variables yet.
 
 ## Rules this keeps (CLAUDE.md, ROADMAP.md)
 

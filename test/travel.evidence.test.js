@@ -35,7 +35,7 @@ function rig({ net, c, mode = 'on', lines = null, evidence, fail = () => false, 
       return { ok: true, label: opts.label }
     }
   }
-  const ev = evidence !== undefined ? evidence : (lines ? EV.createEvidence({ env: ENV(), net, now: c.now, salt: SALT, write: write || ((l) => lines.push(l)) }) : null)
+  const ev = evidence !== undefined ? evidence : (lines ? EV.createEvidence({ env: ENV(), statePath: n => path.resolve('state', n), net, now: c.now, salt: SALT, write: write || ((l) => lines.push(l)) }) : null)
   const use = createUse({ net, nav, bot, goals, now: c.now, mode: () => mode, bag: () => ({ items: {} }), tod: () => 1000, ticks: () => 0, evidence: ev })
   const go = (o = {}) => use.prefer({ goal: { x: 40, y: 64, z: 0 }, target: TARGET, plain: { err: 'path search timed out' }, label: LABEL, ...o })
   const back = () => { bot.entity.position = { x: 0.5, y: 64, z: 0.5 } }
@@ -67,7 +67,9 @@ test('evidence is off unless explicitly requested in an offline run with an abso
   const statePath = (n) => path.join(state, n)
   const on = ENV()
   assert.equal(EV.offlineGate(on, statePath).on, true)
+  assert.equal(EV.offlineGate(on).on, false)
   const offs = [
+    { ...on, BOT_ROUTE_EVIDENCE_FILE: path.join(state, '..notes', 'ev.jsonl') },
     {}, { ...on, BOT_ROUTE_EVIDENCE: 'on' }, { ...on, BOT_ROUTE_EVIDENCE_FILE: 'evidence.jsonl' }, { ...on, BOT_ROUTE_EVIDENCE_FILE: '' },
     { ...on, BENCH_PORT: '' }, { ...on, BOT_WORLD_ID: 'local:walters-world' }, { ...on, BOT_WORLD_ID: '' },
     { ...on, BOT_ROUTE_EVIDENCE_FILE: path.join(state, 'evidence.jsonl') }, { ...on, BOT_ROUTE_EVIDENCE_FILE: path.join(state, 'sub', 'e.jsonl') }
@@ -250,7 +252,7 @@ test('the same route lost and re-learned inside the arm (same cells, same mode, 
 test('a restart mid-arm: the second header already holds what the arm learned; the arm baseline (first header or the harness checkpoint) still says learned', async () => {
   const t = H.open()
   const lines = []
-  EV.createEvidence({ env: ENV(), net: t.net, now: t.c.now, salt: SALT, write: (l) => lines.push(l) })      // arm start, empty network
+  EV.createEvidence({ env: ENV(), statePath: n => path.resolve('state', n), net: t.net, now: t.c.now, salt: SALT, write: (l) => lines.push(l) })      // arm start, empty network
   const checkpoint = EV.baselineOf(JSON.parse(JSON.stringify(t.net.data)), SALT)
   learn(t.net, t.c)
   const r = rig({ net: t.net, c: t.c, lines })                                                              // the restarted process: a new session and header
@@ -313,7 +315,7 @@ test('nothing private leaves: no coordinates, labels, segment ids, salt or free 
   for (const r of a.lines.map(l => JSON.parse(l))) {
     assert.deepEqual(Object.keys(r).sort(), (r.kind === 'route-evidence-header' ? HEADER : EPISODE).slice().sort())
     if (r.kind === 'route-evidence') {
-      for (const l of r.legs) assert.deepEqual(Object.keys(l).sort(), ['atBaseline', 'fp', 'idAtBaseline', 'mode', 'verifiedAtBaseline'])
+      for (const l of r.legs) assert.deepEqual(Object.keys(l).sort(), ['atBaseline', 'dispatches', 'fp', 'idAtBaseline', 'mode', 'verifiedAtBaseline'])
       assert.ok(EV.OUTCOMES.has(r.outcome))
     }
   }
@@ -325,4 +327,18 @@ test('the bot side never reads evidence and never loads the evaluator', () => {
   assert.doesNotMatch(src, /writeFileSync|renameSync|mkdirSync|createWriteStream|unlinkSync/, 'append to the one given file only')
   const use = fs.readFileSync(path.join(__dirname, '..', 'brain', 'nav', 'travel', 'use.js'), 'utf8').replace(/\/\/.*$/gm, '')
   assert.doesNotMatch(use, /E\.(status|records|legs\(\)|baseline)|if \(E\.|E\.[a-z]+\([^)]*\)\s*[?&|]/, 'the decision never branches on evidence')
+})
+
+test('a retained leg planned beyond a failed new leg earns no credit', async () => {
+  const a = retainedArm({ fail: () => true })
+  await a.r.go()
+  const [header, line] = a.lines
+  const e = JSON.parse(line)
+  assert.ok(e.legs[0].dispatches > 0)
+  const old = e.legs[0]
+  e.legs = [{ ...old, fp: '0123456789abcdef' }, { ...old, dispatches: 0 }]
+  const result = RE.assess(text([header, JSON.stringify(e)]))
+  assert.equal(result.retainedRead, 1)
+  assert.equal(result.retainedUsed, 0)
+  assert.equal(result.learnedInArmUsed, 1)
 })

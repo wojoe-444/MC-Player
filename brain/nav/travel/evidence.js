@@ -24,7 +24,7 @@ const crypto = require('crypto')
 const VERSION = 1
 const MAX_EPISODES = 500                     // per process: a long run cannot grow the file without bound
 const OUTCOMES = new Set(['mode-off', 'not-recurring', 'cooling', 'missing', 'no-route', 'late', 'shadow', 'arrived', 'route-failed', 'last-step-failed', 'aborted', 'error'])
-const NOOP = Object.freeze({ on: false, stage() {}, legs() {}, dispatch() {}, close() {}, wrapNav: (nav) => nav })
+const NOOP = Object.freeze({ on: false, stage() {}, legs() {}, dispatch() {}, close() {} })
 
 function offlineGate(env = {}, statePath = null) {
   if (String(env.BOT_ROUTE_EVIDENCE || '') !== '1') return { on: false, why: 'not requested' }
@@ -35,10 +35,9 @@ function offlineGate(env = {}, statePath = null) {
   // never inside the bot's own state: checkpoints and forks copy that folder, and the bot must not carry its evaluator's notes into the next arm
   let state = null
   try { state = statePath ? path.dirname(path.resolve(statePath('x'))) : null } catch { state = null }
-  if (state) {
-    const rel = path.relative(state, path.resolve(file))
-    if (!rel.startsWith('..') && !path.isAbsolute(rel)) return { on: false, why: 'evidence file inside the bot state folder' }
-  }
+  if (!state) return { on: false, why: 'unknown state folder' }
+  const rel = path.relative(state, path.resolve(file))
+  if (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) return { on: false, why: 'evidence file inside the bot state folder' }
   return { on: true, file: path.resolve(file) }
 }
 
@@ -103,12 +102,17 @@ function createEvidence({ env = process.env, net, statePath = null, now = Date.n
           if (rec.legs.some(x => x.fp === fp)) continue
           const b = base.seg.get(fp)
           // idAtBaseline is kept only so a test can show that the local id would have lied; provenance is atBaseline
-          rec.legs.push({ fp, mode: String(s.mode), atBaseline: !!b, verifiedAtBaseline: !!(b && b.verified), idAtBaseline: base.ids.has(s.id) })
+          rec.legs.push({ fp, dispatches: 0, mode: String(s.mode), atBaseline: !!b, verifiedAtBaseline: !!(b && b.verified), idAtBaseline: base.ids.has(s.id) })
         }
       }),
-      dispatch: guard(() => { rec.dispatches++ }),
-      // follow.js only calls nav.gotoOnce: a counting pass-through, used only while evidence is on
-      wrapNav: (nav) => ({ gotoOnce: (goal, opts) => { E.dispatch(); return nav.gotoOnce(goal, opts) } }),
+      dispatch: guard(seg => {
+        rec.dispatches++
+        if (seg) {
+          const fp = segFp(seg)
+          const leg = rec.legs.find(l => l.fp === fp)
+          if (leg) leg.dispatches++
+        }
+      }),
       close: guard((code) => {
         rec.outcome = OUTCOMES.has(code) ? code : 'error'
         rec.ms = now() - started
