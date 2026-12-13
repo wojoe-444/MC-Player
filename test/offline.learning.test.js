@@ -7,7 +7,7 @@ const { join } = require('path')
 const os = require('os')
 const T = require('../tools/offline/lib/learning-trial')
 const B = require('../tools/offline/lib/learning-bed')
-const { main } = require('../tools/offline/learning')
+const { main, frozenReport } = require('../tools/offline/learning')
 const F = require('../tools/offline/lib/campaign-fs')
 
 function setup(t) {
@@ -20,6 +20,25 @@ function setup(t) {
   T.save(root, { plan, attempts: [], rows: [] })
   return { root, plan, step: (fn = fake, resume) => T.advance(root, plan, fn, resume) }
 }
+test('report requires a clean frozen evaluator and leaves the ledger untouched', t => {
+  const { root, plan } = setup(t)
+  plan.head = 'a'.repeat(40)
+  T.save(root, { plan, attempts: [], rows: [] })
+  const before = fs.readFileSync(join(root, 'ledger.json'))
+  assert.throws(() => frozenReport(root, () => 'b'.repeat(40)), /original frozen checkout/)
+  assert.throws(() => frozenReport(root, () => { throw Error('dirty') }), /dirty/)
+  const probe = frozenReport(root, () => plan.head).curves.find(c => c.kind === 'probe')
+  assert.deepEqual(probe.opportunity, { retained: null, reset: null })
+  assert.equal(probe.idle, null)
+  assert.deepEqual(fs.readFileSync(join(root, 'ledger.json')), before)
+})
+test('shared clock gate includes 20 ticks but excludes phase crossings', () => {
+  const clock = (t, drift) => ({ saved: 100, zero: 100 + drift, day: 25, daytime: t + drift })
+  assert.ok(T.clocksMatch(clock(3100, 0), clock(3100, 20)))
+  assert.equal(T.clocksMatch(clock(3100, 0), clock(3100, 21)), false)
+  assert.equal(T.clocksMatch(clock(1799, 0), clock(1799, 1)), false)
+  assert.equal(T.clocksMatch(clock(5499, 0), clock(5499, 1)), false)
+})
 const live = { pos: [3, 64, 3], hp: 20, food: 18, inventory: {} }
 async function fake(base, job, input) {
   const world = join(base, 'world'), state = join(base, 'state')
