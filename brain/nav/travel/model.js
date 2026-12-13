@@ -290,9 +290,9 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
   const q = (v) => Math.floor(v / C.obstacleCell)
   const rounded = p => [Math.round(p.x), Math.round(p.y), Math.round(p.z)]
   const anchor = a => Array.isArray(a) && a.length === 3 && a.every(Number.isSafeInteger)
-  function resolveObstacle(from, to) {
+  function resolveObstacle(from, to, proximity = C.obstacleProximity) {
     const cell = `${q(from.x)},${q(from.z)}>${q(to.x)},${q(to.z)}`
-    if (C.obstacleProximity !== true) return { key: cell }
+    if (proximity !== true) return { key: cell }
 
     // Compare at persisted precision. Never move the first hit or pool counts across records.
     const [x, y, z] = rounded(from), goal = rounded(to)
@@ -347,10 +347,24 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
     commit()
     return o
   }
+  function cooldownUntil({ key, nearbyUntil = 0 }) {
+    return Math.max(D.obstacles[key]?.coolUntil || 0, nearbyUntil)
+  }
   function obstacleCool(from, to) {
-    const { key, nearbyUntil = 0 } = resolveObstacle(from, to)
-    const until = Math.max(D.obstacles[key]?.coolUntil || 0, nearbyUntil)
-    return Math.max(0, until - now())
+    return Math.max(0, cooldownUntil(resolveObstacle(from, to)) - now())
+  }
+  // Two reads of the same pre-hit history. Neither lookup registers a new anchor.
+  function obstaclePair(from, to) {
+    const t = now()
+    function prior(proximity) {
+      const match = resolveObstacle(from, to, proximity)
+      const n = D.obstacles[match.key]?.n
+      return { key: match.key, hits: Number.isFinite(n) ? n : 0, cooling: cooldownUntil(match) > t }
+    }
+    const cell = prior(false), proximity = prior(true)
+    const relation = cell.key === proximity.key ? 'agreement'
+      : proximity.key.startsWith(cell.key + ':') ? 'in-cell-split' : 'cross-cell-merge'
+    return { cell, proximity, relation }
   }
   const obstacleHits = (from, to) => { const o = D.obstacles[okey(from, to)]; return o ? o.n : 0 }
   function obstacleSolved(from, to, by) { const o = D.obstacles[okey(from, to)]; if (o) { o.solvedBy = by; o.solvedAt = now(); commit() } }
@@ -399,7 +413,7 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
     nodes, segments, node, nearestNode, addNode, byName, noteCamp, arriveCamp,
     recordJourney, noteWalk, block, blockCell, unblock, incident,
     usable, reliability, isStale, status, reverseOf, verified: verifiedNow,
-    noteObstacle, obstacleHits, obstacleSolved, obstacleTried, obstacleCool, obstacleKey: okey,
+    noteObstacle, obstacleHits, obstacleSolved, obstacleTried, obstacleCool, obstacleKey: okey, obstaclePair,
     plans, savePlan, getPlan, newPlanId, commit, summary, enforceCaps
   }
 }

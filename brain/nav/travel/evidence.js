@@ -62,6 +62,8 @@ function createEvidence({ env = process.env, net, statePath = null, now = Date.n
   const append = write || ((line) => fs.appendFileSync(gate.file, line + '\n'))
   const emit = (rec) => { try { append(JSON.stringify(rec)) } catch { status.errors++ } }
   const F = fingerprints(net.data, key)
+  const paired = env.BOT_ROUTE_OBSTACLE_DIAGNOSTICS === '1'
+  const keyFp = hasher(key)
   const segFp = F.seg, obsFp = F.obs
   const session = crypto.randomBytes(6).toString('hex')
   const t0 = now()
@@ -73,6 +75,7 @@ function createEvidence({ env = process.env, net, statePath = null, now = Date.n
     for (const [k, o] of Object.entries(net.data.obstacles || {})) base.obs.add(obsFp(k, o))
   } catch { status.errors++ }
   emit({ v: VERSION, kind: 'route-evidence-header', session, loaded: String((net.store && net.store.status && net.store.status.loaded) || 'unknown'),
+    ...(paired ? { obstacleDiagnostics: { proximity: net.cfg.obstacleProximity === true, cellSize: Number.isFinite(net.cfg.obstacleCell) ? net.cfg.obstacleCell : null } } : {}),
     baseline: { segments: base.seg.size, verified: [...base.seg.values()].filter(x => x.verified).length, obstacles: base.obs.size, segmentFps: [...base.seg.keys()], obstacleFps: [...base.obs] } })
 
   function open() {
@@ -86,7 +89,11 @@ function createEvidence({ env = process.env, net, statePath = null, now = Date.n
       on: true,
       stage: guard((name, o = {}) => {
         if (name === 'opportunity') { rec.opportunity = true; rec.mode = ['on', 'shadow', 'off'].includes(o.mode) ? o.mode : 'off' }
-        else if (name === 'read') {
+        else if (name === 'before-obstacle' && paired) {
+          const { cell, proximity, relation } = net.obstaclePair(o.from, o.to)
+          const redact = ({ key, hits, cooling }) => ({ keyFp: keyFp('obstacle-key', key), hits, cooling })
+          rec.obstaclePair = { relation, cell: redact(cell), proximity: redact(proximity) }
+        } else if (name === 'read') {
           rec.read = true; rec.hits = Number.isFinite(o.hits) ? o.hits : null
           const k = o.from && o.to && net.obstacleKey ? net.obstacleKey(o.from, o.to) : null
           const ob = k ? net.data.obstacles[k] : null
