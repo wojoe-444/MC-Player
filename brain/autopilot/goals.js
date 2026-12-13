@@ -3,6 +3,7 @@
 const fs = require('fs')
 const { LOG_RE, PLANK_RE, FOOD_VALUE, RAW_MEAT, PASSIVE_FOOD, ORE_RE } = require('./skills').consts
 const FS = require('./fastscan')
+const { isSoil } = require('../treefarm/trees')
 
 module.exports = function makeGoals(S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -128,16 +129,29 @@ module.exports = function makeGoals(S, M, api, log) {
     if (units >= 24) return true
     // no pickaxe yet (this step runs only without one): an escalating walk digs the stone in the way by hand, which drops nothing (cannot_harvest) and runs two minutes a log
     const compareWood = process.env.AUTOPILOT_WOOD_CHOICE === 'on'
-    let got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { compareWood, ms: 150000, escalate: false, digTerrain: false })
+    const refused = new Set()
+    const onProtected = tree => { for (const b of tree) refused.add(S.key(b.position)) }
+    const chop = ms => S.chopTree(Math.ceil((24 - units) / 4) + 1, { compareWood, ms, escalate: false, digTerrain: false, onProtected })
+    let got = await chop(150000)
     // S.chopTree cuts only the logs it can see from where the bot stands. With none in sight (underground, or the trees behind rock) this step walked nowhere
     // and failed in about 15 ms on every try (work order step-wood, after #409: "no log in sight"). So walk to the nearest loaded log, twice at most, and chop
     // there. A walk that does not reach the tree, or reaches it and cuts nothing, bans the logs within four blocks of it for 30 minutes, so no run repeats it.
     const walks = []
-    for (let w = 0; !got && S.chopWhy === 'no log in sight' && w < 2; w++) {
-      const cands = logsToWalkTo(), t = cands[0]
+    for (let w = 0; !got && w < 2; w++) {
+      // A remembered protected tree can also suppress scouting. While short
+      // of tool wood, try another loaded log within the same walk budget.
+      if (S.chopWhy !== 'no log in sight' && !(refused.size && S.chopWhy === 'no unprotected tree in sight')) break
+      if (refused.size && (!S.chopNatural || inField() || woodForTools(5))) break
+      const cands = logsToWalkTo()
+      const t = refused.size ? cands.find(p => {
+        // Aim only at a trunk base, never a higher log over a refused or banned base.
+        if (refused.has(S.key(p)) || !S.inZone(p) || !isSoil(S.block(p.offset(0, -1, 0)))) return false
+        const b = S.block(p)
+        return b && LOG_RE.test(b.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b)
+      }) : cands[0]
       if (!t) break
       const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
-      if (r && r.ok) got = await S.chopTree(Math.ceil((24 - units) / 4) + 1, { compareWood, ms: 90000, escalate: false, digTerrain: false })
+      if (r && r.ok) got = await chop(90000)
       if (!got) {
         for (const p of cands) if (p.distanceTo(t) <= 4) S.ban(`b${p.x},${p.y},${p.z}`, 30 * 60000)
         walks.push(`walk to the log at ${t.x},${t.y},${t.z} ${r && r.ok ? 'reached it and cut none' : 'ended: ' + ((r && (r.err || r.why)) || 'no path')}`)
