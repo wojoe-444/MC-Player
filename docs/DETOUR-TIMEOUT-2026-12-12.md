@@ -50,7 +50,7 @@ The saved evidence cannot separate these. `walker.log` has no timestamps and the
 
 ## What changed
 
-- `tools/offline/lib/loop-stall.js`: a 250 ms timer that writes `[loop-stall] <ISO time> late=…s cpu=…s share=…` whenever the walker's event loop runs at least 2 s late. It writes at most 20 stall lines, plus an opening anchor line and a timestamped `fatal:` line. A **share near 1** means the walker's own synchronous work held the loop. A **share near 0** means the walker was blocked or not scheduled. The ISO time lines up directly with `server.log`.
+- `tools/offline/lib/loop-stall.js`: a 250 ms timer that writes `[loop-stall] <ISO time> late=…s cpu=…s share=…` whenever the walker's event loop runs at least 2 s late. It writes at most 20 stall lines, plus an opening anchor line and a timestamped `fatal:` line. The share measures CPU time across all threads divided by elapsed time. It can exceed 1. A high value suggests profiling the process, while a low value is consistent with waiting or scheduling delays. Convert UTC timestamps to the server log time zone before comparing them.
 - `tools/offline/lib/experience-walker.js`: starts the watch and notes the fatal error's time before exiting. Behaviour, IPC events, `ready` fields and exit codes are unchanged.
 - `test/offline.walker-stall.test.js` (2.3 s, serial):
   - unit checks of the watch with a fake clock and CPU counter, covering the cap and fatal notes
@@ -61,7 +61,7 @@ Related suites still pass: `offline.experience-route`, `offline.detour`, `offlin
 
 ## Next time it happens
 
-Read `walker.log` alongside `server.log`. If a `late=` line with a low share lands where the runner's samples stop and the server reports no lag, the cause is outside the walker (host or I/O). If the share is high, profile the walker at that moment. Either way the 12 December disconnect stays unattributed. Do not count it against route learning or the travel network.
+Read `walker.log` alongside `server.log`. If a `late=` line with a low share lands where the runner's samples stop and the server reports no lag, investigate host contention and blocking I/O, including waits inside the walker. If the share is high, profile the walker at that moment. Either way the 12 December disconnect stays unattributed. Do not count it against route learning or the travel network.
 
 ## Transferable lessons
 

@@ -81,3 +81,16 @@ test('walker wiring: physicsTick listeners stay constant over failed encounters,
     assert.ok(bot.listenerCount('physicsTick') < baseline + 1, 'stop() and detach() leave no walker listener')
   } finally { sim.dispose(); fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('stall diagnostics tolerate a failed log sink and keep the full stall allowance', () => {
+  let t = 0
+  const w = createStallWatch({ write() { throw Error('sink unavailable') }, now: () => t, maxLines: 1 })
+  try {
+    w.start()
+    assert.equal(w.lines, 0)
+    t += 3000
+    w.check()
+    assert.equal(w.lines, 1)
+    w.note('fatal')
+  } finally { w.stop() }
+})
