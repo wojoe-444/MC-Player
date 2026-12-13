@@ -15,6 +15,8 @@ The findings below describe #569. The current regression checks the original rev
 
 ### A3 timing experiment
 
+For a fresh offline campaign set `OFFLINE_WALK_TIMING=1` in the launching shell for training and both replay arms. The manifest records this setting. It requires the offline bench port and campaign identity. Unset it for the default behavior. Explicit observer configuration takes precedence.
+
 Set `api.worldMemoryCfg.observer.slideIdleStart = true` when constructing the bot's memory, or pass `cfg: { slideIdleStart: true }` directly to `createObserver`. Only boolean true opts in. The observer keeps the latest stationary position and time until movement exceeds 0.4 blocks between samples. The sample that closes a leg immediately anchors the next one. A pause under six sampled seconds during travel still counts toward elapsed time. The 16-block net minimum, three-minute cap, picker gates and replay judge are unchanged.
 
 The synthetic test saves and reopens the store before reading each trip. With 16 departure phases on the same two-second grid, all corrected walks were retained. True 12 and 6 second walks each measured exactly on four phases and two seconds high on twelve. True 4 second walks measured 4 or 6 seconds and true 5 second walks measured 6 or 8. The four-trip test weights equivalent phase pairs as in the original controls.
