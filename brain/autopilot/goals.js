@@ -55,6 +55,18 @@ module.exports = function makeGoals(S, M, api, log) {
   G.milestone = milestone
 
   const cobbleRe = /^(cobblestone|cobbled_deepslate|blackstone)$/
+  // The crafting skill's recipes use one stone type per item. Count across
+  // stacks, keeping the existing total threshold even for the cheaper sword.
+  function largestStoneSupply(minTotal) {
+    let cobble = 0, slate = 0, black = 0
+    for (const i of S.items()) {
+      if (i.name === 'cobblestone') cobble += i.count
+      else if (i.name === 'cobbled_deepslate') slate += i.count
+      else if (i.name === 'blackstone') black += i.count
+    }
+    return cobble + slate + black >= minTotal ? Math.max(cobble, slate, black) : 0
+  }
+  const needsSword = () => !S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))
   const stoneSrc = /^(stone|cobblestone|deepslate)$/
   const tier = (k) => S.toolTier(k)
   // why the food step found no animal to hunt (G.stepWhy, so the journal's result line says which filter took the passive animals it knows of)
@@ -260,14 +272,17 @@ module.exports = function makeGoals(S, M, api, log) {
         got += 1
       }
       return S.count(cobbleRe) >= 8 ? true : 'explore' } },
-    { id: 'stone-tools', need: () => S.count(cobbleRe) >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2 || !S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))) && stoneForTools(), run: async () => {
+    { id: 'stone-tools', need: () => {
+      const stock = largestStoneSupply(3)
+      return ((stock >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2)) || (stock >= 2 && needsSword())) && stoneForTools()
+    }, run: async () => {
       let ok = true
       if (tier('pickaxe') < 2) ok = (await S.craft('stone_pickaxe', 1)) && ok
       if (tier('axe') < 2) ok = (await S.craft('stone_axe', 1)) && ok
-      if (!S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))) ok = (await S.craft('stone_sword', 1)) && ok
+      if (needsSword()) ok = (await S.craft('stone_sword', 1)) && ok
       if (tier('pickaxe') >= 2) milestone('stone-pick', 'Stone tools done.')
       return ok } },
-    { id: 'furnace', need: () => !S.has('furnace') && S.count(cobbleRe) >= 8 && !furnaceNear(48), run: async () => (await S.craft('furnace', 1)) } ,
+    { id: 'furnace', need: () => !S.has('furnace') && largestStoneSupply(8) >= 8 && !furnaceNear(48), run: async () => (await S.craft('furnace', 1)) } ,
 
     // --- food ---
     { id: 'food', need: () => S.foodPoints() + S.rawFood() * 3 < 14 && bot.food < 17, cool: 45000, run: async () => {
