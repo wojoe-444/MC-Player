@@ -23,6 +23,8 @@ Untruncated client lag and module rows. No offline-lighting.log or captured slow
 
 Ordinary fs-latency reader exited 2. Host 810 ticks 09:18:59.709 to 09:34:41.841, maximum gap 32.334 s. Filesystem 688 probes with matching footer 09:18:59.710 to 09:34:42.237, maximum gap 113.329 s. Of 45 overlapping non-startup windows, 27 mixed, three without a slow sample and 15 unknown, including the longest stall. Overlap does not identify cause.
 
+A follow-up check of the two filesystem rows spanning 09:21:45.716 to 09:23:39.045 splits the 113.329 s gap into 108.162 s between `atMs` and `startMs` around temporary directory creation, 4.107 s in the timed probe (including 3.628 s writing), and 1.060 s until the next tick. The first interval includes the server timeout. It cannot distinguish time spent in the filesystem from worker scheduling delays. The runner checks for live activity after sampling in the same loop, so the 115.728 s gap between checks is distinct from the duration of any single process query.
+
 Independent two-second observer retained 352 polls in search-observations.jsonl from 09:18:59.662 to 09:34:43.807. Computed directly from poll timestamps, outside the timeline reader's default filename. Worst gap 114.521 s ending 09:23:37.992. Longest journal outcome gap 149.820 s. Of 255 server samples, seven lacked positions at t=150.7 through 258.8, largest sample interval 93.1 s. Unknown intervals may hide short states.
 
 ## All gameplay stalls over 1.5 seconds
