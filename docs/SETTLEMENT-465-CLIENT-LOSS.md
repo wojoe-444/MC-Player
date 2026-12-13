@@ -86,6 +86,14 @@ Run the diagnostic with --json to see timing intervals overlapping the 15 second
 
 Compare these intervals with an independent host scheduling sample before changing startup. If slow initialization recurs, test loading dependencies before connection under matched conditions. Keep the existing timeout and restart limits. A full explanation of a failed run still leaves the failure in the record.
 
+### Synchronous client startup
+
+For future runs with the instrumented bot and offline preload, look for `kind: "startup"` in each disconnect's `clientLag.rows` with `--json`. Each row gives the client PID, UTC end time in epoch milliseconds (`at`), monotonic duration (`ms`), phase and status. When the supervisor tail identifies the life, the report excludes startup rows from other PIDs and rows ending before that life began. Otherwise it can only match by time. The table's `next_startup_s` still measures the replacement's time to login.
+
+The four consecutive phases begin inside the existing four-second callback. `require` loads the brain, `setup` prepares it through safehand startup, `register` runs loadModules, and `start` covers module starts through the return from attach. A phase is marked `failed` if an exception escapes to the loader. Individual module errors handled internally can still yield `ok`. The preload appends one batch after return or throw. Termination while blocked can lose the whole batch. The same byte and record limits apply to all lag rows.
+
+The synthetic startup test advances the clock by 23 seconds during registration and checks overlap across a disconnect, restart filtering, throws in all four phases and failed writes. It cannot establish the cause of the five historical early timeouts. Elapsed time includes host scheduling delays and synchronous I/O, and excludes asynchronous completion.
+
 ### Independent scheduling samples
 
 For a future campaign run, add `--host-canary` to record an independent worker's one-second wall-clock samples. The JSON diagnostic reports `host.maxGapMs` for intervals overlapping the 30 seconds before each disconnect, including the full gap that spans it, and `host.minFreeMiB` for samples taken inside that window. Missing coverage, invalid timing or an absent file yields null. The earlier `pre.canaryS` is a bed loop estimate, shown as `bed_proxy_s` in the text report. Its units and sampling differ. The worker shares the runner process and disk. Wall clock adjustments and file writes can also stretch gaps, so these measurements alone cannot establish CPU starvation.

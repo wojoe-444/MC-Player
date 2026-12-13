@@ -130,7 +130,7 @@ function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 3
     const pre = inWin(e.at, () => true)
     rows.push({
       host: hostWindow(host, e.at),
-      clientLag: require('./client-lag').overlap(p.lag, e.at),
+      clientLag: require('./client-lag').overlap(p.lag, e.at, life),
       id: p.id, kind: e.k, reason: e.reason, at: e.at, t: +((e.at - t0) / 1000).toFixed(0),
       lifeS: login ? Math.round((e.at - login.at) / 1000) : null,
       pid: life ? life.pid : null,

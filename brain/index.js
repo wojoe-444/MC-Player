@@ -27,7 +27,7 @@ const NORMALIZE_FILLER = /\b(hey|yo|claude|bot|ozogo444|please|pls|plz|can you|c
 // same normalisation as handleCommand() in join.js
 const normalize = (text) => String(text).toLowerCase().replace(/[^\w\s',.-]/g, ' ').replace(NORMALIZE_FILLER, ' ').replace(/\s+/g, ' ').trim()
 
-module.exports = function attach(deps) {
+module.exports = function attach(deps, startup) {
   const { bot, say, goals, tryGoto, stopNav = () => {}, farm, excavation } = deps
   const dir = deps.dir || path.resolve(__dirname, '..')
   const stateDir = deps.stateDir || path.join(__dirname, 'state')
@@ -555,7 +555,9 @@ module.exports = function attach(deps) {
     newsTimer = setTimeout(announceWhatsNew, 8000); if (newsTimer.unref) newsTimer.unref()
     focusTimer = setTimeout(requeueFocused, 12000); if (focusTimer.unref) focusTimer.unref()
     safehand.start()
+    startup?.('register')
     loadModules()
+    startup?.('start')
     for (const h of handles) { try { h.start && h.start() } catch (e) { log('BRAIN_MODULE_ERROR', `${h.name}.start: ${e.stack || e.message}`) } }
     checkRequires()
     // Hands, watch stage (brain/motor/hands.js): installed AFTER the modules started so it wraps the autopilot's equip wrapper too and sees the real caller.
