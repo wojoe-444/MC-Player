@@ -127,6 +127,10 @@ counts as unobserved, not as zero. Every build starts with a reset, so building 
 include it carry the file in their version. It has only been planned and simulated, never built on a server or played. The doctrine is in `docs/civ/DOCTRINE.md`, and the
 capability registry is checked by `node tools/civ/registry.js`.
 
+It also probes, at the end, every block it built (ladders, beds, table, furnace, chests, torches), and the "stock observed" check keeps the parsed end probes and the server's
+crafted, mined and used counters as `detail.c1` in `result.json`. `node tools/civ/shadow-offline.js run <runDir>` reads them (read-only) for the shadow reward of issue #730; no check,
+pass, outcome or verdict depends on them.
+
 ## Matched experience experiment: retained versus reset memory (issue #453, opt-in, standalone)
 
 `experience.js` is its own command (`bed.js` does not know it): it plans, forks, runs and reads **paired arms from one checkpoint of a campaign**, the same frozen build and the same world and bag in both, the bot's memory kept in one (retained) and first-life in the other (reset).

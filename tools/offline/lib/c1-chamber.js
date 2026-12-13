@@ -7,6 +7,7 @@
 //   stockCmds(layout, stock) -> the chest-filling commands and the slot plan (throws when the stock does not fit or names an unknown item)
 //   reset(layout)       -> commands that empty the chests, clear dropped items and air out the room; build() always starts with them, so a rebuild is a reset
 //   evidence(sc, ctx)   -> what a finished run proves about retrieval and transport, with the starting bag and the stock kept apart
+//   shadowEvidence(sc, ctx) -> the parsed end probes, the infrastructure still standing and the server's counters, kept in result.json for the shadow reward (#730)
 //
 // Doctrine (docs/civ/DOCTRINE.md): the STARTING BAG and the CHEST STOCK are two separate ledgers. An item the bot started with never counts as retrieved. Retrieval needs
 // both a chest that lost the item (an end probe) and a bag that gained it; transport needs that retrieved item seen on the surface or in the delivery chest. A missing
@@ -24,7 +25,7 @@ const AT = { x: -28, z: 16, floor: 40 }        // the room's north-west floor co
 const SIZE = { dx: 9, dz: 9, h: 3 }
 const DEFAULT_STOCK = { oak_log: 64, ladder: 32, bread: 32, torch: 32, coal: 16, cobblestone: 64 }
 const DEFAULT_STARTING = [['bread', 8]]
-const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace']
+const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace', 'torch']   // every kind infraCells probes at the end: the start count comes from here
 const SLOTS = 27
 
 function layout(at = AT) {
@@ -82,9 +83,18 @@ function stage(L) {
 
 // probes: what each stock chest still holds of each stocked item, and what the delivery chest holds, at the end (1.21 `execute if items` answers "Test passed, count: N")
 const probeCmd = ([x, y, z], name) => `execute if items block ${x} ${y} ${z} container.* minecraft:${name}`
+// and (issue #730) whether every built block the room depends on still stands at the end: the shadow reward charges infrastructure lost
+function infraCells(L) {
+  const cells = []
+  for (let y = L.shaft.y0; y <= L.shaft.y1; y++) cells.push(['ladder', [L.shaft.x, y, L.shaft.z]])
+  for (const b of L.beds) cells.push(['red_bed', b.foot], ['red_bed', b.head])
+  cells.push(['crafting_table', L.table], ['furnace', L.furnace], ...[...L.chests, L.delivery].map(p => ['chest', p]), ...L.torches.map(p => ['torch', p]))
+  return cells
+}
 function probes(L, stock) {
   const names = Object.keys(stock)
-  return [...L.chests.flatMap((p, i) => names.map(n => ({ id: `c1.stock.${i}.${n}`, cmd: probeCmd(p, n) }))), ...names.map(n => ({ id: `c1.delivered.${n}`, cmd: probeCmd(L.delivery, n) }))]
+  return [...L.chests.flatMap((p, i) => names.map(n => ({ id: `c1.stock.${i}.${n}`, cmd: probeCmd(p, n) }))), ...names.map(n => ({ id: `c1.delivered.${n}`, cmd: probeCmd(L.delivery, n) })),
+    ...infraCells(L).map(([name, [x, y, z]], k) => ({ id: `c1.infra.${name}.${k}`, cmd: `execute if block ${x} ${y} ${z} minecraft:${name}` }))]
 }
 // a probe's answer: a count, 0 for "failed", null when the probe is missing or errored (unobserved is not zero)
 function readProbe(out) {
@@ -126,6 +136,21 @@ function evidence(sc, ctx) {
   return out
 }
 
+// what the shadow reward (tools/civ/shadow-offline.js, issue #730) reads back from result.json: the end probes parsed (null = unobserved), the infrastructure still
+// standing, and the server's own crafted, mined and used counters. Kept on the "stock observed" check as detail; it never changes a check's ok.
+const bare = (k) => String(k).replace(/^minecraft:/, '')
+function shadowEvidence(sc, ctx) {
+  const { layout: L, stock } = sc.c1, pr = (ctx && ctx.probes) || {}, names = Object.keys(stock)
+  const infra = {}
+  infraCells(L).forEach(([n], k) => { const v = readProbe(pr[`c1.infra.${n}.${k}`]); infra[n] = infra[n] === null || v == null ? null : (infra[n] || 0) + (v > 0 ? 1 : 0) })
+  const st = (ctx && ctx.stats) || {}, group = (g) => { const o = st['minecraft:' + g]; return o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [bare(k), v])) : undefined }
+  return {
+    chests: L.chests.map((_, i) => Object.fromEntries(names.map(n => [n, readProbe(pr[`c1.stock.${i}.${n}`])]))),
+    delivered: Object.fromEntries(names.map(n => [n, readProbe(pr[`c1.delivered.${n}`])])),
+    infra, stats: Object.keys(st).length ? { crafted: group('crafted'), mined: group('mined'), used: group('used') } : null
+  }
+}
+
 function scenario({ name = NAME, stock = DEFAULT_STOCK, starting = DEFAULT_STARTING, minutes = 10, at = AT } = {}) {
   const L = layout(at)
   stockCmds(L, stock)                                                      // throws early on a stock that cannot be built
@@ -146,7 +171,7 @@ function scenario({ name = NAME, stock = DEFAULT_STOCK, starting = DEFAULT_START
     judge: (ctx) => {
       const ev = evidence(sc, ctx), check = (id, ok, value, want) => ({ id, ok: !!ok, value, want })
       return [
-        check('stock observed at the end (every chest probed)', ev.unobserved.filter(u => u.startsWith('stock:')).length === 0, ev.unobserved.join(', ') || 'all', 'all'),
+        { ...check('stock observed at the end (every chest probed)', ev.unobserved.filter(u => u.startsWith('stock:')).length === 0, ev.unobserved.join(', ') || 'all', 'all'), detail: { c1: shadowEvidence(sc, ctx) } },
         check('retrieved from the stock chests (chest lost it, bag gained it)', ev.totals.retrieved > 0, ev.totals.retrieved, '> 0'),
         check('carried retrieved stock out of the room', ev.totals.transported > 0, ev.totals.transported, '> 0'),
         { ...check('new pillars left standing', (ctx.newPillars || []).length === 0, (ctx.newPillars || []).length, 0), ...(ctx.multiplayer ? { scope: 'world' } : {}) },
@@ -198,4 +223,4 @@ function checkWorlds(list, worlds) {
   if (bad.length) throw new Error('these C1 fixtures do not fit the chosen worlds: ' + [...new Set(bad)].slice(0, 6).join('; '))
 }
 
-module.exports = { NAME, AT, DEFAULT_STOCK, DEFAULT_STARTING, MARKERS, layout, stockCmds, reset, stage, probes, readProbe, evidence, scenario, fits, check, fixtures, byName, isC1, versionFor, select, checkWorlds }
+module.exports = { NAME, AT, DEFAULT_STOCK, DEFAULT_STARTING, MARKERS, layout, stockCmds, reset, stage, infraCells, probes, readProbe, evidence, shadowEvidence, scenario, fits, check, fixtures, byName, isC1, versionFor, select, checkWorlds }
