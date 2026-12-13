@@ -1649,3 +1649,16 @@ test('a rejected craft still fails preparation and an interruption propagates', 
   await assert.rejects(iron.run(), { name: 'AbortError' })
   assert.equal(G.state.mine, null)
 })
+
+test('a partial timber pickup keeps the new shaft pending without charging a failed iron start', async t => {
+  const { G, S, iron, wood, bag } = ladderPrep(t, { ladder: 3, oak_log: 2 })
+  const before = JSON.stringify(G.mission.shipment())
+  S.chopTree = async () => { bag.oak_log++; return 1 }
+  assert.ok(await wood.run())
+  assert.equal(bag.oak_log, 3)
+  assert.equal(iron.need(), false)
+  assert.equal(wood.need(), true)
+  assert.equal(JSON.stringify(G.mission.shipment()), before)
+  assert.equal(G.state.mine, null)
+  assert.equal(bag.ladder, 3)
+})
