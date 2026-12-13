@@ -185,6 +185,8 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 33. **Keep supplied inputs and earned outcomes in separate ledgers.** A stocked fixture speeds up development, but record the starting bag and the supplied stock apart, and credit only items observed leaving the supply and arriving in the bag. Keep a status as a record of proof rather than of stock, and do not let missing evidence or supplied inputs certify it. Report assumptions, executable evidence and remaining certification as three lists. See [the CIV doctrine](../civ/DOCTRINE.md). *(Transfers.)*
 
+34. **Reserve against a read, and count what moved after it.** When several actors share one stock, a reservation log alone does not stop double spending: an actor can plan from a read taken before another actor's withdrawal. Stamp every read with the log's sequence number, subtract the holds still open and every withdrawal recorded after the read, and keep a protected reserve on top. A stale read then only reserves less. Measure each transfer by the actor's own inventory change and record it even when the step is interrupted, or a later cleanup gives away the actor's own items. Expire holds of a crashed actor. Proven offline only (`test/warehouse.test.js`; switching off either rule fails the two-consumer tests). *(Transfers.)*
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
