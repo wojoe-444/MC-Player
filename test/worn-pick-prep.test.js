@@ -314,13 +314,17 @@ test('mixed kit yields to loaded mission cargo', async t => {
   assert.equal(G.pick()?.id, 'iron')
 })
 
-for (const reason of ['table', 'sticks', 'hunger', 'deadline', 'owner']) {
+for (const reason of ['table', 'hidden table', 'sticks', 'hunger', 'deadline', 'owner']) {
   test('recheck ' + reason + ' during second inventory sync', async t => {
     let observed
     const run = splitMine(t, 'mixed', { afterFirst({ S, bot, costs, advance }) {
       observed = costs
       S.resyncInventory = async () => {
         if (reason === 'table') S.tableNear = () => null
+        if (reason === 'hidden table') {
+          S.tableNear = () => ({ position: bot.entity.position.floored().offset(3, 0, 0) })
+          S.canSee = () => false
+        }
         if (reason === 'sticks') bot.inventory.updateSlot(S.items().find(i => i.name === 'stick').slot, null)
         if (reason === 'hunger') bot.food = 10
         if (reason === 'deadline') advance(S.stepDeadline - Date.now() + 1)
