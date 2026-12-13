@@ -26,11 +26,11 @@ function start(period, now = () => process.hrtime.bigint(), schedule = setTimeou
   arm()
   return {
     sleep(requestedMs) {
-      const span = append(data.sleeps, 1024, [ms(), requestedMs, null])
+      const span = append(data.sleeps, 1280, [ms(), requestedMs, null])
       return () => { span[2] = ms() }
     },
     sample(rc) {
-      const row = append(data.samples, 1024, { startMs: ms(), commands: [], endMs: null })
+      const row = append(data.samples, 1280, { startMs: ms(), commands: [], endMs: null })
       return {
         cmd(command) {
           const span = append(row.commands, 6, [ms(), null])
@@ -45,7 +45,7 @@ function start(period, now = () => process.hrtime.bigint(), schedule = setTimeou
       }
     },
     tick(supervisor) {
-      const span = append(data.ticks, 1024, [ms(), null])
+      const span = append(data.ticks, 1280, [ms(), null])
       try { return supervisor.tick() } finally { span[1] = ms() }
     },
     guard(check) {

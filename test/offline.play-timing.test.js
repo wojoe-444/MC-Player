@@ -70,6 +70,25 @@ test('bounded streams, rejected commands and unknown coverage', async () => {
   assert.ok(cancelled && t.truncated)
   assert.equal(t.maxHeartbeatGapMs, null)
   assert.deepEqual(t.samples[0].commands, [[0, 1]])
-  assert.deepEqual([t.beats, t.samples, t.sleeps, t.ticks, t.guards].map(a => a.length), [4096, 1024, 1024, 1024, 256])
+  assert.deepEqual([t.beats, t.samples, t.sleeps, t.ticks, t.guards].map(a => a.length), [4096, 1280, 1280, 1280, 256])
   assert.doesNotMatch(JSON.stringify(t), /PRIVATE/)
+})
+
+test('a full hour at the fastest ordinary three-second cadence retains the final sample', () => {
+  let now = 0, beat
+  const timing = start(30000, () => BigInt(now) * 1000000n, fn => { beat = fn; return 1 }, () => {})
+  for (let i = 1; i <= 1200; i++) {
+    const wake = timing.sleep(3000)
+    for (let n = 0; n < 3; n++) { now += 1000; beat() }
+    wake()
+    timing.sample({}).finish()
+    if (i % 11 === 0) timing.guard(() => {})
+    timing.tick({ tick () {} })
+  }
+  const result = timing.stop()
+  assert.equal(result.truncated, false)
+  assert.equal(result.maxHeartbeatGapMs, 1000)
+  assert.equal(result.samples.at(-1).endMs, 3600000)
+  assert.equal(result.ticks.length, 1200)
+  assert.equal(result.sleeps.length, 1200)
 })
