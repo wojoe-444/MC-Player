@@ -1,0 +1,13 @@
+{
+  "name": "mobdrops",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in mob-drop collection: checks an existing farm's hopper-fed chest, sorts each drop kind into its own chest, credits only new deliveries seen between two reads, and keeps old stock, declared hand inputs and unattributable units apart. Never fights, digs or places.",
+  "requires": [
+    "autopilot"
+  ],
+  "provides": [
+    "mobdrops"
+  ],
+  "claims": []
+}

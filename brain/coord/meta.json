@@ -1,0 +1,16 @@
+{
+  "name": "coord",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in demand-based coordination: bots share one plan of production targets, claim them by priority, work bounded batches through the existing jobs and credit only what the chests show.",
+  "requires": [
+    "autopilot",
+    "bricks",
+    "charcoal",
+    "warehouse"
+  ],
+  "provides": [
+    "coord"
+  ],
+  "claims": []
+}

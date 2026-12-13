@@ -255,6 +255,7 @@ test('a restart releases only the trade order\'s own reservations; the warehouse
     const read = () => [{ chest: W1, count: 64, seq: book.seq() }]
     book.reserve({ by: 'A', request: 'trade:iron_pickaxe', item: 'emerald', want: 5, reads: read() })
     book.reserve({ by: 'A', request: 'kit:bread', item: 'bread', want: 5, reads: read() })
+    book.reserve({ by: 'A', request: 'coord:restock:bread', item: 'bread', want: 5, reads: read() })
     book.reserve({ by: 'A', request: 'bread@9,64,0', item: 'bread', want: 7, reads: read() })
     return { w, book }
   }
@@ -263,18 +264,16 @@ test('a restart releases only the trade order\'s own reservations; the warehouse
     openRequest(st, 'start', b.now)
     await runOrder(b.io, market(b, {}), { orderChest: ORDER, item: 'iron_pickaxe', level: 1, maxEach: 9, budget: 9 }, st, { book, by: 'A', source: { warehouse: [W1] }, now: b.now })
     assert.deepStrictEqual(book.holds().filter(h => h.why === 'restart').map(h => h.request), ['trade:iron_pickaxe'])
-    assert.deepStrictEqual(book.active('A').map(h => h.request).sort(), ['bread@9,64,0', 'kit:bread'])
+    assert.deepStrictEqual(book.active('A').map(hold => hold.request).sort(), ['bread@9,64,0', 'coord:restock:bread', 'kit:bread'])
   }
   {
     const { runRestock } = require('../brain/warehouse/restock')
     const { w, book } = setup(), b = botIn(w)
-    const ours = (h) => !/^(kit|trade):/.test(String(h.request || ''))
+    const ours = require('../brain/warehouse').ownsWarehouseHold
     await runRestock(b.io, { warehouse: [W1], requests: [{ chest: [9, 64, 0], item: 'bread', level: 1 }] }, {}, { book, by: 'A', ownsHold: ours })
-    assert.deepStrictEqual(book.active('A').map(h => h.request).sort(), ['kit:bread', 'trade:iron_pickaxe'])
+    assert.deepStrictEqual(book.active('A').map(hold => hold.request).sort(), ['coord:restock:bread', 'kit:bread', 'trade:iron_pickaxe'])
     assert.ok(ownsTradeHold({ request: 'trade:x' }) && !ownsTradeHold({ request: 'kit:x' }))
   }
-  const src = fs.readFileSync(path.join(__dirname, '..', 'brain', 'warehouse', 'index.js'), 'utf8')
-  assert.ok(src.includes("const ours = (h) => !/^(kit|trade):/.test(String(h.request || ''))"), 'the warehouse job uses the same ownership rule as this test')
 })
 
 test('order rules: only utility equipment, a price limit and a budget; not configured stops before walking; the plan stays inside the limits', async () => {

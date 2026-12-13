@@ -110,7 +110,23 @@
     "A bounded played run (runs and minutes stated) on observed, unsupplied iron: nothing seeded in any chest, the output chest read at both ends, and golem kills counted by the server to separate drops from iron put in by hand."
    ]
   },
-  { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "provisional", "unlocks": [],
+   "assumptions": [
+    "The mob farm already exists and is declared: its spawning space, drop and whatever kills the mobs are outside this job (a person built it, or the bot's own mob farm build). The bot only checks that a hopper feeds the collection chest.",
+    "Whatever arrives in the collection chest between two of the bot's reads is the farm's output, unless a person declares it as supplied by hand; nothing else tells a drop from an item put in by hand.",
+    "The sorting chests and the kinds they take are named by a person; kinds with no chest stay in the farm's chest, and items that are not mob drops are never taken."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/mobdrops.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock world: old stock in the collector and in the sorting chests read at commissioning and never credited; repeated mob deliveries sorted by kind and credited equal to the mock's drop ledger; declared hand inputs, disturbed windows, a failed read and extra units in an output chest kept apart and never credited; partial stores settle old stock first; per-kind renewal after two refills from an observed empty read; the bot's own units never stored; no placing, digging or attacking; dry farm, changed farm, stop and resume; commands, reuse of the mob farm's chest and loading through brain/index.js" }
+   ],
+   "remaining": [
+    "Building an isolated farm from a supplied settlement (issue #736 asks for it; this provisional step covers collection, sorting and storage only).",
+    "One played run on the offline bed: a mob farm dropping into a hopper over the collection chest, the bot collecting and sorting across at least two refills, every chest read at both ends.",
+    "Server checks: taking from a hopper-fed double chest while the hopper delivers, line of sight to the collector from where the bot stands, the existing kill routine and this job sharing the farm's chest.",
+    "A bounded played run (runs and minutes stated) on unsupplied drops: nothing seeded in any chest, and a server kill or drop counter to tell drops from items put in by hand."
+   ]
+  },
   {
    "id": "civ-22", "issue": 737, "title": "Manufacture bulk building materials", "status": "provisional", "unlocks": [],
    "assumptions": [
@@ -141,7 +157,20 @@
     "Tool durability: a worn pickaxe in the kit chest counts as present today."
    ]
   },
-  { "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "provisional",
+   "requires": ["civ-13"], "unlocks": [],
+   "assumptions": [
+    "The fixture world of the CIV-13 and CIV-22 tests: a chest slot holds 64, fetch and store move items between chest and bag, 4 stone craft into 4 stone bricks, walking always arrives.",
+    "Both bot processes see one plan file on a shared disk; the exclusive lock (brain/board/store.js acquire) holds across them (unverified across two real bots).",
+    "The brick, charcoal and restock inputs are supplied stocked chests (fixtures), not the settlement's own renewable output."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/coord.test.js", "at": "2026-12-13", "result": "pass", "summary": "two bots on one plan file through the real brick, charcoal and restock loops: different work and no duplicate batch, handoff after interruption and after a lapsed lease, switching at saturation and back on new demand, owner cancellation mid-batch, zones, danger, stale reads, no credit without an observed chest gain; disabling each rule fails a test" }],
+   "remaining": [
+    "One offline-server run with two real bot processes on the C1 fixture: both opt in, split two targets, one is stopped mid-batch and the other finishes; judged by end probes of the chests, not by the plan file.",
+    "A bounded played run on observed, unsupplied stock (bricks from the bots' own cobblestone, bread from the food plot) with the joint output read from the chests."
+   ]
+  },
   {
    "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "provisional",
    "requires": ["civ-13"], "unlocks": [],
