@@ -14,7 +14,8 @@ const T0 = Date.UTC(2026, 11, 1)
 const SEEDS = require(path.join(ROOT, 'tools/offline/worlds')).DEV.slice(0, 6).map((w) => ({ id: w.id, seed: w.seed }))   // development worlds only; the acceptance file is never read
 
 // ------------------------------------------------------------------ policies
-const COPY = ['brain/autopilot/goals.js', 'brain/autopilot/retries.js', 'brain/autopilot/retry.js', 'brain/autopilot/commit.js', 'brain/autopilot/missions.js', 'brain/autopilot/mission.js',
+const COPY = ['brain/motor/tooltier.js', 'brain/autopilot/fastscan.js',
+  'brain/autopilot/goals.js', 'brain/autopilot/retries.js', 'brain/autopilot/retry.js', 'brain/autopilot/commit.js', 'brain/autopilot/missions.js', 'brain/autopilot/mission.js',
   'brain/autopilot/skills.js', 'brain/autopilot/timber.js', 'brain/autopilot/projectsolo.js', 'brain/memory/brief.js', 'brain/los.js', 'brain/reflexes.js', 'brain/meta.js', 'brain/taxonomy.json', 'brain/treefarm/trees.js',
   'brain/memory/world/identity.js', 'brain/memory/world/ids.js', 'tools/offline/lib/replay-sim.js']
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '\n')
@@ -308,4 +309,4 @@ if (!isMainThread && workerData && workerData.retryValidationWorker) {
   })
 }
 
-module.exports = { ROOT, MIN, HOUR, T0, SEEDS, MUTANTS, MAX_JOBS, resolveJobs, policyDir, sim, cleanup, world, play, createPool, worstWindow, recovery, chore, productive }
+module.exports = { COPY, ROOT, MIN, HOUR, T0, SEEDS, MUTANTS, MAX_JOBS, resolveJobs, policyDir, sim, cleanup, world, play, createPool, worstWindow, recovery, chore, productive }

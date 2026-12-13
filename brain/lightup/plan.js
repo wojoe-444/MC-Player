@@ -158,7 +158,7 @@ async function connected(w, start, center, opts = {}) {
   return seen
 }
 
-// Fast plan-local flat-grid flooder: caches w.cost() once per voxel across all candidates,
+// Fast plan-local flat-grid flooder: caches w.cost() once per voxel between yields,
 // aborts immediately on keepDark leak, and collects covered dark indices with zero per-cell allocations.
 function makeFlatFlooder (w, dark, keepDark) {
   const pad = TORCH_LIGHT - 1
@@ -212,7 +212,7 @@ function makeFlatFlooder (w, dark, keepDark) {
   const dY = [0, 0, 1, -1, 0, 0]
   const dZ = [0, 0, 0, 0, 1, -1]
 
-  return function floodCover (c) {
+  function floodCover (c) {
     const cx = c[0], cy = c[1], cz = c[2]
     if (keepDark && keepDark(cx, cy, cz)) return null
     stamp++
@@ -279,6 +279,8 @@ function makeFlatFlooder (w, dark, keepDark) {
     }
     return cover
   }
+  floodCover.invalidate = () => costGrid.fill(0)
+  return floodCover
 }
 
 // Choose torch cells for `dark`. Greedy set cover: the cell whose light reaches the most still-dark spots goes first, never closer than the spacing rule
@@ -313,7 +315,11 @@ async function plan(w, dark, opts = {}) {
     if (cover === undefined) cover = fallbackCover(c)
     if (cover === null) { rejected.leak++; continue }
     cands.push({ c, cover })
-    if (++n % 20 === 0) await tick()
+    if (++n % 20 === 0) {
+      await tick()
+      // Terrain may have changed while the event loop handled packets.
+      if (flatFlood) flatFlood.invalidate()
+    }
   }
 
   const nc = cands.length

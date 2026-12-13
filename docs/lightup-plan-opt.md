@@ -12,13 +12,13 @@ Profiling `brain/lightup/plan.js`, `brain/lightup/world.js`, and `brain/autopilo
 ## Changes
 
 - Updated [brain/lightup/plan.js](../brain/lightup/plan.js):
-  - Added a strictly plan-local flat-grid flooder (`makeFlatFlooder`, bounded by `MAX_FLAT_VOL = 4,000,000`, falling back to `flood()` for huge sparse spans or unusual cost functions) that caches `w.cost()` once per voxel across all candidates in that single `plan()` call, uses a stamp-versioned `Uint32Array` + `Int32Array` buckets with lazy coordinate decoding, skips unused `nl === 1` bucket pushes, aborts immediately on the first `keepDark` hit, and records covered dark indices directly via a flat `Int32Array`.
+  - Added a strictly plan-local flat-grid flooder (`makeFlatFlooder`, bounded by `MAX_FLAT_VOL = 4,000,000`, falling back to `flood()` for huge sparse spans or unusual cost functions) that caches `w.cost()` once per voxel between yields in that single `plan()` call, uses a stamp-versioned `Uint32Array` + `Int32Array` buckets with lazy coordinate decoding, skips unused `nl === 1` bucket pushes, aborts immediately on the first `keepDark` hit, and records covered dark indices directly via a flat `Int32Array`.
   - Added a spatial bucket grid (`makeSpacingGrid`) for O(1) existing-torch spacing checks when `torches.length >= 16`.
   - Replaced repeated cover-set rescans in the greedy loop with an exact flat CSR inverted index (`dark -> candidates`) maintaining candidate gains incrementally in O(total edges) total work, precomputing `prefer(c)` once per candidate, marking newly crowded candidates directly against the just-chosen torch, and preserving exact strict-`>` earliest-candidate tie-breaking.
   - Tightened cooperative yield cadence (`tick()` every 20 candidates, before CSR/greedy, and every 8 greedy picks) to eliminate long event-loop stalls.
   - Replaced `[x, y, z]` tuple stack allocations in `connected()` with a flat `Int32Array` stack.
 - Updated [brain/lightup/world.js](../brain/lightup/world.js):
-  - Cached chunk column references in the snapshot-local `colCache` inside `makeWorld` to read `col.getBlockStateId()` directly without per-voxel string column keys, and skipped all-air `SingleValueContainer` sections in 16-block jumps inside `sky()`.
+  - Read the current chunk column for each lookup and skip empty air sections during a synchronous sky check.
 - Updated [brain/autopilot/lightup.js](../brain/autopilot/lightup.js):
   - Routed the existing-torch scan in `scanPlan()` through `fastscan.findBlocks` + `fastscan.blockIds` (falling back to the original function matcher when `bot.registry.blocksArray` is absent).
 
@@ -46,4 +46,4 @@ node tools/lightup-plan-bench.js
 node --test test/lightup.plan.test.js test/lightup-opt.test.js
 ```
 
-Scope & limits: Offline synthetic Prismarine 1.21.6 cave/surface worlds and open cavern workloads; no live server or gameplay trial. No cross-tick caches; `costGrid` and `colCache` live strictly inside a single `plan()` or `makeWorld()` call. All `brain/autopilot/light.js` code remains untouched (previous Neon batch boundary).
+Scope & limits: Offline synthetic Prismarine 1.21.6 cave/surface worlds and open cavern workloads; no live server or gameplay trial. Integration removed the column and sky caches and clears the cost grid after each planning yield. Timings above predate those changes. All `brain/autopilot/light.js` code remains untouched (previous Neon batch boundary).

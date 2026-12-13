@@ -386,7 +386,7 @@ module.exports = function makeGoals(S, M, api, log) {
       const out = mi.steer(first, { pick: plainPick, eligible: (s) => pickCtx().eligible(s), info: () => { const c = pickCtx(); return { night: c.night, dawn: c.dawn } } })
       mi.faults = 0
       return out && !allowed(out.id) ? first : out
-    } catch (e) { try { G.mission.fault(e) } catch {} return first }
+    } catch (e) { try { mi.fault(e) } catch {} return first }
   })
   // the step ids this bot's role may run: what a brief is allowed to name
   G.stepIds = () => steps.filter(s => G.role !== 'assistant' || (G.roleSteps || ASSISTANT_STEPS).has(s.id)).map(s => s.id)

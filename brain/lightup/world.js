@@ -12,26 +12,19 @@ function makeWorld(bot, Vec3, L, lv) {
   const scratch = new Vec3(0, 0, 0)
   const localScratch = new Vec3(0, 0, 0)
   const cache = new Map()                                  // stateId -> { open, floor, torchFloor }
-  const colCache = new Map()                               // (cx, cz) -> column | true | null
   const hasGetCol = !!(bot.world && typeof bot.world.getColumn === 'function')
   const zeroBlk = reg && reg.blocksByStateId && reg.blocksByStateId[0]
   const airZero = !!(zeroBlk && zeroBlk.boundingBox === 'empty' && !LIQUID.test(zeroBlk.name))
 
   const getCol = (x, z) => {
-    const cx = x >> 4, cz = z >> 4
-    const k = cx * 65536 + cz
-    let col = colCache.get(k)
-    if (col === undefined) {
-      if (!hasGetCol) col = true
-      else { try { col = bot.world.getColumn(cx, cz) || null } catch { col = null } }
-      colCache.set(k, col)
-    }
-    return col
+    // A scan yields between cells. Reacquire the column after unload or replacement.
+    if (!hasGetCol) return true
+    try { return bot.world.getColumn(x >> 4, z >> 4) || null } catch { return null }
   }
   const loaded = (x, z) => !!getCol(x, z)
 
-  const sidAt = (x, y, z) => {
-    const col = getCol(x, z)
+  const sidAt = (x, y, z, col = getCol(x, z)) => {
+    if (!col) return null
     if (col && col !== true && typeof col.getBlockStateId === 'function') {
       localScratch.x = x & 15; localScratch.y = y; localScratch.z = z & 15
       try { return col.getBlockStateId(localScratch) } catch { return null }
@@ -51,9 +44,8 @@ function makeWorld(bot, Vec3, L, lv) {
     }
     cache.set(s, c); return c
   }
-  const stat = (x, y, z) => { if (!loaded(x, z)) return null; const s = sidAt(x, y, z); return s == null ? null : info(s) }
+  const stat = (x, y, z) => { const s = sidAt(x, y, z); return s == null ? null : info(s) }
   const top = (bot.game && bot.game.height ? bot.game.height + (bot.game.minY || 0) : 320)
-  const skyCache = new Map()
   return {
     loaded,
     open: (x, y, z) => { const c = stat(x, y, z); return !!c && c.open },
@@ -62,12 +54,10 @@ function makeWorld(bot, Vec3, L, lv) {
     torchFloor: (x, y, z) => { const c = stat(x, y, z); return !!c && c.torchFloor },
     level: (x, y, z) => lv.level({ x, y, z }),
     cost: (x, y, z) => (loaded(x, z) ? L.cost(x, y, z) : 99),
-    // open sky: nothing solid or liquid above, to the build limit (cached per column and the lowest cell found clear)
+    // open sky: nothing solid or liquid above, to the build limit
     sky: (x, y, z) => {
-      const k = x * 65536 + z, c = skyCache.get(k)
-      if (c !== undefined && y >= c.y && c.open) return true
-      if (c !== undefined && !c.open && y <= c.y) return false
       const col = getCol(x, z)
+      if (!col) return false
       const fastSecs = airZero && col && col !== true && Array.isArray(col.sections) && typeof col.minY === 'number'
       for (let yy = y + 2; yy < top; yy++) {
         if (fastSecs) {
@@ -78,11 +68,11 @@ function makeWorld(bot, Vec3, L, lv) {
             continue
           }
         }
-        const s = sidAt(x, yy, z); if (s == null) break
+        const s = sidAt(x, yy, z, col); if (s == null) return false
         const b = reg.blocksByStateId[s]
-        if (b && (b.boundingBox === 'block' || LIQUID.test(b.name))) { skyCache.set(k, { y: yy, open: false }); return false }
+        if (b && (b.boundingBox === 'block' || LIQUID.test(b.name))) return false
       }
-      skyCache.set(k, { y, open: true }); return true
+      return true
     },
   }
 }
