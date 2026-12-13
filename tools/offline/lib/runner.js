@@ -108,6 +108,7 @@ async function runScenario(o) {
   const minutes = sc.minutes * (o.minutesScale || 1)
   const checkpoint = () => readJson(path.join(A[0].stateDir, 'autopilot-projects.json'), null)
   if ((trial || field || wood) && fs.existsSync(runDir)) throw Error('trial needs a fresh run directory')
+  const freshProbe = o.fsCanary && o.hostCanary && !fs.existsSync(runDir)
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
   const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
@@ -157,6 +158,7 @@ async function runScenario(o) {
   const samplesBy = Object.fromEntries(A.map(a => [a.id, []])), lifecycle = []
   let launched = false, playStart = null
   const stopCanary = o.hostCanary && require('./host-canary').start(o, runDir)
+  const stopProbe = freshProbe && stopCanary && require('./fs-canary').start(o, runDir)
   try {
     // a resumed world's terrain as the checkpoint left it, read from the files before any server touches them (the proof later that nothing was rebuilt)
     let startCounts = null, startPillars = null, resumeCheck = null, stopReason = null, saved = null
@@ -479,7 +481,9 @@ async function runScenario(o) {
     return finishFail(e)
   } finally {
     if (many && launched) require('./server-lifecycle').save(serverDir, runDir, A.map(a => a.username), playStart)
+    const stopped = stopProbe && stopProbe()
     if (stopCanary) await stopCanary()
+    if (stopped) await stopped
   }
   function cleanup() {
     // a campaign segment that could not be checkpointed keeps its world (moved into the run folder, so the next run cannot clear it) and its bot folders: nothing is deleted that is not saved somewhere

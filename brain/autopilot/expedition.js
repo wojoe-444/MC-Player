@@ -47,7 +47,7 @@ function route(G, S, LD, home) {
     t.cargo = gain
     mark(t, 'return', 'picked up ' + gain + ' new raw iron')
   }
-  async function exit(t, shaft) {
+  async function returnHome(shaft) {
     if (!atHome() && shaft && pos().y < shaft.entry[1] && !(await LD.up(shaft))) {
       // A climb can stall at a hole that was out of reach from the foot.
       // Retry only when we are now there and have actually repaired it.
@@ -55,7 +55,10 @@ function route(G, S, LD, home) {
       if (!LD.inColumn(shaft) || (S.stepDeadline && S.stepDeadline - Date.now() < 60000) ||
           !await LD.repair(shaft) || !await LD.up(shaft)) return fail('blocked ladder on return')
     }
-    if (!(await walkHome())) return false
+    return walkHome()
+  }
+  async function exit(t, shaft) {
+    if (!(await returnHome(shaft))) return false
     t.cargo = Math.max(0, Math.min(t.cargo, raw() - t.baseline))
     if (!t.cargo) { mark(t, 'prepare', 'lost cargo before return'); return fail('missing raw iron on return') }
     mark(t, 'deliver', 'home with ' + t.cargo + ' new raw iron')
@@ -77,6 +80,6 @@ function route(G, S, LD, home) {
     G.dayCount('ingots', credited)
     return true
   }
-  return { trip, mark, fail, walkHome, atHome, pickup, exit, deliver }
+  return { trip, mark, fail, walkHome, atHome, pickup, returnHome, exit, deliver }
 }
 module.exports = { create, normalize, route }

@@ -57,7 +57,7 @@ module.exports = function makeMining(S, api, log) {
     return n
   }
   // Mobs close or health low: fight a lone weak mob, otherwise wall in, eat and recover. Returns 'ok' | 'sealed'.
-  M.defend = async (hs) => {
+  M.defend = async (hs, retreat = null) => {
     const creeper = hs.find(e => e.name === 'creeper' && e.position.distanceTo(bot.entity.position) < 7)
     const strong = hs.length > 2 || bot.health < 10 || creeper
     if (!strong) {
@@ -69,6 +69,7 @@ module.exports = function makeMining(S, api, log) {
     const t0 = Date.now()
     while (Date.now() - t0 < 45000 && (bot.health < 18 || S.hostilesNear(7).length)) {
       S.check()
+      if (retreat?.() && !S.hostilesNear(7).length) break
       if (bot.food < 18 && S.foodPoints() > 0) await S.eat()
       await S.wait(1500)
     }
@@ -91,7 +92,7 @@ module.exports = function makeMining(S, api, log) {
   }
 
   // Staircase down to targetY. Returns {ok, y, reason}.
-  M.descend = async (targetY, { maxSteps = 150, dir0 = null } = {}) => {
+  M.descend = async (targetY, { maxSteps = 150, dir0 = null, stop = null } = {}) => {
     // every stair cell walked onto, in order: the way back up is this list walked backwards (M.goSurface), one step at a time. A single
     // path search from the bottom to the entry 60+ blocks up found 'no path' again and again, and the shaft was dropped each time (07:29)
     { const f = S.flo(bot.entity.position); M.descendPath = [[f.x, f.y, f.z]] }
@@ -100,6 +101,7 @@ module.exports = function makeMining(S, api, log) {
     let steps = 0, turns = 0
     while (Math.floor(bot.entity.position.y) > targetY && steps < maxSteps) {
       S.check()
+      if (stop?.()) return { ok: false, y: Math.floor(bot.entity.position.y), reason: 'injured' }
       if (S.hostilesNear(7).length) { await S.wait(500) }
       const p = S.flo(bot.entity.position)
       let moved = false; const why = []
@@ -116,7 +118,11 @@ module.exports = function makeMining(S, api, log) {
         if (S.hazardNear(n, 1).lava || S.hazardNear(c0, 1).lava || S.isLiquid(nb) || S.isLiquid(c0b) || S.isLiquid(c1b)) { why.push('lava/liquid'); continue }
         if (S.hazardNear(n, 1).water || S.hazardNear(c0, 1).water) { why.push('water near'); continue }
         let ok = true
-        for (const c of [c1, c0, n]) { const r = await S.clearCell(c); if (r !== 'ok') { ok = false; break } }
+        for (const c of [c1, c0, n]) {
+          const r = await S.clearCell(c)
+          if (stop?.()) return { ok: false, y: p.y, reason: 'injured' }
+          if (r !== 'ok') { ok = false; break }
+        }
         if (!ok) { why.push('cell would not clear'); continue }
         // one stair down: walk onto it directly (the pathfinder took up to a minute per stair on this machine, timing out and escalating,
         // so a whole shaft ran past the step's 10-minute budget at y34, 09:29); the pathfinder only when the direct step does not land
@@ -136,13 +142,14 @@ module.exports = function makeMining(S, api, log) {
       if (steps % 6 === 0) await S.pickup(5, 2500)
       if (steps % 10 === 0) await M.torch()
     }
-    await S.pickup(6, 3000)
+    if (!stop?.()) await S.pickup(6, 3000)
     return { ok: Math.floor(bot.entity.position.y) <= targetY, y: Math.floor(bot.entity.position.y), steps }
   }
 
   // Dig straight along `dir` for `len` blocks, mining visible ores of `targets` (regex) on the way.
-  // stop(): optional predicate to end early. Returns {len, mined, reason}.
-  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, floor = null, minY = -999 } = {}) => {
+  // stop() ends a branch at a cell boundary. Iron also supplies retreat()
+  // for injuries mid-cell, when even chasing loose drops must stop.
+  M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, retreat = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, floor = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
     const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
@@ -153,16 +160,37 @@ module.exports = function makeMining(S, api, log) {
     // Even without history, never resume in a terminal recess or bridge
     // across it. Check exposed footing again after clearing the next cell.
     const offLevel = p => p.y !== floor.shaft.bottom[1] || !floorOk(p)
+    // Leave the corridor open. A real threat still gets one defensive response.
+    const threats = () => S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
+    const withdraw = async (defended = false) => {
+      S.check()
+      S.stopMoving()
+      const hs = threats()
+      if (!defended && hs.length) await M.defend(hs, retreat)
+      S.check()
+      onPickup?.()
+      return { len: done, mined, reason: 'injured', plugged }
+    }
     for (let i = 0; i < len; i++) {
       S.check()
       if (floor && offLevel(S.flo(bot.entity.position))) return discontinuity()
+      if (retreat?.()) return withdraw()
       if (stop && stop()) { reason = 'stop'; break }
       // a spawner in sight is written down; a tunnel never goes on toward one (st from the plan via M.st)
       if (M.st) { S.noteSpawners(M.st); if (S.nearSpawner(M.st, bot.entity.position, 12)) { reason = 'spawner'; break } }
       if (S.freeSlots() <= 2) { reason = 'full'; break }
-      { const hs = S.hostilesNear(8).filter(e => Math.abs(e.position.y - bot.entity.position.y) <= 3)
-        if (hs.length || bot.health < 12) { const r = await M.defend(hs); if (r === 'sealed') {
-          const p0 = S.flo(bot.entity.position); for (const dy of [0, 1]) { const b = S.block(p0.offset(dx, dy, dz)); if (b && !protectedWall(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true }) } } } }
+      const hs = threats()
+      if (hs.length || bot.health < 12) {
+        const defense = await M.defend(hs, retreat)
+        if (retreat?.()) return withdraw(true)
+        if (defense === 'sealed') {
+          const p0 = S.flo(bot.entity.position)
+          for (const dy of [0, 1]) {
+            const b = S.block(p0.offset(dx, dy, dz))
+            if (b && !protectedWall(b.position) && /cobble/.test(b.name)) await S.digBlock(b, { force: true })
+          }
+        }
+      }
       const p = S.flo(bot.entity.position)
       const c0 = p.offset(dx, 0, dz), c1 = p.offset(dx, 1, dz)
       if (protectedWall(c0) || protectedWall(c1)) { reason = 'ladder-support'; break }
@@ -178,8 +206,10 @@ module.exports = function makeMining(S, api, log) {
       // blocks off or on a diagonal stays behind its wall (the old 2-block box gave up three shafts in a row at y20, 2026-11-05)
       if ((h0.water || h1.water) && [c0, c1].some(c => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => S.isWaterish(S.block(c.offset(x, y, z)))))) { reason = 'water'; break }
       let r = await S.clearCell(c1); if (r !== 'ok') { reason = 'clear-' + r; break }
+      if (retreat?.()) return withdraw()
       r = await S.clearCell(c0); if (r !== 'ok') { reason = 'clear-' + r; break }
       if (floor && (offLevel(p) || !floorOk(c0) || !S.flo(bot.entity.position).equals(p))) return discontinuity()
+      if (retreat?.()) return withdraw()
       if (floor && onPickup && onView) {
         const ore = S.block(c0.offset(0, -1, 0))
         if (/^(deepslate_)?iron_ore$/.test(ore?.name) && S.canSee(ore)) {
@@ -211,6 +241,7 @@ module.exports = function makeMining(S, api, log) {
         while (Date.now() - t0 < 2200) { await S.wait(100); const q = bot.entity.position; if (Math.hypot(q.x - (c0.x + 0.5), q.z - (c0.z + 0.5)) < 0.45 && Math.floor(q.y) === c0.y) { g = { ok: true }; break }
           if (!hopped && Date.now() - t0 > 700 && q.distanceTo(p0) < 0.2) { hopped = true; bot.setControlState('jump', true); await S.wait(250); bot.setControlState('jump', false) } }
       } catch {} finally { bot.setControlState('forward', false) }
+      if (!g.ok && retreat?.()) return withdraw()
       if (!g.ok) g = await S.goto(new goals.GoalBlock(c0.x, c0.y, c0.z), { dig: false, ms: 10000, ...(onPickup ? { escalate: false } : {}) })
       // held in place in front of cells that read as air: a ghost block (mineflayer marks a dug block air at once, even when the server
       // kept it). Every tunnel since 05:49 ended 'stuck' this way after 3-7 blocks. A punch (start + cancel digging) on the two cells
@@ -235,10 +266,12 @@ module.exports = function makeMining(S, api, log) {
           }
         }
       }
+      if (retreat?.()) return withdraw()
       if (i % 3 === 0) await S.pickup(5, 2500)
       if (onPickup) onPickup()
       // ores in plain view (exposed by our own tunnel or a cave)
       for (let k = 0; k < 8; k++) {
+        if (retreat?.()) return withdraw()
         if (veinDone?.()) break
         if (onPickup && (S.freeSlots() <= 4 || bot.food <= 8 || bot.health < 12 || (S.stepDeadline && S.stepDeadline - Date.now() < 120000))) break
         const o = S.seen(targets, { radius: 7, needSight: true })
@@ -259,6 +292,7 @@ module.exports = function makeMining(S, api, log) {
         const here = S.flo(bot.entity.position)
         if (here.distanceTo(back) > 1.5) await S.goto(new goals.GoalBlock(back.x, back.y, back.z), { dig: false, ms: 10000, ...(onPickup ? { escalate: false } : {}) })
       }
+      if (retreat?.()) return withdraw()
       // plug cave openings beside, above and below the tunnel, so cave mobs cannot walk or shoot in: every death underground on
       // 2026-11-05 came from a cave the tunnel had broken into (skeletons at y17-18, zombies and creepers at y28-38)
       { const here = S.flo(bot.entity.position), side = [[dz, dx], [-dz, -dx]]
@@ -266,7 +300,7 @@ module.exports = function makeMining(S, api, log) {
         for (const c of cells) { const b = S.block(c); if (b && S.passable(b) && !S.isLiquid(b) && !/torch/.test(b.name) && !(onPickup && S.isShaftCell?.(c))) { if (await M.fill(c)) plugged++ } } }
       if (done % torchEvery === 0) await M.torch()
     }
-    await S.pickup(6, 3000)
+    if (!retreat?.()) await S.pickup(6, 3000)
     if (onPickup) onPickup()
     return { len: done, mined, reason, plugged }
   }

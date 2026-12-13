@@ -167,6 +167,62 @@ test('interrupted extraction checkpoints inventory, return outranks mining even 
   assert.equal(trip.delivered, 0)
 })
 
+test('injury on the walk back to the foot cancels the next branch and climbs without credit', async t => {
+  const { M, iron, S, bot, trip, G } = expedition(t)
+  S.hostilesNear = () => []
+  let branches = 0
+  M.tunnel = async (dir, len) => {
+    branches++
+    bot.entity.position = new Vec3(0.5, 55, 5.5)
+    return { len, mined: 0, reason: 'length' }
+  }
+  const walk = S.goto
+  S.goto = async (goal, opts) => {
+    const result = await walk(goal, opts)
+    bot.health = 11
+    bot.food = 16
+    S.foodPoints = () => 0
+    return result
+  }
+  assert.equal(await iron.run(), false)
+  assert.equal(branches, 1)
+  assert.ok(G.ironRoute.atHome())
+  assert.equal(trip.stage, 'prepare')
+  assert.equal(trip.delivered, 0)
+  assert.equal(iron.need(), false)
+})
+
+test('injured cargo survives interrupted ascent and only a verified smelt earns credit', async t => {
+  const { M, iron, S, bot, trip, G, smelt, bag } = expedition(t)
+  const up = M.LD.up
+  M.LD.up = async () => { throw Object.assign(new Error('cancelled'), { name: 'AbortError' }) }
+  M.tunnel = async (dir, len, opts) => {
+    bot.health = 9.8
+    bot.food = 17
+    S.foodPoints = () => 0
+    assert.ok(opts.stop())
+    bag.raw_iron++
+    opts.onPickup()
+    return { len: 1, mined: 1, reason: 'injured' }
+  }
+  await assert.rejects(iron.run(), { name: 'AbortError' })
+  assert.equal(trip.stage, 'return')
+  assert.equal(trip.cargo, 1)
+  assert.equal(trip.delivered, 0)
+  assert.ok(iron.need())
+  const hooks = { eligible: s => s === iron, info: () => ({}) }
+  assert.equal(G.mission.steer({ id: 'eat' }, hooks).id, 'eat')
+  M.tunnel = () => assert.fail('no new mining')
+  M.LD.up = up
+  assert.ok(await iron.run())
+  assert.equal(trip.stage, 'deliver')
+  assert.equal(trip.delivered, 0)
+  S.smelt = async () => { bag.raw_iron--; bag.iron_ingot++; return 1 }
+  assert.ok(await smelt.run())
+  assert.equal(trip.delivered, 1)
+  assert.equal(bag.raw_iron, 2)
+})
+
 test('unrelated underground start goes home first and short ladder craft never opens a shaft', async t => {
   const { G, M, S, iron, trip, bot } = expedition(t)
   G.state.mine = null
@@ -517,6 +573,26 @@ function ledge(t) {
   S.smelt = async (input, n) => { bag[input] -= n; bag.iron_ingot += n; return n }
   return { ...r, sim, bag, column, trip: G.mission.shipment(), smelt: G.steps.find(s => s.id === 'iron-smelt') }
 }
+
+for (const dropped of [true, false]) test('injury during a shaft break climbs from the last secure rung, dropped=' + dropped, async t => {
+  const { iron, sim, S, bot, trip } = ledge(t)
+  const dig = S.digBlock
+  S.digBlock = async b => {
+    const ok = await dig(b)
+    if (dropped) bot.entity.position.y = 31
+    bot.health = 11
+    bot.food = 17
+    S.foodPoints = () => 0
+    return ok
+  }
+  assert.equal(await iron.run(), false)
+  assert.deepEqual(sim.events.slice(2), dropped ? ['dig stone31', 'place 31'] : ['dig stone31'])
+  assert.equal(sim.shaft.bottom[1], dropped ? 31 : 32)
+  assert.equal(sim.shaft.digging, true)
+  assert.equal(sim.shaft.targetY, 24)
+  assert.equal(Math.floor(bot.entity.position.y), 64)
+  assert.equal(trip.delivered, 0)
+})
 
 test('446: recover the opposite ledge after repairing Y28 without another break at Y27', async t => {
   const { iron, sim, G } = ledge(t)
