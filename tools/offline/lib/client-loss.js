@@ -99,7 +99,20 @@ function spearman(a, b) {
 }
 
 // players: [{ id, username, lives: parseJoinTail(...) }]; server: parseServerLog(...); samples: one player's parsed samples (the bed samples all players each loop)
-function analyze({ t0, seconds, server, players, samples, guardEveryMs = 30000 }) {
+// Include a gap spanning the disconnect even if the worker logged it later.
+function hostWindow(host, at) {
+  if (!host?.length || !Number.isFinite(at) || host[0].atMs > at - 30000 || host.at(-1).atMs < at) return null
+  let maxGapMs = 0, minFreeMiB = null
+  for (const row of host) {
+    if (row.atMs < at - 30000) continue
+    if (row.atMs - row.gapMs >= at) break
+    if (row.atMs > at - 30000) maxGapMs = Math.max(maxGapMs, row.gapMs)
+    if (row.atMs <= at && row.freeMiB != null) minFreeMiB = Math.min(minFreeMiB ?? Infinity, row.freeMiB)
+  }
+  return { maxGapMs, minFreeMiB }
+}
+
+function analyze({ host, t0, seconds, server, players, samples, guardEveryMs = 30000 }) {
   const end = t0 + (seconds || (samples.length ? samples[samples.length - 1].t : 0)) * 1000
   const { list: ivs, cycling } = intervals(samples, t0, { guardEveryMs })
   const inWin = (at, f) => ivs.filter(iv => iv.to >= at + TO_WINDOW[0] && iv.to <= at + TO_WINDOW[1]).filter(f)
@@ -116,6 +129,7 @@ function analyze({ t0, seconds, server, players, samples, guardEveryMs = 30000 }
     const ov = overloads.find(o => o.at >= e.at && o.at - e.at <= OVERLOAD_AFTER_MS)
     const pre = inWin(e.at, () => true)
     rows.push({
+      host: hostWindow(host, e.at),
       clientLag: require('./client-lag').overlap(p.lag, e.at),
       id: p.id, kind: e.k, reason: e.reason, at: e.at, t: +((e.at - t0) / 1000).toFixed(0),
       lifeS: login ? Math.round((e.at - login.at) / 1000) : null,
@@ -168,4 +182,4 @@ function analyze({ t0, seconds, server, players, samples, guardEveryMs = 30000 }
   return { rows, summary }
 }
 
-module.exports = { parseServerLog, parseJoinTail, parseSamples, intervals, analyze, spearman, SHORT_LIFE_S }
+module.exports = { hostWindow, parseServerLog, parseJoinTail, parseSamples, intervals, analyze, spearman, SHORT_LIFE_S }

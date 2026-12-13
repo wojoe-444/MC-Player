@@ -57,3 +57,18 @@ test('a parent that omits cleanup exits naturally with an active worker', t => {
   assert.equal(result.status, 0, String(result.error || result.stderr))
   assert.ok(fs.statSync(path.join(dir, 'host-canary.jsonl')).size)
 })
+
+test('host sample spanning a disconnect survives a torn tail, missing windows stay unknown', t => {
+  const { readHost } = require('../tools/offline/client-loss')
+  const { hostWindow } = require('../tools/offline/lib/client-loss')
+  const file = path.join(temp(t), 'host-canary.jsonl')
+  assert.equal(readHost(file), null)
+  const samples = [canary.sample(0, null, () => 1048576), canary.sample(20000, 0, () => 2097152), canary.sample(45000, 20000, () => 0)]
+  fs.writeFileSync(file, samples.map(r => JSON.stringify(r)).join('\n') + '\n{"at')
+  const host = readHost(file)
+  assert.deepEqual(hostWindow(host, 31000), { maxGapMs: 25000, minFreeMiB: 2 })
+  assert.equal(hostWindow(host, 29000), null)
+  assert.equal(hostWindow(host, 46000), null)
+  fs.appendFileSync(file, '\n')
+  assert.equal(readHost(file), null)
+})
