@@ -69,7 +69,7 @@ async function setup(t, layout = 'open') {
     assert.equal(await result, false)
     return G.stepWhy
   }
-  return { ...r, S, G, M, calls, run, iron }
+  return { ...r, S, G, M, calls, run, iron, api }
 }
 
 test('preparation climbs the cut stairs and waits for a grounded landing', async t => {
@@ -219,6 +219,8 @@ async function blocked(t) {
   const { bot, sim, G, iron } = r
   bot.time = { day: 3, timeOfDay: 6000 }
   bot.food = 20
+  // Keep the simulated inventory fresh so a 350 ms wall-clock resync cannot consume thousands of virtual ticks.
+  r.S.resyncLight()
   sim.give('stone_pickaxe', 2)
   sim.give('bread', 12)
   G.state.shelterDoor = [1, 64, 3]
@@ -372,4 +374,19 @@ test('cooling cargo stays on the return leg without a shelter detour', async t =
   assert.equal(G.pick().id, 'iron')
   assert.equal(G.mission.shipment().stage, 'return')
   assert.equal(G.mission.shipment().cargo, 2)
+})
+
+test('a cancelled walk cannot inherit a replacement context during the initial yield', async t => {
+  const { S, calls, sim, api } = await setup(t)
+  api.nav.goto = async () => { calls.push(1); return { ok: true } }
+  const owner = { aborted: false, checkpoint() {
+    if (this.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+  } }
+  S.ctx = owner
+  const p = sim.cell()
+  const walk = S.goto(new goals.GoalBlock(p.x, p.y, p.z))
+  owner.aborted = true
+  S.ctx = { checkpoint() {} }
+  await assert.rejects(walk, { name: 'AbortError' })
+  assert.equal(calls.length, 0)
 })
