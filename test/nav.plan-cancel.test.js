@@ -3,6 +3,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { goals, Movements, Vec3 } = require('./nav.helpers')
 const { setup } = require('./reach.helpers')
+const { installPlacement } = require('./placement.helpers')
 
 const candidate = require('./fixtures/pathfinder-2.4.5').pathfinder
 
@@ -539,7 +540,7 @@ for (const [edit, method] of [['dig', 'equip'], ['placeBlock', 'equip'], ['place
   })
 }
 
-async function pluginBridge(t, plugin = candidate) {
+async function pluginBridge(t, plugin = candidate, wrapped = true) {
   const r = await course(t, 'placeBlock', plugin)
   const { bot, sim } = r
   const writes = []
@@ -550,12 +551,11 @@ async function pluginBridge(t, plugin = candidate) {
   bot.equip = (...args) => { equips.push(args[0]); return equip(...args) }
   bot._client = { write: (name, packet) => writes.push([name, packet]) }
   bot.swingArm = (...args) => swings.push(args)
-  bot.supportFeature = name => bot.registry.supportFeature(name)
-  require('mineflayer/lib/plugins/generic_place')(bot)
-  require('mineflayer/lib/plugins/place_block')(bot)
+  installPlacement(bot, wrapped)
   const look = bot.lookAt
   bot.lookAt = (point, force) => {
     if (!point.equals(new Vec3(2, 63.5, 0.5))) return look(point, force)
+    assert.equal(force, wrapped ? true : undefined)
     return new Promise((resolve, reject) => {
       aims.push({ point, force, resolve: () => resolve(look(point, force)), reject: () => reject(new Error('aim failed')) })
     })
@@ -568,6 +568,30 @@ async function pluginBridge(t, plugin = candidate) {
     bot.emit('blockUpdate:' + pos, old, block)
   }
   return Object.assign(r, { aims, writes, swings, equips, confirm })
+}
+
+for (const plugin of [require('mineflayer-pathfinder').pathfinder, candidate]) {
+  const guarded = plugin === candidate
+  test((guarded ? 'candidate' : 'stock') + ' suspended forced aim at the 120-tick deadline', async t => {
+    const r = await pluginBridge(t, plugin)
+    const { bot, sim, aims, writes, swings, confirm } = r
+    const stops = []
+    bot.on('path_stop', reason => stops.push(reason))
+    await start(r, aims)
+    await sim.settle(120)
+    assert.deepEqual(stops, guarded ? ['place_timeout'] : [])
+    assert.equal(aims.length, 1)
+    assert.deepEqual(writes, [])
+    bot.pathfinder.setGoal(null)
+    aims[0].resolve()
+    await flush()
+    assert.deepEqual(writes.map(([name]) => name), guarded ? [] : ['block_place'])
+    assert.deepEqual(swings, guarded ? [] : [['right', undefined]])
+    if (!guarded) {
+      confirm()
+      await flush()
+    }
+  })
 }
 
 for (const reason of ['timeout', 'replacement', 'movements', 'block_updated', 'chunk_loaded']) {
@@ -628,10 +652,10 @@ for (const change of ['reject', 'empty', 'different', 'replaced stack', 'deplete
   })
 }
 
-test('Mineflayer ordinary bridge matches stock aim, packet, confirmation and timing', async t => {
+test('Mineflayer unwrapped bridge matches stock aim, packet, confirmation and timing', async t => {
   const results = []
   for (const plugin of [require('mineflayer-pathfinder').pathfinder, candidate]) {
-    const r = await pluginBridge(t, plugin)
+    const r = await pluginBridge(t, plugin, false)
     const { bot, sim, aims, swings, writes, confirm } = r
     let sneak = 0
     bot.on('physicsTick', () => { if (bot.controlState.sneak) sneak++ })
