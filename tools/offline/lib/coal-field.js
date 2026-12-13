@@ -49,7 +49,7 @@ function prepare(arm, agents, envs, worldId) {
     // Keep the bed's isolation paths and forced offline preload. Drop inherited
     // work overrides, console commands and any safety opt-outs for both arms.
     for (const key of Object.keys(env)) {
-      if (/^(NO_BRAIN|PENDING_CMD|GATE|LEASE|AUTO_RECOVER|ALLOW_ARMOR|BOT_MODE|BOT_TEACH_COAL|BOT_WORLDMEM|BOT_BRIEF|BRAIN_.*|AUTOPILOT_.*)$/i.test(key)) delete env[key]
+      if (/^(NO_BRAIN|PENDING_CMD|GATE|LEASE|AUTO_RECOVER|ALLOW_ARMOR|BOT_MODE|BOT_TEACH_COAL(?:_FEEDBACK)?|BOT_WORLDMEM|BOT_BRIEF|BRAIN_.*|AUTOPILOT_.*)$/i.test(key)) delete env[key]
     }
     Object.assign(env, flags(arm))
     env.NODE_OPTIONS += ' --require "' + path.join(__dirname, 'coal-observer.js').replaceAll('\\', '/') + '"'

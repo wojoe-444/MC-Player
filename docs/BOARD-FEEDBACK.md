@@ -1,6 +1,6 @@
 # Ozo's optional coal recheck
 
-Enable BOT_TEACH_COAL=1 and BOT_TEACH_COAL_FEEDBACK=1 on Ozo **before sharing** and again after restart. Leave Smeo on ordinary [board teaching](BOARD-TEACHING.md). The feedback switch defaults off. No runner changes are required by the client. A lead published without the private snapshot cannot be upgraded later.
+Enable BOT_TEACH_COAL=1 and BOT_TEACH_COAL_FEEDBACK=1 on Ozo **before sharing** and again after restart. Leave Smeo on ordinary [board teaching](BOARD-TEACHING.md). The feedback switch defaults off. The standard four-arm coal experiment strips inherited feedback settings to preserve its original conditions. A lead published without the private snapshot cannot be upgraded later.
 
 Ozo still needs the share policy, six spare fuel, daylight outside leisure, a quiet idle opportunity, healthy and willing autopilot, and a safe public location. The ordinary scheduler, cancellation checkpoint and dispatch-time policy checks apply. Ozo waits until already within six blocks by eye, with no active navigation or digging mode. The check is synchronous once admitted. It cannot interrupt an observation halfway through. There is no approach, digging, new permission, chat or further board write.
 
@@ -25,6 +25,8 @@ The test copies one Ozo publication and saved memory into isolated branches. Sme
 
 | Restart condition | Ozo decision | Saved target |
 | --- | --- | --- |
+| Corrected, visible copper | One IDLE look | Copper by direct sight, no repeat after restart |
+| Copper already seen directly | No feedback look | Copper retained, no feedback receipt |
 | Corrected, visible air | One IDLE look | Depleted by sight |
 | Corrected, coal still visible | One IDLE look | Coal confirmed locally |
 | Corrected, wall, dark, unloaded or chest | One attempt, no retry | Original coal unchanged |

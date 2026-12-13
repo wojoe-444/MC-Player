@@ -62,6 +62,24 @@ test('one optional idle look after restart, from identical private publication a
   assert.equal(replacement.cell.k, 'iron_ore')
   assert.equal(replacement.cell.s, 'sight')
 
+  // Same public correction, same terrain. Only a new local sight can name copper.
+  const target = { actual: 'copper_ore' }
+  const copper = copy('copper')
+  assert.deepEqual(turn(copper, 'smeo', { age: 120, ...target }).records[1].body, corrected)
+  unchanged(copy('copper-off', copper), target, false)
+  unchanged(copy('copper-unanswered'), target)
+  const passive = copy('copper-already-seen', copper)
+  const prior = restart(passive, { ...target, seen: 'copper_ore' })
+  assert.equal(prior.cell.k, 'copper_ore')
+  assert.deepEqual(prior.starts, [])
+  assert.deepEqual(spent(passive), [])
+  const checked = restart(copper, target)
+  assert.deepEqual(checked.starts, look)
+  assert.equal(checked.cell.k, 'copper_ore')
+  assert.equal(checked.cell.s, 'sight')
+  assert.deepEqual(checked.records, peer.records)
+  assert.deepEqual(restart(copper, target).starts, [])
+
   const hidden = copy('hidden', answered)
   unchanged(hidden, { wall: true }, true, look)
   assert.equal(spent(hidden).length, 1)
