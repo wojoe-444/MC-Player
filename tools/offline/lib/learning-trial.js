@@ -194,4 +194,4 @@ async function advance(root, plan, execute, resume = false) {
   }
   return report(s)
 }
-module.exports = { policy, schedule, score, clocksMatch, report, save, load, checkpoint, advance, tree }
+module.exports = { policy, schedule, score, report, save, load, checkpoint, advance, tree, clocksMatch }

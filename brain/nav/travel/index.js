@@ -29,9 +29,10 @@ function attach({ api = {}, bot, nav, goals, dir, log = () => {}, env = process.
   const stateFile = (n) => { try { return api.statePath(n) } catch { return null } }
   const exists = (n) => { try { const f = stateFile(n); return !!f && fs.existsSync(f) } catch { return false } }
   const store = openStore({ dir, world, player, now, log })
-  const net = createNetwork({ store, now, log, cfg: cfg.network })
-
   const recordingOn = () => api.travelNetwork !== false && env.BOT_TRAVELNET !== '0' && !exists('travelnet-off')
+  const reviewing = () => env.BOT_PATH_REVIEW === 'on' && recordingOn() && !store.status.readOnly
+  const net = createNetwork({ store, now, log, cfg: cfg.network,
+    pathObserver: () => reviewing() && require('./review').observe })
   // the decision mode: 'on' | 'shadow' | 'off'. Off always wins; a runtime override (setMode) beats the files and the environment.
   let override = null
   function routesMode() {
@@ -96,6 +97,7 @@ function attach({ api = {}, bot, nav, goals, dir, log = () => {}, env = process.
     // walking a planned route: the caller gets the same { ok, failed, ... } as follow.js and the network is told how it went
     follow: (legs, o = {}) => follow({ net, nav, goals, bot, legs, isAborted: o.isAborted, boat: boatDriver(), ticks: () => recorder.ticks(), log, label: o.label }),
     noteCamp: (o) => net.noteCamp(o),
+    pathReviewEnabled: reviewing,
     optionalPaths: (segId, o = {}) => D.optionalPaths(net.data.segments[segId], { permits: o.permits || permits(), noDigAt: o.noDigAt || noDigAt, holds: o.holds, shovel: o.shovel !== undefined ? o.shovel : !!(bagNow() && Object.keys(bagNow().items).some(k => /_shovel$/.test(k))) }),
     status() { return { recording: recordingOn(), mode: routesMode(), network: net.summary(), recorder: recorder.status(), decision: use.status() } }
   }

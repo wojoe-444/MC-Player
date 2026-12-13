@@ -34,7 +34,7 @@ const PROPS = (o) => [
 // dir: the server folder (world/ inside it). Starts, waits for "Done", returns { rcon, stop, log }.
 // Options used by tools/offline (each defaults to the bench's old behaviour): java (the java(w) executable; default javaw/java on PATH), serverIp, generatorSettings,
 // motd, xmx, and jarInPlace (run the jar where it is instead of copying 58 MB into every folder; the bundler unpacks its libraries once, into bundlerDir).
-async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false, java = null, serverIp = null, generatorSettings = null, motd = null, xmx = '1G', jarInPlace = false, bundlerDir = null, onChild = null }) {
+async function start({ jar, dir, port, rconPort, seed, difficulty, structures = true, levelType, ops = [], minutes = 90, force = false, java = null, serverIp = null, generatorSettings = null, motd = null, xmx = '1G', jarInPlace = false, bundlerDir = null, onChild = null, onDone = null }) {
   fs.mkdirSync(dir, { recursive: true })
   const others = readRegistry().filter(e => alive(e.pid) && path.resolve(e.dir) !== path.resolve(dir))
   if (others.length && !force) throw new Error(`another trial server is running (pid ${others[0].pid} in ${others[0].dir}); stop it first`)
@@ -72,6 +72,7 @@ async function start({ jar, dir, port, rconPort, seed, difficulty, structures = 
     await sleep(500)
     if (onChild && (!child.pid || child.exitCode != null || child.signalCode != null)) throw new Error('server exited, see ' + logPath)
     if (/Done \(/.test(log())) {
+      onDone?.()
       // "Done" can be logged a moment before the RCON listener is up
       let lastErr = null
       for (let k = 0; k < 40; k++) {

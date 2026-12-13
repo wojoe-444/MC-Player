@@ -18,19 +18,24 @@ const PATH_BUDGET = 0.10        // dirt path blocks may cost at most this share 
 // proposals(seg) -> [{ kind, at: {x,y,z}, why }]   from the stored line only: a 1-block dip followed by a rise is a hole, a 1-block rise followed by a drop is a bump
 function proposals(seg, { shovel = false } = {}) {
   if (!seg || !seg.verified || seg.dead || seg.blocked) return []
-  const out = []
   const pts = (seg.fast && seg.ok >= 3 ? seg.fast.points : seg.points).map(P)
-  for (let i = 1; i < pts.length - 1; i++) {
-    const a = pts[i - 1], b = pts[i], c = pts[i + 1]
-    const dyIn = b.y - a.y, dyOut = c.y - b.y
-    if (dyIn <= -0.9 && dyIn >= -1.6 && dyOut >= 0.9 && dyOut <= 1.6) out.push({ kind: 'fill-hole', at: { x: Math.floor(b.x), y: Math.floor(b.y) - 1, z: Math.floor(b.z) }, why: 'a one-block dip the walk drops into and climbs out of' })
-    else if (dyIn >= 0.9 && dyIn <= 1.6 && dyOut <= -0.9 && dyOut >= -1.6) out.push({ kind: 'cut-bump', at: { x: Math.floor(b.x), y: Math.floor(b.y) - 1, z: Math.floor(b.z) }, why: 'a one-block bump the walk climbs and drops from' })
-  }
+  const out = terrain(pts).map(({ index, ...proposal }) => proposal)
   if (seg.ok >= 4 && shovel && seg.mode === 'walk') {
     const budgetTicks = Math.floor(seg.ticks * PATH_BUDGET)
     const per = 20                        // a rough 1 s per dirt path block (stone shovel, one use each)
     const n = Math.max(0, Math.min(Math.floor(budgetTicks / per), pts.length))
     for (let i = 0; i < n; i++) out.push({ kind: 'dirt-path', at: { x: Math.floor(pts[i].x), y: Math.floor(pts[i].y) - 1, z: Math.floor(pts[i].z) }, why: `walked ${seg.ok} times` })
+  }
+  return out
+}
+
+function terrain(pts) {
+  const out = []
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1]
+    const dyIn = b.y - a.y, dyOut = c.y - b.y
+    if (dyIn <= -0.9 && dyIn >= -1.6 && dyOut >= 0.9 && dyOut <= 1.6) out.push({ index: i, kind: 'fill-hole', at: { x: Math.floor(b.x), y: Math.floor(b.y) - 1, z: Math.floor(b.z) }, why: 'a one-block dip the walk drops into and climbs out of' })
+    else if (dyIn >= 0.9 && dyIn <= 1.6 && dyOut <= -0.9 && dyOut >= -1.6) out.push({ index: i, kind: 'cut-bump', at: { x: Math.floor(b.x), y: Math.floor(b.y) - 1, z: Math.floor(b.z) }, why: 'a one-block bump the walk climbs and drops from' })
   }
   return out
 }
@@ -59,4 +64,4 @@ function optionalPaths(seg, ctx = {}) {
   return { segment: seg && seg.id, allowed, refused }
 }
 
-module.exports = { proposals, authorize, optionalPaths, KINDS, PATH_BUDGET }
+module.exports = { proposals, terrain, authorize, optionalPaths, KINDS, PATH_BUDGET }
