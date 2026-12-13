@@ -1159,7 +1159,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     return null
   }
   // Smelt `n` of `input` (item name). Blocks until done (abortable). Returns number produced.
-  S.smelt = async (input, n, { keepFuelLogs = 0, minLogsAfterSmelt = 0 } = {}) => {
+  S.smelt = async (input, n, { keepFuelLogs = 0, minLogsAfterSmelt = 0, keepCharcoal = 0 } = {}, receipt = {}) => {
     const have = S.count(input); n = Math.min(n, have)
     if (n <= 0) return 0
     let fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
@@ -1179,7 +1179,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         // Never displace existing coal to apply the mixed-fuel optimization.
         if (!fi && fuel.name === 'coal' && fuel.have === 1 && n > 8 && n < 15) {
           const full = S.fuelPlan(n, { keepLogs: keepFuelLogs, emptyFuelSlot: true })
-          if (full?.name === 'charcoal' && full.have >= 2) fuel = full
+          if (full?.name === 'charcoal' && full.have >= 2 + keepCharcoal) fuel = full
         }
         if (fi && fi.name !== fuel.name) await f.takeFuel()
       } catch {}
@@ -1197,6 +1197,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         }
       }
       if (S.inProjectField?.() && !canSpend(fuel.name, qty)) return 0
+      if (fuel.name === 'charcoal' && keepCharcoal && S.count('charcoal') - qty < keepCharcoal) return 0
       await f.putFuel(fuelItem.id, null, qty)
       if (S.inProjectField?.() && !canSpend(input, n)) return 0
       await f.putInput(inItem.id, null, n)
@@ -1213,7 +1214,13 @@ module.exports = function makeSkills({ bot, api, log }) {
         S.progress(`smelting ${input} ${c}/${n}`)
       }
       const out = f.outputItem()
-      if (out) { produced = out.count; await f.takeOutput() }
+      if (out) {
+        const selfFuel = fuel.name === SMELT_OF[input] && out.name === fuel.name
+        const beforePickup = selfFuel ? S.count(fuel.name) : 0
+        produced = out.count
+        await f.takeOutput()
+        if (selfFuel) receipt.collected = Math.min(produced, S.count(fuel.name) - beforePickup)
+      }
       try { const left = f.inputItem(); if (left) await f.takeInput() } catch {}
       try { const fl = f.fuelItem(); if (fl) await f.takeFuel() } catch {}
     } catch (e) { if (S.isAbort(e)) { try { f.close() } catch {} ; throw e } log('SMELT_ERR', e.message) }
@@ -1560,7 +1567,10 @@ module.exports = function makeSkills({ bot, api, log }) {
       return got
     }
     S.craft = (name, count = 1, o = {}) => (o.depth > 0 ? orig.craft(name, count, o) : via('craft', { name, count, opts: o }, () => orig.craft(name, count, o)))     // depth > 0: an ingredient of an outer craft, already planned
-    S.smelt = (input, n, o = {}) => via('smelt', { input, n, opts: o }, () => orig.smelt(input, n, o))
+    S.smelt = (input, n, options = {}) => {
+      const receipt = {}
+      return via('smelt', { input, n, opts: options, receipt }, () => orig.smelt(input, n, options, receipt))
+    }
 
     // ---- storage: new skills (nothing called them before). where = the chest's position (Vec3, {x,y,z} or [x,y,z]); items = [{ name, count? }] (no count = all of it) ----
     const openBox = async (b) => { let t; try { return await Promise.race([bot.openContainer(b), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }

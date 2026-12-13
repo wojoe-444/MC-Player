@@ -34,6 +34,7 @@ function makeIo({ bot, S, ctx }) {
   return {
     checkpoint: () => ctx.checkpoint(),
     count: (name) => S.count(name),
+    charcoalReserve: () => bot.charcoalReserve?.() || 0,
     freeSlots: () => bot.inventory.emptySlotCount(),
     goto: async (pos) => {
       if (!S.inZone(vec(pos))) return false
@@ -55,7 +56,7 @@ function makeIo({ bot, S, ctx }) {
     },
     fetch: (pos, name, n) => near(pos) ? S.fetch(pos, [{ name, count: n }], { allowed: true }) : 0,
     store: (pos, name, n) => near(pos) ? S.store(pos, [{ name, count: n }]) : 0,
-    smelt: (name, n) => S.smelt(name, n),
+    smelt: (name, n, opts) => S.smelt(name, n, opts),
     // 4 stone -> 4 stone bricks fits the bag's 2x2 grid: noTable means no table is ever placed; onHandOnly means no ingredient is crafted
     craft: (name, sets) => S.craft(name, S.count(name) + sets * 4, { noTable: true, onHandOnly: true }),
     atFurnace: async (pos) => {
