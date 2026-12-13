@@ -96,6 +96,13 @@ function main() {
       const result = classify(a, p)
       const excluded = a.invalid || p.invalid
       console.log(a.id, p.id, excluded ? 'secondary' : 'primary', result)
+      if (!excluded && result === 'split') {
+        const [x, y, z] = a.from.map(Math.round), [u, v, w] = p.from.map(Math.round)
+        const [gx, , gz] = a.to
+        const cosine = ((gx - x) * (gx - u) + (gz - z) * (gz - w)) /
+          (Math.hypot(gx - x, gz - z) * Math.hypot(gx - u, gz - w))
+        console.log('split geometry', a.id, p.id, { distance: Math.hypot(x - u, z - w), dy: v - y, cosine })
+      }
       if (!excluded) pooled.push(result)
       if (!excluded && !p.training) nonTraining.push(result)
       if (excluded) invalid.push(result)

@@ -75,6 +75,16 @@ F is a reconstructed first hit from invalid training. B against O
 reproduces the recorded cell-only split. None of these rows enters the
 threshold test or earns a probe score.
 
+## Follow-up on the seven splits
+
+All seven same-cell splits exceeded the four-block radius at stored
+precision. Horizontal separations ranged from 4.24 to 7.07 blocks,
+height differences were zero and all bearing cosines exceeded 0.99.
+The radius alone excluded these matches. This descriptive check was
+added after seeing the primary results. It does not justify picking a
+larger radius from this course. That would also need controls for
+different obstacles near one another.
+
 ## Buffered off timing
 
 On 2026-12-13 UTC, samples 259 and 260 span 04:51:10.760 to
