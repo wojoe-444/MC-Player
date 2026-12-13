@@ -1070,7 +1070,8 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!(o.depth > 0)) await S.resyncInventory()
     if (S.count(name) >= count) return true
     let placed = null
-    if (!o.noTable && !(o.depth > 0) && name !== 'crafting_table' && !S.tableNear(4.5) && S.has('crafting_table')) { try { placed = await S.placeWork('crafting_table') } catch {} }
+    // This search only guards placement. Recipe dispatch still finds its own live station.
+    if (!o.noTable && !(o.depth > 0) && name !== 'crafting_table' && S.has('crafting_table') && !S.tableNear(4.5)) { try { placed = await S.placeWork('crafting_table') } catch {} }
     try {
       let ok = await craftInner(name, count, o).catch(() => false)
       // a craft at the table that did not come through (the table window drifts like the bag: 'updateSlot:0 did not fire' crafting
