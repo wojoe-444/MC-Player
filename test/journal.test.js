@@ -167,6 +167,88 @@ test('days past 30 are deleted, and a day file over its size limit takes salient
   m.stop()
 })
 
+test('collection skips slow day stats only when the cap cannot drop any event', t => {
+  const r = rig(), m = r.make(), T = r.now()
+  t.after(() => fs.rmSync(r.dir, { recursive: true, force: true }))
+  const file = r.api.statePath('journal/2026-11-10.jsonl')
+  const checkpoint = () => fs.readFileSync(r.api.statePath('journal/state.json'), 'utf8')
+  const stat = fs.statSync
+  let delay = 0, over = false
+  t.mock.method(fs, 'statSync', (name, ...args) => {
+    if (name === file) {
+      delay += 250 // virtual milliseconds per slow metadata lookup
+      if (over) return { size: 16 * 1024 * 1024 + 1 }
+    }
+    return stat(name, ...args)
+  })
+  const gate = (time, blocked) => r.put('gate-log.json', JSON.stringify({ recent: [{ t: time, rule: 'test', blocked }] }))
+  gate(T, true)
+  assert.strictEqual(m._tick.collect(), 1)
+  const first = checkpoint()
+  assert.strictEqual(m._tick.collect(), 0)
+  assert.strictEqual(checkpoint(), first)
+  over = true
+  gate(T + 1, true) // same length replacement
+  assert.strictEqual(m._tick.collect(), 1)
+  assert.deepStrictEqual(r.events(), [T, T + 1].map(time => ({
+    at: P.iso(time), k: 'gate', rule: 'test', packet: null, blocked: true, n: 1, why: '', sal: 1, day: 55
+  })))
+  assert.strictEqual(checkpoint(), JSON.stringify({ ...JSON.parse(first), gateT: T + 1 }))
+  const salientDelay = delay
+  gate(T + 2, false)
+  r.app('runlog/steps.jsonl', { t: T + 2, step: 'mine' })
+  assert.strictEqual(m._tick.collect(), 3)
+  assert.strictEqual(m.status().dropped, 2)
+  assert.deepStrictEqual(r.events().map(e => e.k), ['gate', 'gate', 'first'])
+  over = false
+  gate(T + 3, false)
+  assert.strictEqual(m._tick.collect(), 1)
+  assert.strictEqual(r.events().at(-1).blocked, false)
+  assert.strictEqual(delay - salientDelay, 500)
+  assert.strictEqual(salientDelay, 0)
+})
+
+test('30s collection retries interrupted reads and resumes partial and rotated logs across stop and reload', t => {
+  const r = rig(), T = r.now(), rel = 'runlog/steps.jsonl'
+  t.after(() => fs.rmSync(r.dir, { recursive: true, force: true }))
+  const timers = new Map()
+  t.mock.method(global, 'setInterval', (fn, ms) => { timers.set(ms, fn); return ms })
+  t.mock.method(global, 'clearInterval', ms => timers.delete(ms))
+  const poll = () => timers.get(30000)()
+  const checkpoint = () => JSON.parse(fs.readFileSync(r.api.statePath('journal/state.json'), 'utf8'))
+  const line = (i, step) => JSON.stringify({ t: T + i, step }) + '\n'
+  const a = line(1, 'long first step'), b = line(2, 'café'), c = line(3, 'dig')
+  let m = r.make()
+  m.start()
+  assert.deepStrictEqual([...timers.keys()], [5000, 30000, 300000])
+  const empty = checkpoint()
+  r.put(rel, a + b.slice(0, -1))
+  const open = fs.openSync
+  let interrupted = false
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (name === r.api.statePath(rel) && !interrupted) { interrupted = true; throw new Error('interrupted') }
+    return open(name, ...args)
+  })
+  poll()
+  assert.ok(interrupted)
+  assert.deepStrictEqual(checkpoint(), empty)
+  poll()
+  assert.deepStrictEqual(checkpoint().src.steps, { pos: Buffer.byteLength(a), lastT: T + 1 })
+  m.stop()
+  assert.strictEqual(timers.size, 0)
+  r.app(rel, '\n')
+  m = r.make(); m.start()
+  assert.deepStrictEqual(checkpoint().src.steps, { pos: Buffer.byteLength(a + b), lastT: T + 2 })
+  r.app(rel, c)
+  fs.renameSync(r.api.statePath(rel), r.api.statePath(rel + '.1'))
+  const d = line(4, 'up')
+  r.put(rel, d)
+  m.stop()
+  assert.strictEqual(timers.size, 0)
+  assert.deepStrictEqual(checkpoint().src.steps, { pos: Buffer.byteLength(d), lastT: T + 4 })
+  assert.deepStrictEqual(r.events().filter(e => e.k === 'step').map(e => e.step), ['long first step', 'café', 'dig', 'up'])
+})
+
 test('rollup: step minutes stop at a restart and at the gap cap, stalled minutes go to the step the alarm was raised in, in-game days split the running step', () => {
   const at = (min) => new Date(Date.parse('2026-11-10T10:00:00Z') + min * 60000).toISOString()
   const r = rollup([
