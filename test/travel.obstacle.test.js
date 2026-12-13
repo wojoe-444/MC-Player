@@ -79,3 +79,80 @@ test('existing split records keep their own history and exact key on restart', (
   assert.equal(loaded.obstacleCool(first, to), 0)
   assert.equal(loaded.obstacleHits(first, to), 1)
 })
+
+const { createUse } = require('../brain/nav/travel/use')
+
+for (const horizontal of [false, true]) {
+  test(`one rounded step cannot bypass cooldown after restart (${horizontal ? 'horizontal' : 'fixed'} goal)`, async () => {
+    const options = { dir: H.tmp(), cfg, c: H.clock() }
+    const { net } = H.open(options)
+    const start = p(0, 0), goal = p(40, 0), elevated = p(0, 0, 65.2)
+    for (let i = 0; i < 2; i++) {
+      net.recordJourney(H.journey([[0, 64, 0], [40, 64, 0]]))
+      net.noteObstacle({ from: start, to: goal })
+      net.obstacleTried(start, goal, false)
+    }
+    const target = horizontal ? { x: 40, z: 0 } : goal
+    const visit = async () => {
+      const loaded = H.open(options).net
+      const use = createUse({ net: loaded, bot: { entity: { position: elevated } },
+        mode: () => 'shadow', bag: () => ({ items: {} }), tod: () => 1000 })
+      await use.prefer({ target })
+      return { loaded, stats: use.stats }
+    }
+    assert.equal((await visit()).stats.notRecurring, 1)
+    const { loaded, stats } = await visit()
+    assert.equal(stats.cooling, 1)
+    assert.equal(stats.shadow, 0)
+    assert.equal(loaded.obstacleHits(start, goal), 2)
+    assert.equal(loaded.obstacleHits(elevated, target), 2)
+    assert.equal(loaded.obstacleCool(elevated, target), 30 * 60000)
+    assert.equal(loaded.obstacleCool(elevated, p(40, 0, 65)), 0)
+    assert.equal(loaded.obstacleCool(p(0, 0, 66), target), 0)
+    options.c.adv(30 * 60000)
+    assert.equal((await visit()).stats.shadow, 1)
+  })
+}
+
+test('an exact suffixed anchor survives eviction and recreation of a nearby plain key', () => {
+  const options = { dir: H.tmp(), c: H.clock(), cfg: { ...cfg, caps: { obstacles: 2 } } }
+  const { net, c } = H.open(options)
+  const a = p(1, 1), b = p(9, 1), near = p(8, 1)
+  net.noteObstacle({ from: a, to })
+  c.adv(1)
+  net.noteObstacle({ from: b, to })
+  const key = net.obstacleKey(b, to)
+  assert.match(key, /:/)
+  c.adv(1)
+  net.noteObstacle({ from: p(100, 1), to })
+  assert.equal(net.obstacleHits(a, to), 0)
+  const legacy = H.open({ ...options, cfg: {} }).net
+  legacy.noteObstacle({ from: near, to })
+  const loaded = H.open(options).net
+  assert.equal(loaded.obstacleKey(b, to), key)
+  assert.equal(loaded.noteObstacle({ from: b, to }), 2)
+  assert.equal(loaded.obstacleHits(near, to), 1)
+})
+
+test('an unambiguous verified walk dispatches the same waypoints in both modes', async () => {
+  async function walk(obstacleProximity) {
+    const { net } = H.open({ cfg: { obstacleProximity } })
+    for (let i = 0; i < 2; i++) net.recordJourney(H.journey([[0, 64, 0], [40, 64, 0]]))
+    const bot = { entity: { position: p(0, 0) } }, calls = [], target = p(40, 0)
+    class GoalNear { constructor(x, y, z) { Object.assign(this, { x, y, z }) } }
+    const nav = { async gotoOnce(goal) {
+      calls.push([goal.x, goal.y, goal.z])
+      bot.entity.position = goal
+      return { ok: true }
+    } }
+    const use = createUse({ net, bot, nav, goals: { GoalNear }, mode: () => 'on',
+      bag: () => ({ items: {} }), tod: () => 1000 })
+    assert.equal(await use.prefer({ target, goal: target }), null)
+    assert.equal(calls.length, 0)
+    const result = await use.prefer({ target, goal: target })
+    assert.equal(result.ok, true)
+    assert.ok(calls.length > 1)
+    return { result, calls, obstacles: net.data.obstacles }
+  }
+  assert.deepEqual(await walk(true), await walk(false))
+})
