@@ -6,7 +6,8 @@ const stages = ['prepare', 'descend', 'extract', 'return', 'deliver']
 // Grounded feet stay in these support cells. Stairs can support the
 // player at full height, even when approached from the low side.
 function lowFloor(floor) {
-  return floor?.name === 'dirt_path' || floor?.name === 'farmland' || floor?.name === 'soul_sand'
+  return floor?.name === 'dirt_path' || floor?.name === 'farmland' || floor?.name === 'soul_sand' ||
+    (floor?.name?.endsWith('_slab') && floor.getProperties?.()?.type === 'bottom')
 }
 function normalize(t) {
   if (!t || !stages.includes(t.stage)) return null
@@ -55,7 +56,7 @@ function route(G, S, LD, home) {
           const q = S.v(p.x, p.y, p.z)
           const feet = S.block(q), head = S.block(q.offset(0, 1, 0)), floor = S.block(q.offset(0, -1, 0))
           // Preparation rechecks the air cell at the player's floored position.
-          if (lowFloor(floor) || (floor?.name?.endsWith('_slab') && floor.getProperties?.().type === 'bottom')) return false
+          if (lowFloor(floor)) return false
           return !!(feet && head && S.isAir(feet) && S.isAir(head) && S.solid(floor) &&
             !HARD_AVOID.includes(floor.name))
         }

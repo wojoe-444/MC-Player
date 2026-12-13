@@ -437,11 +437,12 @@ test('preparation on a bottom slab advances only after a side landing opens', as
 
 for (const loaded of [false, true]) {
   const leg = loaded ? 'loaded return' : 'preparation'
-  for (const floor of ['dirt_path', 'farmland', 'soul_sand', 'blocked dirt_path']) {
+  for (const floor of ['dirt_path', 'farmland', 'soul_sand', 'bottom slab', 'blocked dirt_path']) {
     test(leg + ' across ' + floor, async t => {
       const { sim, bot, G, S, calls, iron } = await setup(t)
       const blocked = floor === 'blocked dirt_path'
-      sim.set(1, 62, 5, blocked ? 'dirt_path' : floor)
+      if (floor === 'bottom slab') sim.set(1, 62, 5, 'stone_slab', { type: 'bottom' })
+      else sim.set(1, 62, 5, blocked ? 'dirt_path' : floor)
       if (blocked) sim.fill(0, 65, 4, 2, 65, 6, 'stone')
       else sim.clear(2, 63, 5)
       if (loaded) {

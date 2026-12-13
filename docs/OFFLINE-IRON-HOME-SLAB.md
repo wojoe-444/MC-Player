@@ -40,9 +40,11 @@ These are **whole iron step ticks** at 50 ms each, unlike the navigation-only co
 
 All four straight stair orientations supported preparation on the stair itself. On the east-facing return the first call ended airborne. After settling, the next call recognized home without a second walk. This behavior is unchanged. The blocked baseline is a censored observation. Its cause and elapsed wall time are unknown.
 
-Only local preparation and nearby loaded approaches from below changed. Return keeps its three-block goal radius and skips the three supports only at the minimum home height. The farmland fixture measured less than half a block of fall onto the crop bed. The simulation does not model server-side trampling. Inventory held five raw iron including two pre-existing items. Three remained cargo and zero ingots were credited. These fixtures measure navigation and stage changes only.
+Only local preparation and nearby loaded approaches from below changed. Return keeps its three-block goal radius and skips the three supports and bottom slabs only at the minimum home height. The farmland fixture measured less than half a block of fall onto the crop bed. The simulation does not model server-side trampling. Inventory held five raw iron including two pre-existing items. Three remained cargo and zero ingots were credited. These fixtures measure navigation and stage changes only.
 
-175 tests passed serially with the following command.
+A follow-up loaded-return test also failed on a bottom slab, which the earlier fix covered only during preparation. Both legs now continue to the full-height landing in that fixture. The table above covers the original three supports.
+
+177 tests passed serially with the following command.
 
 ~~~sh
 node --test --test-concurrency=1 test/iron-home-preparation.test.js test/iron-home-obstruction.test.js test/iron-loaded-return.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js test/nav.farmland.test.js test/fix-trample-farmland.test.js
