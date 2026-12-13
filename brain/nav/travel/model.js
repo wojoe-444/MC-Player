@@ -354,7 +354,7 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
     nodes, segments, node, nearestNode, addNode, byName, noteCamp, arriveCamp,
     recordJourney, noteWalk, block, blockCell, unblock, incident,
     usable, reliability, isStale, status, reverseOf, verified: verifiedNow,
-    noteObstacle, obstacleHits, obstacleSolved, obstacleTried, obstacleCool,
+    noteObstacle, obstacleHits, obstacleSolved, obstacleTried, obstacleCool, obstacleKey: okey,
     plans, savePlan, getPlan, newPlanId, commit, summary, enforceCaps
   }
 }

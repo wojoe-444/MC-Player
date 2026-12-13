@@ -14,6 +14,7 @@ const { openStore } = require('./store')
 const { createNetwork } = require('./model')
 const { createRecorder } = require('./record')
 const { createUse } = require('./use')
+const { createEvidence } = require('./evidence')
 const { follow } = require('./follow')
 const P = require('./plan')
 const D = require('./desire')
@@ -72,7 +73,9 @@ function attach({ api = {}, bot, nav, goals, dir, log = () => {}, env = process.
   }
 
   const recorder = createRecorder({ bot, net, now, log, cfg: cfg.record, enabled: recordingOn, camp: campCheck })
-  const use = createUse({ net, nav, bot, goals, now, log, cfg: cfg.use, mode: routesMode, bag: bagNow, hazards, boat: boatDriver, ticks: () => recorder.ticks(), tod: todNow })
+  // opt-in, offline-only, write-only record of what the decision did (evidence.js); off unless BOT_ROUTE_EVIDENCE=1 in an offline run, and never read back by the bot
+  const evidence = createEvidence({ env, net, statePath: typeof api.statePath === 'function' ? (n) => api.statePath(n) : null, now })
+  const use = createUse({ net, nav, bot, goals, now, log, cfg: cfg.use, mode: routesMode, bag: bagNow, hazards, boat: boatDriver, ticks: () => recorder.ticks(), tod: todNow, evidence })
 
   const ctx = (o = {}) => ({ bag: o.bag !== undefined ? o.bag : bagNow(), tod: o.tod != null ? o.tod : todNow(), hazards: o.hazards || hazards(), ...o })
   const here = () => { const p = bot.entity.position; return { x: p.x, y: p.y, z: p.z } }
@@ -80,7 +83,7 @@ function attach({ api = {}, bot, nav, goals, dir, log = () => {}, env = process.
   const noDigAt = (p) => { try { const S = bot._ap && bot._ap.S; return !!(S && S.noDigAt && S.noDigAt(p)) } catch { return true } }
 
   const handle = {
-    net, recorder, use, store, world, player, boat: null,
+    net, recorder, use, evidence, store, world, player, boat: null,
     start() { recorder.attach() },
     stop() { recorder.detach(); try { net.commit() } catch { /* last save failed: the next run starts from the last good file */ } },
     mode: routesMode, setMode(m) { override = m === 'on' || m === 'shadow' || m === 'off' ? m : null; return routesMode() },

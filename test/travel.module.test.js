@@ -185,6 +185,8 @@ test('only store.js writes files, and only the one network file; the record, cam
     const s = src(f)
     const writes = /writeFileSync|appendFileSync|renameSync|mkdirSync|createWriteStream/.test(s)
     if (f === 'store.js') assert.ok(/travel-network\.json|FILE/.test(s) && !/appendFileSync|createWriteStream/.test(s))
+    // the one exception: opt-in, offline-only route evidence appends to the single file it was given (test/travel.evidence.test.js) and creates nothing else
+    else if (f === 'evidence.js') assert.ok(/appendFileSync\(gate\.file/.test(s) && /BENCH_PORT/.test(s) && !/writeFileSync|renameSync|mkdirSync|createWriteStream/.test(s))
     else assert.ok(!writes, `${f} must not write files`)
     if (!['store.js', 'index.js'].includes(f)) assert.ok(!/readFileSync|readdirSync|existsSync/.test(s), `${f} must not read files`)
   }
