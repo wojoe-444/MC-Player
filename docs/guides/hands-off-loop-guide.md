@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Spend the last ingredient in a test.** Run through the first verified result with two interchangeable tools. A downstream check can omit one tool and still pass while the bag holds enough to make another.
+
 **Follow a shortage through replenishment.** Before tightening a readiness check, run the picker until a usable replacement arrives or progress stops. Try a blocked first attempt and a missing output. The action being gated may supply its own prerequisites.
 
 **Interrupt a conversion between steps.** Check whether the picker can resume with the intermediate inventory. Two steps can price the same stock in different units and each expect the other to act.
@@ -187,6 +189,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| Crafting a spare left a netherite kit at home. | The last three stones had masked a missing tool tier in the departure check. | [Accepted the kit's usable pair and verified the ingot](../REVIEW-CORE-PROGRESSION-2026-12-13.md#first-verified-delivery-with-three-cobblestone). | Test the downstream decision after consuming the fallback. *(Transfers.)* |
 | Two worn picks fell below the kit's durability threshold but still supplied their replacements. | The mining selector could spend the final four uses. | [Kept mining eligible after tracing the actual crafts](../REVIEW-CORE-PROGRESSION-2026-12-13.md#split-stone-and-worn-picks-through-711). | Verify a replacement path before closing a fallback. *(Transfers.)* |
 | Cancelling after one log became four planks left both refill and torch preparation idle. | Refill counted 48 wood units while torches required 12 raw logs. | [Resume with prepared planks](../experiments/2026-12-13-low-stock-fuel.md) and recheck the reserve. | Test the next decision after each interruptible conversion. *(Transfers.)* |
 | Crafting searched for a place to use a table even when the bag held none. | A placement guard queried the world before checking stock. | [Checking stock first](../experiments/2026-12-13-workbench-search.md) saved 12 searches for 8 extra bag reads. | Count both sides of a reordered check across complete jobs. Fewer queries alone cannot establish a time saving. *(Transfers.)* |

@@ -871,7 +871,9 @@ module.exports = function plan(G, S, M, api, log) {
       if (cnt('wheat') >= 3) await S.craft('bread', Math.floor(cnt('wheat') / 3))
       note(`harvest: ${n} wheat cut and replanted, bread ${cnt('bread')}`); return n > 0 } },
 
-    { id: 'iron', budget: 600000, need:() => route.trip()?.cargo ? route.trip().stage === 'return' : !injured() && !waitingForEntry() && !shortWood() && !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && spareTools() && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
+    // A kit made with the last three stones can include a usable netherite pick.
+    // Keep the ordinary worn-tool and material fallbacks for recovery.
+    { id: 'iron', budget: 600000, need:() => route.trip()?.cargo ? route.trip().stage === 'return' : !injured() && !waitingForEntry() && !shortWood() && !(farMine() && (daylightLeft() < 4500 || ((bot.time && bot.time.timeOfDay) || 0) < 2000) && bot.entity.position.y > 56) && !(S.isNight() && bot.entity.position.y > 56) && tier('pickaxe') >= 2 && (spareTools() || usablePicks() >= 2) && cnt('torch') >= 12 && S.foodPoints() + S.rawFood() * 2 >= 6 && ironUnits() < 32 && S.freeSlots() > 6 && !!home(), cool: 15000, run: async () => {   // (15 s, not 60: in the minute between tunnels the idle fallback went lighting ground at home)
      
       // ONE established mine (Walter: a player builds one staircase and routes to it, instead of breaching the surface again and again).
       // st.mine = { entry: surface cell where the staircase starts, bottom: where it ends, path: cells walked on the way down }.

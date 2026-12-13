@@ -12,6 +12,12 @@ const stone = 'stone_pickaxe'
 
 function rig(t, { mission = false, picks = [2, 2], cobble = 12, sticks = 6, logs = 16 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-prep-'))
+  const registryPath = process.env.BOT_REGISTRY
+  process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
+  t.after(() => {
+    if (registryPath === undefined) delete process.env.BOT_REGISTRY
+    else process.env.BOT_REGISTRY = registryPath
+  })
   const bot = Object.assign(new EventEmitter(), {
     version, registry, clickWindow() {}, equip() {}, unequip() {}, username: 'Synthetic', _placed: { v: 1 },
     health: 20, food: 20, time: { day: 3, timeOfDay: 5000 }, game: { dimension: 'overworld' },
@@ -172,6 +178,26 @@ async function splitMine(t, source, { blocked = 0, collect = true, afterFirst, s
     if (collect) add(b.name === 'stone' ? 'cobblestone' : 'cobbled_deepslate')
     return true
   }
+  const costs = simulateCrafts({ S, G, add, advance }, afterFirst, second)
+  // Each row records the step, cumulative cuts, cobble, deepslate and usable stone picks.
+  const trace = []
+  for (; cycle < 5; cycle++) {
+    await G.step()
+    if (G.lastStep === 'tool-kit') {
+      costs.kit++
+      costs.cooldowns.push(G.cool['tool-kit'] - clock())
+    }
+    const usable = S.items().filter(it => it.name === stone && it.maxDurability - it.durabilityUsed >= 3).length
+    trace.push([G.lastStep, cut.size, S.count('cobblestone'), S.count('cobbled_deepslate'), usable])
+    if ((afterFirst || second) && costs.kit) break
+    if (usable === 2 || S.count('wooden_pickaxe')) break
+    advance(16000)
+  }
+  return { trace, G, S, costs }
+}
+
+function simulateCrafts({ S, G, add, advance }, afterFirst, second) {
+  const bot = S.bot
   require('mineflayer/lib/plugins/craft')(bot)
   const costs = { kit: 0, crafts: 0, batches: 0, tables: 0, walks: 0, cooldowns: [] }
   S.tableNear = () => ({ position: bot.entity.position.offset(1, 0, 0) })
@@ -203,21 +229,7 @@ async function splitMine(t, source, { blocked = 0, collect = true, afterFirst, s
       assert.equal(left, 0)
     }
   }
-  // Each row records the step, cumulative cuts, cobble, deepslate and usable stone picks.
-  const trace = []
-  for (; cycle < 5; cycle++) {
-    await G.step()
-    if (G.lastStep === 'tool-kit') {
-      costs.kit++
-      costs.cooldowns.push(G.cool['tool-kit'] - clock())
-    }
-    const usable = S.items().filter(it => it.name === stone && it.maxDurability - it.durabilityUsed >= 3).length
-    trace.push([G.lastStep, cut.size, S.count('cobblestone'), S.count('cobbled_deepslate'), usable])
-    if ((afterFirst || second) && costs.kit) break
-    if (usable === 2 || S.count('wooden_pickaxe')) break
-    advance(16000)
-  }
-  return { trace, G, S, costs }
+  return costs
 }
 
 const emptyRestock = ['restock', 0, 2, 2, 0]
@@ -367,4 +379,115 @@ test('mixed kit keeps the last two sticks for an iron pick', async t => {
   assert.deepEqual(calls, [stone, 'iron_pickaxe'])
   assert.equal(S.count('cobbled_deepslate'), 3)
   assert.equal(G.fails['tool-kit'], undefined)
+})
+
+async function delivery(t, material, missingOutput = false) {
+  const r = rig(t, { mission: true, picks: [], cobble: 3 })
+  const { S, M, G, add, clock, advance } = r
+  const { bot } = S
+  add(material + '_pickaxe')
+  t.mock.method(Date, 'now', clock)
+  S.wait = async ms => advance(ms)
+  const costs = simulateCrafts(r)
+  const home = new Vec3(0.5, 64, 0.5)
+  bot.entity.position = home
+  bot.entity.onGround = true
+  bot.entities = {}
+  bot.world = { getBlockStateId: () => null }
+  const shaft = { ...G.state.mine, id: 'fixture', wall: [1, 0] }
+  const foot = new Vec3(...shaft.bottom)
+  Object.assign(M.LD, {
+    nearestShaft: () => shaft, shafts: () => [shaft], clearPlug: async () => 0,
+    rideTo: async () => { bot.entity.position = foot.offset(0.5, 0, 0.5); return true },
+    up: async () => { bot.entity.position = home; return true }
+  })
+  const Block = require('prismarine-block')(version)
+  const ore = foot.offset(0, 0, 1)
+  let mined = false
+  S.block = p => {
+    if (p.y >= 60) return bot.blockAt(p)
+    const name = p.equals(foot) ? 'ladder' : p.equals(ore) && !mined ? 'iron_ore' : 'stone'
+    const b = Block.fromStateId(registry.blocksByName[name].defaultState, 0)
+    b.position = p
+    return b
+  }
+  S.seen = re => !mined && bot.entity.position.y === 40 && re.test('iron_ore') ? [S.block(ore)] : []
+  S.approach = async () => true
+  S.pickup = async () => {}
+  S.digBlock = async b => {
+    assert.equal(b.name, 'iron_ore')
+    const pick = S.toolFor(b).best
+    assert.equal(pick.name, stone)
+    pick.durabilityUsed++
+    mined = true
+    add('raw_iron')
+    return true
+  }
+  S.ensureFurnace = async () => ({ position: home.offset(1, 0, 0) })
+  function consume(id, _, n) {
+    const item = S.items().find(i => i.type === id)
+    assert.ok(item.count >= n)
+    item.count -= n
+    if (!item.count) bot.inventory.updateSlot(item.slot, null)
+  }
+  let output
+  bot.openFurnace = async () => ({
+    inputItem() {}, fuelItem() {}, outputItem: () => output, close() {},
+    putFuel: consume,
+    putInput(id, meta, n) {
+      consume(id, meta, n)
+      output = { count: n }
+    },
+    takeOutput() {
+      if (!missingOutput) add('iron_ingot', output.count)
+      output = null
+    }
+  })
+  const trip = G.ironRoute.trip()
+  const steps = []
+  for (let i = 0; i < 4 && !trip.delivered; i++) {
+    await G.step()
+    steps.push(G.lastStep)
+    advance(16000)
+  }
+  return { steps, trip, S, costs, G }
+}
+
+for (const material of ['diamond', 'netherite']) test('delivery with last cobble and ' + material, async t => {
+  const { steps, trip, S, costs } = await delivery(t, material)
+  assert.deepEqual(steps, ['restock', 'tool-kit', 'iron', 'iron-smelt'])
+  assert.equal(costs.batches, 1)
+  assert.equal(S.count('cobblestone'), 0)
+  assert.equal(S.count('raw_iron'), 0)
+  assert.equal(S.count('coal'), 19)
+  assert.equal(S.count('iron_ingot'), 1)
+  assert.equal(trip.cargo, 0)
+  assert.equal(trip.delivered, 1)
+})
+
+test('delivery requires the ingot in the bag even after the furnace reports output', async t => {
+  const { steps, trip, S, G } = await delivery(t, 'netherite', true)
+  assert.deepEqual(steps, ['restock', 'tool-kit', 'iron', 'iron-smelt'])
+  assert.equal(S.count('raw_iron'), 0)
+  assert.equal(S.count('iron_ingot'), 0)
+  assert.equal(trip.delivered, 0)
+  assert.equal(G.fails['iron-smelt'], 1)
+})
+
+test('departure with no stone needs two usable picks to count netherite', t => {
+  const { S, G, add } = rig(t, { mission: true, picks: [3], cobble: 0 })
+  const iron = G.steps.find(s => s.id === 'iron')
+  assert.equal(iron.need(), false)
+  add('golden_pickaxe')
+  add('netherite_pickaxe', 1, 2)
+  assert.equal(iron.need(), false)
+  const pick = S.items().find(i => i.name === 'netherite_pickaxe')
+  pick.durabilityUsed--
+  assert.equal(iron.need(), true)
+  S.items().find(i => i.name === stone).durabilityUsed++
+  assert.equal(iron.need(), false)
+  S.items().find(i => i.name === stone).durabilityUsed--
+  assert.equal(iron.need(), true)
+  S.items().find(i => i.name === 'torch').count = 11
+  assert.equal(iron.need(), false)
 })

@@ -103,6 +103,35 @@ table, the spare can still take another turn. A failed second transfer
 leaves the first pick and triggers the ordinary 60-second failure cooldown.
 The test checks the next iron decision only, without running another trip.
 
+## First verified delivery with three cobblestone
+
+Run the worn-pick suite above. The delivery cases start an iron mission
+at home with one fresh pick, three cobblestone, six sticks, 16 logs, 48
+torches, 20 coal, no iron and an established shaft with one exposed ore.
+Only the starting pick differs. Both miss restock and spend the last
+three cobblestone on one stone pick in the second action.
+
+| Starting pick | Actions 3 and 4 at 1a05253 (#713) | Actions 3 and 4 after change | Verified ingots by action 4, before / after |
+| --- | --- | --- | --- |
+| Diamond | iron, iron-smelt | iron, iron-smelt | 1 / 1 |
+| Netherite | light-home, home | iron, iron-smelt | 0 / 1 |
+
+The kit counted netherite but the departure check omitted it. Crafting
+removed the material fallback. Departure now also accepts two picks that
+meet the kit's durability and tier checks. With no stone left, a two-use
+netherite or stone pick in this pair fails that check, as does replacing
+the spare with gold. Eleven torches still block departure. The original
+worn-pair recovery and the separate underground revisit check are unchanged.
+
+The test runs four real goal steps including recipe selection, gathering,
+return, fuel planning, smelting and shipment accounting. The stone pick
+mines the ore. One coal and one raw iron leave the bag and one ingot
+arrives at home. Withholding the ingot after furnace output gives zero
+credit. Movement, visibility, digging, inventory transfers and furnace
+output are synthetic. The clock advances 16 seconds between actions.
+This measures two diverted actions within a four-action window,
+with no estimate of prevalence, permanent blockage or live time saved.
+
 ## Other risks noted, not verified
 
 - `plan.js` stone counts omit blackstone; `goals.js` includes it. This is rare in
