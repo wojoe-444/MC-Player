@@ -53,3 +53,34 @@ Verified on checkout 65b9356 with the relevant route and navigator unchanged fro
 ~~~sh
 node --test --test-concurrency=1 test/iron-home-obstruction.test.js test/iron-home-preparation.test.js
 ~~~
+
+## Offline decision on 723ca70
+
+Retain the hold. The window is reachable, but stopping the navigator at the deadline still allows a new dig request. No production changes.
+
+The sealed stair in test/iron-home-preparation.test.js uses the real picker, iron step, skills and navigator with a reduced step list. A stationary noPath, an eligible synthetic 42 s lighting turn and another stationary noPath leave two failures, zero cargo, no plain pick and a 30 s cooldown. After the hold the third failure closes the mission. A separate loaded return stays on its cargo leg.
+
+Accounting clarification for the trace above. In this isolated run, missions.js stepEnded skips the hold for runs and failures. X.steer charges elapsed time on the next pick while active. Two simulated 100 ms walks cost 200 ms before the hold and the active total reached 30,500 ms after its 30,300 ms wait. The paused lighting turn was excluded. The historical total alone does not establish which interval was excluded.
+
+Separate controls call the ordinary G.enterShelter directly. On this stair only the exterior retry escalates. The bed walk stays plain. With simulated digging, grounded iron preparation subsequently advances to the shaft gate. A noDig circle at the start suppresses every escalation.
+
+During the exterior retry the test expires the step clock and calls Navigator.stop while tool equip is pending. A second case invokes the context abort callback instead. Both record a stone dig request **after** stop returns, before StepTimeout or AbortError reaches the caller. The recorder makes no edit. Reach.digCell awaits equipFor and lookAt before bot.dig without checking the stopped run again. Fixing only that call would leave similar placement continuations, pathfinder's own equip-to-dig callback, in-flight edits and breach cleanup to bound. A picker timer or a race that returns early cannot guarantee the required cutoff. This needs cancellation support across navigation and terrain actions before any substitution is safe.
+
+Verified offline with 140 passing tests.
+
+~~~sh
+node --test --test-concurrency=1 test/iron-home-obstruction.test.js test/iron-home-preparation.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js
+~~~
+
+## Follow-up to the late dig audit (3eef2f8, cherry-picked from d23837a)
+
+The iron hold, cooldowns, cargo policy and terrain permissions remain unchanged. The two original assertions recorded a stone dig after stop on the manual Reach path. They now require zero dig requests. Ordinary autopilot navigation passes the captured step deadline and context through its abort predicate. Reach checks the originating run again after tool preparation and aiming, before digging or placing. Interrupted repairs remain pending without consuming another retry. Dig movements are released at handoff because restoring movements clears controls.
+
+The sealed stair exercises the real navigator with a simulated bot. It covers deadline plus stop, deadline alone, context abort, a replacement goal, and a replacement followed by the old abort callback. It checks the resulting error, absence of further walks and digs, listener counts after warming the movement index, released dig mode, and the forward key and replacement goal. The ordinary simulated success still opens the stair and reaches the shaft gate. Separate tests interrupt manual digging on failed tool equip and aim, breach repair on equip, aim and a rejected placement, and pillar re-equipping while another owner holds jump.
+
+These checks cover new requests from the manual Reach code. An edit already passed to Mineflayer may still finish. The independent pathfinder equip callbacks and ladder construction are outside this fix. No global cutoff for terrain edits has been established. Keep the hold.
+
+~~~powershell
+$env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
+node --test --test-concurrency=1 test/iron-home-obstruction.test.js test/iron-home-preparation.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js test/nav.reach.test.js test/motor.test.js test/pickup-navigation.test.js test/fix-flag-jumping-step.test.js test/nav.ladder.test.js
+~~~

@@ -228,21 +228,37 @@ module.exports = function makeSkills({ bot, api, log }) {
   // `escalate: false` keeps it to one plain attempt (item pickup, chasing); `dig: true` skips the plain attempt.
   S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null, noLadders, _pickup } = {}) => {
     S.check()
+    const ctx = S.ctx, deadline = S.stepDeadline
+    const checkWalk = () => {
+      if (ctx !== S.ctx) throw Object.assign(new Error('movement owner changed'), { name: 'AbortError' })
+      S.check()
+    }
     // always give timers a turn: a caller looping on goals that are already satisfied (nav returns without awaiting a tick) starved the
     // event loop for two minutes at 14:23 and again at 14:51 (no evals, no reflex timers)
     await new Promise(r => setImmediate(r))
     if (_pickup) return pickupWalk(goal, _pickup)
+    checkWalk()
     // the breath reflex owns the movement keys while the bot is out of air (a dig under water drowned it at 14:50): wait for it
     for (let i = 0; i < 40 && (bot._reflexes ? holderOf(bot, 'body') === 'breath' : (bot._breathBusyUntil || 0) > Date.now()); i++) await new Promise(r => setTimeout(r, 500))
+    checkWalk()
     try { await api.safehand.ensureSafeForMove() } catch {}
+    checkWalk()
     S.stats.goto++
     const nav = api.nav && api.nav.goto && api.nav.reach ? api.nav : null        // old nav (no reach.js loaded yet): the legacy path below
     let r
     if (nav) {
       let offAbort = null
-      if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { try { nav.nav.stop('aborted') } catch {} })
+      const isAborted = () => !!(ctx?.aborted || (deadline && Date.now() > deadline))
       try {
-        const res = await nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted: () => S.aborted() })
+        const walk = nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted })
+        const run = nav.reach.run?.goal === goal ? nav.reach.run : null
+        if (ctx?.onAbort) offAbort = ctx.onAbort(() => {
+          if (run ? nav.reach.run !== run || run.cancelled === 'replaced' : nav.nav?.current && nav.nav.current.goal !== goal) return
+          try { nav.nav.stop('aborted') } catch {}
+        })
+        const res = await walk
+        // A displaced walk must bypass stopMoving and the caller's fallback walks.
+        if (res.err === 'replaced' || run?.cancelled === 'replaced') throw Object.assign(new Error('navigation replaced'), { name: 'AbortError' })
         r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
       } finally { if (offAbort) try { offAbort() } catch {} }
     } else {
