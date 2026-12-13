@@ -200,6 +200,17 @@ test('one coal covers the shipment even with three different spare wooden tools'
   for (const name of Object.keys(spareTools)) assert.equal(bag[name], 1)
 })
 
+test('shipment batching leaves project-reserved coal untouched', async t => {
+  const { trip, smelt, loads, skills, bag } = await deliveryRig(t, { ...spareTools, coal: 1 })
+  skills.inProjectField = () => true
+  skills.projectBill = () => ({ coal: 1 })
+  assert.ok(await smelt.run())
+  assert.equal(bag.coal, 1)
+  assert.equal(trip.delivered, 1)
+  assert.equal(trip.cargo, 3)
+  assert.match(loads[0][0], /^wooden_/)
+})
+
 test('shipment fuel falls back to a spare tool without spending logs, then waits for fuel', async t => {
   const { trip, smelt, loads, bag } = await deliveryRig(t, { wooden_axe: 1, stone_axe: 1, oak_log: 3 })
   assert.ok(await smelt.run())
