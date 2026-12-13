@@ -80,6 +80,24 @@ async function waitLoaded(rc, pts, ms = 60000) {
   return false
 }
 
+// Keep the latest check (including the abort) even on unusually long runs.
+function measuredWorldUp(bedDir, checks, atMs) {
+  const sample = { atMs, startMs: null, processesMs: null, connectionsMs: null }
+  const started = process.hrtime.bigint()
+  try {
+    const w = G.worldUp({ bedDir, sample })
+    sample.outcome ??= w.up ? 'up' : 'clear'
+    return w
+  } catch {
+    sample.outcome = 'exception'
+    throw Error('periodic world check failed')
+  } finally {
+    sample.elapsedMs = Math.min(2147483647, Number((process.hrtime.bigint() - started) / 1000000n))
+    if (checks.length >= 256) checks.shift()
+    checks.push(sample)
+  }
+}
+
 // -> a scenario result (score.scenarioResult) with aborted / error when it did not finish. o: { sc, codeDir, commit, bedDir, jar, java, modules, vendorModules, ports,
 //    ignoreWorld, keep, log, minutesScale, world (a worlds.js world; default the legacy one), manifest (lib/manifest.js; bed.js builds it), botRandom, bot (profile id) or bots (two profile ids: a campaign only),
 //    campaign (an open segment of lib/campaign-run.js: resume from its checkpoint, save a new one at the end; absent = a disposable run exactly as before),
@@ -116,6 +134,7 @@ async function runScenario(o) {
   const base = { scenario: sc.name, id, commit: o.commit || null, code: o.codeLabel || null, minutes, world: { id: wspec.id, seed: wspec.seed, terrain: wspec.terrain }, manifest,
     ...(many ? { agents: A.map(a => ({ id: a.id, username: a.username })) } : {}),
     ...(camp ? { campaign: { name: camp.name, id: camp.id, epoch: camp.epoch, segment: camp.index, resumesFrom: camp.from } } : {}) }
+  if (freshProbe && require('./baseline-canaries').eligible(o)) base.guardChecks = []
   if (manifest) fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   let srv = null, sup = null, aborted = null
   const offsets = Object.fromEntries(A.map(a => [a.id, []]))
@@ -335,7 +354,15 @@ async function runScenario(o) {
         let row = null; try { row = await sampleOnce(rc, a.username) } catch (e) { if (/closed/.test(e.message)) throw e }
         samplesBy[a.id].push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
       }
-      if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) { lastGuard = Date.now(); const w = worldUp({ bedDir }); if (w.up) { aborted = `Walter's world came up: ${w.reasons.join('; ')}`; break } }
+      if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) {
+        lastGuard = Date.now()
+        const w = base.guardChecks ? measuredWorldUp(bedDir, base.guardChecks, lastGuard) : worldUp({ bedDir })
+        if (w.up) {
+          const reason = base.guardChecks?.at(-1).outcome === 'up' ? 'live activity detected' : w.reasons.join('; ')
+          aborted = `Walter's world came up: ${reason}`
+          break
+        }
+      }
       if (camp && !aborted) { const why = camp.stopRequested(); if (why) { stopReason = why; log(`  ${sc.name}: orderly stop (${why}); the checkpoint is next`); break } }
       if (trial) {
         if (Date.now() >= end) break
