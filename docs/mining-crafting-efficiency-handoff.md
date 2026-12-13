@@ -40,3 +40,23 @@ Constraints respected throughout:
 - **Verification**: 3/3 in `test/craftplan-opt.test.js` (including 1,372 reference-parity comparisons across 49 items x 7 bags x 4 table/allowTable flags, synthetic ancestor-cycle guard, caller non-mutation, dynamic `recipesOf` liveness, and `MAX_NODES` fail-open `unknown: true`), plus `test/skillcontract.test.js` (28/28) and `test/skillcontract.trace.test.js` (10/10). (Pre-existing failure in `test/skillcontract.skills.test.js` test 17 on base `d47cf9b` from `S.exposed` stub bypass in `#629`; addressed in Pass 3.)
 - **Honest limits**: `failMemo` is strictly scoped to a single `planCraft()` invocation (zero cross-call caching) and only memoizes stack-independent failed subgoals.
 
+## Pass 3 — Mining tool selection, autopilot supply/inventory checks, sky/torch/relief scans, and `pursue` recipe helpers
+
+- **Files**: `brain/mining/tools.js`, `brain/autopilot/discard.js`, `brain/autopilot/skills.js`, `brain/autopilot/pursue.js`, `tools/tools-supply-bench.js`, `test/tools-supply-opt.test.js`
+- **What changed**:
+  - `brain/mining/tools.js`: precomputed `BLOCK_TIER` `Map` from `cfg.ores` (eliminating per-call `Object.values(cfg.ores)` scans in `needTier`); rewrote `choose()`, `canHarvest()`, `totalUses()`, and `shortage()` as single-pass live inventory loops (one `bot.inventory.items()` call per invocation, zero intermediate filter/map/sort arrays, tier-pruned `digTime` evaluation on ores).
+  - `brain/autopilot/discard.js`: replaced 125 per-call `new RegExp('_' + k + '$')` compilations inside `S.junk()` with a single-pass suffix/tier check preserving exact output order (also accelerating `S.fuelPlan()`).
+  - `brain/autopilot/skills.js`: replaced per-item `new RegExp` compilation in `S.toolTier()` with suffix/prefix table lookup; switched `RAW_MEAT.includes()` to `Set.has()` in `S.foodPoints()` / `S.rawFood()`; wired `S.skyVisible()`, `S.torchCrowded()`, and `skilllearn`'s `relief()` through `los.fastDefReader(bot)` on unmodified stock 1.21.6 worlds (falling back whenever `S.block`, `bot.blockAt`, or `bot.world` is overridden); fixed `S.seen` to honor custom `S.exposed` overrides (fixing the pre-existing `test/skillcontract.skills.test.js` test 17 failure from `#629`).
+  - `brain/autopilot/pursue.js`: memoized static parsed `minecraft-data` recipe definitions per registry (`WeakMap`) while keeping live `S.count` scoring (with per-call local count map inside `missing()`/`canSource()`); reordered `step.need()` so cheap live guards (`daylightOk`, pickaxe tier, torches, food) short-circuit before reading `goals.json` synchronously from disk.
+  - Intentionally left `brain/motor/tooltier.js` (`minimumTool`) untouched after profiling showed it is `prismarine-block` `digTime`-bound (~2 us/call) with no meaningful gain from refactoring.
+- **Measured impact** (`tools/tools-supply-bench.js`, real 1.21.6 `WorldSync` + `minecraft-data`, exact SHA-256 parity on all 7 workloads):
+  - `mining/tools (choose+harvest+shortage)`: **1.279 ms -> 0.488 ms (2.62x)** (down to 0.180–0.488 ms across runs) (`sha=278d23852369aa90`)
+  - `supply (toolTier+food+junk+fuel x50)`: **8.727 ms -> 0.598 ms (14.59x)** (`sha=eebbcf1c7a44aa60`)
+  - `S.skyVisible (surface+underground)`: **0.153 ms -> 0.039 ms (3.92x)**, full chunk reads **255 -> 0** (`sha=153c9dbcc7025ecd`)
+  - `S.torchCrowded (2 spots, 5x5x5)`: **0.211 ms -> 0.037 ms (5.70x)**, full chunk reads **248 -> 0** (`sha=38576924f34fcfc3`)
+  - `pursue (night need x20 + canSource x20)`: **17.699 ms -> 0.286 ms (61.88x)** (`sha=fbae5b6250d3b0ae`)
+  - Control (untouched): `minimumTool` **0.381 ms -> 0.388 ms**, `S.toolFor` **0.445 ms -> 0.403 ms** (`sha` unchanged)
+- **Verification**: 85/85 pass across `test/tools-supply-opt.test.js` (4/4 new live-mutation & override adverse-control tests), `test/tooltier.test.js`, `test/skillcontract.skills.test.js` (18/18 now passing), `test/project.pursue.test.js`, `test/autopilot-perception-opt.test.js`, and `test/mining.test.js`.
+- **Honest limits**: `pursue.js` intentionally keeps live `fs.readFileSync('goals.json')` whenever the bot is daytime and kitted (no cross-tick disk cache); `fastDefReader` in `S.skyVisible`/`S.torchCrowded`/`relief` activates only on stock 1.21.6 `WorldSync` with unmodified block readers.
+
+
