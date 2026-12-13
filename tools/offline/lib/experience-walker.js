@@ -54,6 +54,7 @@ function main() {
     moves.scafoldingBlocks = []
     bot.pathfinder.setMovements(moves)
     const nav = new Navigator({ bot, goals, log: console.log })
+    const beforeAttach = Date.now()
     const t = nav.travel = travel.attach({ bot, nav, goals, dir: statePath('memory/travel'), api: { statePath, profile: { get: () => profile } }, log: console.log })
     if (!t.net) return fail(t.reason)
     nav.attach()
@@ -61,7 +62,9 @@ function main() {
     const detour = process.env.OFFLINE_DETOUR === '1' && require('./detour')
     const survey = process.env.OFFLINE_SURVEY && JSON.parse(process.env.OFFLINE_SURVEY)
     if (detour) nav.reach.escalate = async () => { throw new Error('terrain escalation forbidden') }
-    emit({ kind: 'ready', ...(detour && detour.snapshot(t)), world: t.world.id, player: t.player, segments: Object.keys(t.net.data.segments) })
+    const flags = detour && process.env.OFFLINE_PROXIMITY_FIELD === '1'
+      ? { beforeAttach, readyAt: Date.now(), routesMode: t.use.status().mode } : {}
+    emit({ kind: 'ready', ...flags, ...(detour && detour.snapshot(t)), world: t.world.id, player: t.player, segments: Object.keys(t.net.data.segments) })
     process.on('message', async action => {
       try {
         if (detour) { if (action !== 'ack') await detour.walk(action, nav, goals, emit, survey); return }

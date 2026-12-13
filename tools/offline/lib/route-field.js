@@ -22,10 +22,11 @@ const digest = obj => K.sha(K.canonical(obj))
 const inventory = { bread: 8 }
 const uuid = offlineUuid(SINGLE_NAME)
 const position = 'data get entity ' + SINGLE_NAME + ' Pos'
-const checks = original.walls.flatMap(([x, z, xx, zz]) =>
+const checks = course => course.walls.flatMap(([x, z, xx, zz]) =>
   [[x, z], [xx, zz], [(x + xx) / 2, (z + zz) / 2]].map(([i, j]) => 'execute if block ' + i + ' 64 ' + j + ' minecraft:stone'))
 const bagCommand = 'data get entity ' + SINGLE_NAME + ' Inventory'
-const setup = ['tick freeze', ...checks, position, bagCommand, 'tick unfreeze', 'probe']
+const setupFor = course => ['tick freeze', ...checks(course), position, bagCommand, 'tick unfreeze', 'probe']
+const setup = setupFor(original)
 const jsonl = rows => rows.map(r => JSON.stringify(r) + '\n').join('')
 
 function tree(dir) {
@@ -50,12 +51,12 @@ function network(state, { worldId, player }, keep) {
   return { channel, data }
 }
 
-function checkpoint(dir, ctx) {
+function checkpoint(dir, ctx, course = original) {
   const worldDir = join(dir, 'server/world'), stateDir = join(dir, 'bot/brain/state')
   const world = tree(worldDir), state = tree(stateDir)
   assert.deepEqual(Object.keys(world.files).filter(f => /^playerdata\/.*\.dat$/i.test(f)), ['playerdata/' + uuid + '.dat'])
   const { identity } = I.readLevelDat(worldDir)
-  assert.equal(identity.seed, String(original.seed))
+  assert.equal(identity.seed, String(course.seed))
   assert.equal(identity.levelName, 'world')
   assert.equal(identity.gameVersion, '1.21.6')
   const saved = I.readPlayerData(worldDir, uuid)
@@ -160,8 +161,9 @@ function evaluate(start, trace, text, commands) {
   return { observation, session, outcome: e.outcome, dispatches: e.dispatches }
 }
 
-function recorder(dir, key, cp, ctx) {
-  assert.ok(arms.includes(key))
+function recorder(dir, key, cp, ctx, protocol) {
+  assert.ok((protocol?.arms || arms).includes(key))
+  const expected = protocol ? setupFor(ctx.course) : setup
   const keep = key !== 'contrast-reset'
   const salt = randomBytes(16).toString('hex')
   const file = join(dir, 'route.jsonl')
@@ -173,7 +175,7 @@ function recorder(dir, key, cp, ctx) {
     return fs.readFileSync(file, 'utf8')
   }
   return {
-    env: { BOT_ROUTE_EVIDENCE: '1', BOT_ROUTE_EVIDENCE_FILE: file, BOT_ROUTE_EVIDENCE_SALT: salt },
+    env: { ...protocol?.env(key), BOT_ROUTE_EVIDENCE: '1', BOT_ROUTE_EVIDENCE_FILE: file, BOT_ROUTE_EVIDENCE_SALT: salt },
     installed({ state, saved, start: installed }) {
       assert.deepEqual(saved, cp.saved)
       assert.equal(installed.worldKey, cp.worldKey)
@@ -194,9 +196,10 @@ function recorder(dir, key, cp, ctx) {
       assert.match(start.session, /^[a-f0-9]{12}$/)
       assert.equal(header.loaded, keep ? 'ok' : 'new')
       assert.deepEqual(header.baseline, start.header)
+      protocol?.checkHeader(start, header, ready)
     },
     expect(c) {
-      assert.equal(c, setup[commands.length] || position, 'unexpected probe command')
+      assert.equal(c, expected[commands.length] || position, 'unexpected probe command')
     },
     command(c, raw) {
       assert.ok(raw != null)
@@ -223,10 +226,11 @@ function recorder(dir, key, cp, ctx) {
       const positions = commands.filter(r => r.c === position).map(({ raw }) => parseNums(raw.slice(raw.indexOf('['))))
       assert.deepEqual(positions, [start.pos, ...result.trace.filter(r => r.kind === 'sample').map(r => r.pos)])
       assert.deepEqual(parseInventory(commands.find(r => r.c === bagCommand).raw), inventory)
-      const report = evaluate(start, result.trace, text, commands.map(r => r.c))
+      const audit = protocol?.evaluate || evaluate
+      const report = audit(start, result.trace, text, commands.map(r => r.c), dir)
       return { ...report, start, startHash: digest(start), traceHash: K.sha(jsonl(result.trace)), evidenceHash: hash, commandsHash: K.sha(log) }
     }
   }
 }
 
-module.exports = { arms, checkpoint, resetCopy, recorder, evaluate, baseline, network, setup, position }
+module.exports = { arms, checkpoint, resetCopy, recorder, evaluate, baseline, network, setup, setupFor, position }
