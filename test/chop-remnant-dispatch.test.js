@@ -96,3 +96,11 @@ test('ordinary timber and replanting still finish before the stalled high column
   assert.deepEqual(bot.losViolations, [])
   assert.equal(reports.length, 1)
 })
+
+test('a new dropped log restores cleanup even when the column and bag are unchanged', async t => {
+  const { bot, S, reports } = setup(t, {}, bot => bot.addItemEntity(5.5, 64, 0.5, 'oak_log', 1))
+  assert.equal(await chop(S), 0)
+  assert.ok(reports.length >= 2)
+  assert.equal(bot.count('oak_log'), 1)
+  for (let y = 72; y <= 75; y++) assert.equal(blockName(bot, 4, y, 0), 'oak_log')
+})
