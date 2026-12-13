@@ -168,7 +168,7 @@ function recorder(dir, key, cp, ctx, protocol) {
   const salt = randomBytes(16).toString('hex')
   const file = join(dir, 'route.jsonl')
   const commands = []
-  let start, ino, hash
+  let start, ino, hash, recordCommand
   function read() {
     const stat = fs.lstatSync(file, { bigint: true })
     assert.ok(stat.isFile() && stat.nlink === 1n && stat.ino === ino)
@@ -176,7 +176,9 @@ function recorder(dir, key, cp, ctx, protocol) {
   }
   return {
     env: { ...protocol?.env(key), BOT_ROUTE_EVIDENCE: '1', BOT_ROUTE_EVIDENCE_FILE: file, BOT_ROUTE_EVIDENCE_SALT: salt },
-    installed({ state, saved, start: installed }) {
+    installed({ state, saved, start: installed }, append) {
+      assert.equal(typeof append, 'function')
+      recordCommand = append
       assert.deepEqual(saved, cp.saved)
       assert.equal(installed.worldKey, cp.worldKey)
       assert.equal(installed.stateTreeHash, keep ? cp.state : cp.reset)
@@ -204,8 +206,8 @@ function recorder(dir, key, cp, ctx, protocol) {
     command(c, raw) {
       assert.ok(raw != null)
       this.expect(c)
+      recordCommand({ c, raw })
       commands.push({ c, raw })
-      fs.appendFileSync(join(dir, 'commands.jsonl'), jsonl([{ c, raw }]))
     },
     send(action) {
       assert.equal(action, 'probe')

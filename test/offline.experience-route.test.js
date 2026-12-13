@@ -236,7 +236,7 @@ function detourProbe(t, onPosition, verify) {
         } }
     }
   })
-  return { run, dir, build }
+  return { run, dir, build, field }
 }
 
 function interceptTrace(t, before) {
@@ -489,3 +489,23 @@ for (const fail of [false, true]) {
   test('unresolved append releases training cleanup after ' + (fail ? 'failed' : 'successful') + ' play',
     { timeout: 3000 }, t => trainingSession(t, { stuck: true, fail }))
 }
+
+test('late command log error invalidates the probe even after another sample arrives', async t => {
+  let unblock, blocked = false, verified = false
+  const pending = new Promise(resolve => { unblock = resolve })
+  const append = asyncFs.appendFile
+  t.mock.method(asyncFs, 'appendFile', async (file, line, ...options) => {
+    if (path.basename(file) === 'commands.jsonl') {
+      blocked = true
+      await pending
+      throw Error('command write refused')
+    }
+    return append(file, line, ...options)
+  })
+  const { run, field } = detourProbe(t, n => {
+    if (n === 3) { assert.ok(blocked); unblock() }
+  }, () => { verified = true })
+  field.installed = (_, record) => { field.command = (c, raw) => record({ c, raw }) }
+  await assert.rejects(run(), /command write refused/)
+  assert.equal(verified, false)
+})
