@@ -275,7 +275,19 @@ module.exports = function plan(G, S, M, api, log) {
         const ln = logName(); if (!ln) return false
         if (S.logs() < 12) return false          // keep a wood reserve: the last logs are the next pickaxe, not torches (it stranded itself with none)
         // the wood reserve counts all logs: 8 oak + 4 birch gave count(oak) - 8 = 0 to smelt and the step failed every minute (torches failed x10)
-        const got = await S.smelt(ln, Math.min(6, S.logs() - 8, S.count(ln)))   // charcoal: the renewable torch fuel
+        // Budget the whole bag. A log can be input or fuel, never both.
+        // One extra log makes up to eight sticks for the six torch batches.
+        let batch = Math.min(6, S.logs() - 8, S.count(ln))
+        for (; batch > 0; batch--) {
+          const fuel = S.fuelPlan(batch)
+          if (!fuel || fuel.have * fuel.per < batch) continue
+          const reserve = 8 + (cnt('stick') < batch ? 1 : 0)
+          const burn = LOG_RE.test(fuel.name) ? Math.ceil(batch / fuel.per) : 0
+          if (S.logs() >= reserve + batch + burn &&
+              (fuel.name !== ln || S.count(ln) >= batch + burn)) break
+        }
+        if (!batch) return false
+        const got = await S.smelt(ln, batch, { minLogsAfterSmelt: 8 + (cnt('stick') < batch ? 1 : 0) })
         note('charcoal from ' + ln + ': ' + got)
       }
       const n = torchFuel(); if (!n) return false

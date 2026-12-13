@@ -11,7 +11,7 @@ const registry = require('minecraft-data')(version)
 const Item = require('prismarine-item')(version)
 const windows = require('prismarine-windows')(version)
 
-function rig(t, { logs, planks = 0, sticks = 8 }) {
+function rig(t, { logs, birch = 0, planks = 0, sticks = 8 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torch-reserve-'))
   const bot = Object.assign(new EventEmitter(), {
     version, registry, clickWindow() {}, equip() {}, unequip() {}, username: 'Synthetic', _placed: { v: 1 },
@@ -32,7 +32,7 @@ function rig(t, { logs, planks = 0, sticks = 8 }) {
     assert.equal(n, 0, 'took more than the bag held')
   }
   add('stone_pickaxe'); add('stone_pickaxe'); add('stone_axe'); add('stone_sword'); add('crafting_table')
-  add('cobblestone', 20); add('stick', sticks); add('oak_log', logs); add('oak_planks', planks); add('bread', 16)
+  add('cobblestone', 20); add('stick', sticks); add('oak_log', logs); add('birch_log', birch); add('oak_planks', planks); add('bread', 16)
   const api = { statePath: f => path.join(dir, f), now: () => Date.now(), profile: { get: () => ({ role: 'hillclimber', steps: null }) }, log() {} }
   const S = require('../brain/autopilot/skills')({ bot, api, log() {} })
   clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer)
@@ -57,21 +57,44 @@ function rig(t, { logs, planks = 0, sticks = 8 }) {
   // Torch crafts: one charcoal and one stick make four.
   S.craft = async (name, target) => {
     if (name !== 'torch') return false
+    if (!S.count('stick')) {
+      if (S.count('oak_planks') < 2) {
+        take(registry.itemsByName.oak_log.id, 1)
+        add('oak_planks', 4)
+      }
+      take(registry.itemsByName.oak_planks.id, 2)
+      add('stick', 4)
+    }
     while (S.count('torch') < target && S.count('charcoal') && S.count('stick')) {
       take(registry.itemsByName.charcoal.id, 1); take(registry.itemsByName.stick.id, 1); add('torch', 4)
     }
     return S.count('torch') >= target
   }
-  return { S, G, loads, step: G.steps.find(s => s.id === 'torches') }
+  return { S, G, loads, removeLog: () => take(registry.itemsByName.oak_log.id, 1), step: G.steps.find(s => s.id === 'torches') }
 }
 
-// todo: 12, 13 and 14 logs currently end with 4, 3 and 3 (log fuel is not held back).
-// See docs/REVIEW-CORE-PROGRESSION-2026-12-13.md. Remove the todo with the fix.
-for (const logs of [12, 13, 14, 20]) test(`torches from ${logs} logs keeps the stated reserve of 8`, { todo: logs < 20 && 'torches burns log fuel out of the reserve' }, async t => {
+for (const logs of [12, 13, 14, 20]) test(`torches from ${logs} logs keeps the stated reserve of 8`, async t => {
   const { S, step, loads } = rig(t, { logs })
   assert.equal(step.need(), true)
-  await step.run()
+  assert.equal(await step.run(), true)
   const left = S.logs()
   t.diagnostic(`logs ${logs} -> ${left}; furnace loads ${JSON.stringify(loads)}; torches ${S.count('torch')}`)
   assert.ok(left >= 8, `expected at least 8 logs kept, ${left} left`)
+})
+
+for (const stock of [{ logs: 8, birch: 4 }, { logs: 12, sticks: 0 }, { logs: 12, planks: 4 }]) {
+  test('charcoal and sticks preserve eight logs with ' + JSON.stringify(stock), async t => {
+    const { S, step } = rig(t, stock)
+    assert.equal(await step.run(), true)
+    assert.ok(S.logs() >= 8)
+    assert.equal(S.count('torch'), stock.planks ? 16 : stock.sticks === 0 ? 4 : 8)
+  })
+}
+
+test('wood lost while approaching the furnace cancels the load before either transfer', async t => {
+  const { S, step, loads, removeLog } = rig(t, { logs: 12 })
+  S.ensureFurnace = async () => { removeLog(); return { name: 'furnace' } }
+  assert.equal(await step.run(), false)
+  assert.deepEqual(loads, [])
+  assert.equal(S.logs(), 11)
 })

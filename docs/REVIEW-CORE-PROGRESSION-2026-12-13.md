@@ -6,7 +6,7 @@ Probe: `test/review-torch-wood-reserve.test.js`.
     $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
     node --test --test-concurrency=1 test/review-torch-wood-reserve.test.js
 
-## Finding (verified offline): torches burns its own wood reserve
+## Before the fix
 
 The `torches` step (plan.js) smelts `min(6, logs - 8, count)` logs into charcoal
 "to keep a wood reserve: the last logs are the next pickaxe". `S.smelt` is called
@@ -27,11 +27,31 @@ torches. Iron needs 12 torches, and the expedition's preparation (`shortWood`,
 ladder logs) needs logs. When trees are protected and `wood-stock` fails, the
 bot can sit in preparation with 3 or 4 logs.
 
-Smallest remedy: count the fuel in the reserve. Pick the largest `n <= 6` with
-`n + ceil(n / 1.5) + 1 <= logs - 8` and pass `{ keepFuelLogs: 8 + n }`; skip the
-smelt when `n` is 0. Then flip the probe's `todo`.
-Transferable lesson: a reserve check must cover every consumer of the same
-stock in a call, not only the named input.
+## After the fix
+
+The picker budgets input, the minimum fuel load and one extra log if sticks
+are short. The furnace rechecks stock before loading and caps the usual
+spare fuel item. The reserve spans all log species, while input and fuel
+must each exist in sufficient quantities of their selected species.
+
+| Logs before | Input | Fuel transferred | Logs after | Torches |
+| --- | --- | --- | --- | --- |
+| 12 | 2 | 2 | 8 | 8 |
+| 13 | 3 | 2 | 8 | 12 |
+| 14 | 3 | 3 | 8 | 12 |
+| 20 | 6 | 5 | 9 | 24 |
+
+With 12 logs and no sticks, the simulated craft made four torches and
+kept eight logs. With four planks available as fuel and sticks supplied,
+it made 16 torches. Losing a log on the approach cancelled the 12-log
+case before either transfer. The watchdog test now supplies 20 logs so
+it still exercises a six-item furnace wait.
+
+The fixture charges all fuel transferred and simulates stick crafting.
+It cannot establish live fuel returns, resource availability or trip
+completion. Smaller batches can require another wood refill before the
+bot reaches 12 torches. The reserve applies to this charcoal batch.
+Other consumers and inventory changes during transfers remain separate.
 
 ## Risks noted, not verified
 

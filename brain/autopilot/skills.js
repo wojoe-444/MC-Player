@@ -1131,7 +1131,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     return null
   }
   // Smelt `n` of `input` (item name). Blocks until done (abortable). Returns number produced.
-  S.smelt = async (input, n, { keepFuelLogs = 0 } = {}) => {
+  S.smelt = async (input, n, { keepFuelLogs = 0, minLogsAfterSmelt = 0 } = {}) => {
     const have = S.count(input); n = Math.min(n, have)
     if (n <= 0) return 0
     let fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
@@ -1157,7 +1157,17 @@ module.exports = function makeSkills({ bot, api, log }) {
       } catch {}
       const need = Math.ceil(n / fuel.per)
       const fuelItem = mcData.itemsByName[fuel.name]
-      const qty = Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have)
+      let qty = Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have)
+      // Recheck after opening the furnace. Cap even the spare fuel item,
+      // and leave enough of the selected species for the input transfer.
+      if (minLogsAfterSmelt && LOG_RE.test(input)) {
+        const spare = S.logs() - minLogsAfterSmelt - n
+        if (spare < 0 || S.count(input) < n) return 0
+        if (LOG_RE.test(fuel.name)) {
+          qty = Math.min(qty, spare, S.count(fuel.name) - (fuel.name === input ? n : 0))
+          if (qty < need) return 0
+        }
+      }
       if (S.inProjectField?.() && !canSpend(fuel.name, qty)) return 0
       await f.putFuel(fuelItem.id, null, qty)
       if (S.inProjectField?.() && !canSpend(input, n)) return 0
