@@ -434,6 +434,13 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (refusal === 'ZONE') { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
     if (refusal === 'KNOWN') { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
     if (refusal) return false
+    // Mineflayer sets targetDigBlock only after equip and aim. Count overlapping
+    // attempts so an unwinding owner cannot reopen automatic lighting too early.
+    bot._skillDigs = (bot._skillDigs || 0) + 1
+    try { return await digWithTool(b, beforeDig) } finally { bot._skillDigs-- }
+  }
+
+  async function digWithTool(b, beforeDig) {
     // S.withCtx can replace S.ctx while the original ore task is suspended.
     const checkHand = needsOreTool(b)
     const owner = checkHand ? S.ctx : null

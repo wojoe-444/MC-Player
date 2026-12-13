@@ -82,7 +82,8 @@ function makeLight({ bot, torches, log = () => {}, now = Date.now, cfg = {}, pro
   // Cheap check for the scan loop: walked 8+ blocks since the last torch, and 4+ since the last look that found no need.
   function due() {
     if (!C.autoLight || busy) return false
-    if (bot.targetDigBlock || bot.isSleeping) return false
+    // A late placement can restore the pre-equip item over the mining tool.
+    if (bot._skillDigs || bot.targetDigBlock || bot.isSleeping) return false
     const p = bot.entity.position
     if (lastPlaced && p.distanceTo(lastPlaced) < C.lightEveryBlocks) return false
     if (lastChecked && p.distanceTo(lastChecked) < C.lightEveryBlocks / 2) return false
