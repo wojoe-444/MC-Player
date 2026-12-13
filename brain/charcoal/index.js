@@ -16,6 +16,7 @@ const CHESTS = /(^|_)(chest|barrel)$/
 function makeIo({ bot, S, ctx }) {
   const vec = (p) => new Vec3(p[0], p[1], p[2])
   const near = (pos) => {
+    if (!S.inZone(vec(pos))) return null
     const b = S.block(vec(pos)); if (!b) return null
     const d = S.eye().distanceTo(vec(pos).offset(0.5, 0.5, 0.5))
     return d <= 4.5 && S.canSee(b) ? b : null
@@ -26,6 +27,7 @@ function makeIo({ bot, S, ctx }) {
     count: (name) => S.count(name),
     freeSlots: () => bot.inventory.emptySlotCount(),
     goto: async (pos) => {
+      if (!S.inZone(vec(pos))) return false
       if (near(pos)) return true
       try { await S.goto(S.lookAtGoal(vec(pos), 3.5), { dig: false, escalate: false, ms: 60000 }) } catch (e) { if (S.isAbort(e)) throw e }
       return !!near(pos)
@@ -42,13 +44,14 @@ function makeIo({ bot, S, ctx }) {
         return { stacks: items.map(i => ({ name: i.name, count: i.count })), free: Math.max(0, w.inventoryStart - items.length) }
       } catch (e) { return { error: e.message } } finally { try { w && w.close() } catch {} }
     },
-    fetch: (pos, name, n) => S.fetch(pos, [{ name, count: n }], { allowed: true }),
-    store: (pos, name, n) => S.store(pos, [{ name, count: n }]),
+    fetch: (pos, name, n) => S.inZone(vec(pos)) ? S.fetch(pos, [{ name, count: n }], { allowed: true }) : 0,
+    store: (pos, name, n) => S.inZone(vec(pos)) ? S.store(pos, [{ name, count: n }]) : 0,
     smelt: (name, n, o) => S.smelt(name, n, o),
     atFurnace: async (pos) => {
+      if (!S.inZone(vec(pos))) return false
       try { await S.goto(S.lookAtGoal(vec(pos), 3.5), { dig: false, escalate: false, ms: 60000 }) } catch (e) { if (S.isAbort(e)) throw e }
       const f = S.furnaceNear(4)          // S.smelt uses the furnace within 4: it must be this one, or S.ensureFurnace could place a new one
-      return !!(f && f.position.equals(vec(pos)) && S.canSee(f))
+      return !!(f && f.position.equals(vec(pos)) && S.inZone(f.position) && S.canSee(f))
     }
   }
 }

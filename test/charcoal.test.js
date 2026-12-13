@@ -245,6 +245,7 @@ test('module io: walks without digging, takes logs with the log-chest permission
   let furnaceAt = new Vec3(2, 64, 0)
   const S = {
     block: (p) => ({ name: p.x === 2 ? 'furnace' : 'chest', position: p }),
+    inZone: () => true,
     eye: () => new Vec3(10, 64, 0), canSee: () => true, isAbort: () => false, closeWindows: () => {},
     lookAtGoal: (p, r) => ({ pos: p, r }),
     goto: async (g, o) => { calls.push(['goto', o]); return { ok: true } },
@@ -260,6 +261,15 @@ test('module io: walks without digging, takes logs with the log-chest permission
   await io.fetch([0, 64, 0], 'oak_log', 8)
   assert.deepStrictEqual(calls.at(-1), ['fetch', [0, 64, 0], [{ name: 'oak_log', count: 8 }], { allowed: true }])
   assert.strictEqual(await io.atFurnace([2, 64, 0]), true)
+  const previous = calls.length
+  S.eye = () => new Vec3(1, 64, 0)
+  S.inZone = () => false
+  assert.equal(await io.goto([0, 64, 0]), false)
+  assert.equal(await io.fetch([0, 64, 0], 'oak_log', 8), 0)
+  assert.equal(await io.store([0, 64, 0], 'charcoal', 7), 0)
+  assert.equal(await io.atFurnace([2, 64, 0]), false)
+  assert.equal(calls.length, previous)
+  S.inZone = () => true
   furnaceAt = new Vec3(3, 64, 0)
   assert.strictEqual(await io.atFurnace([2, 64, 0]), false, 'another furnace in reach is not the configured one')
 })
