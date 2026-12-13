@@ -4,7 +4,17 @@ The changed arm of the coal survey failed because of two outgoing `window_click`
 
 The most likely owner is the autopilot's fixed-hotbar sorter. That is an inference: no recorded field datum ties these two packets to it.
 
-This change does not fix the clicks. It adds bounded, redacted origin details to the field observer so the next coal survey can name the owner.
+The original investigation below added bounded, redacted origin details to the field observer. A later diagnostic identified the sorter in a separate run.
+
+## Follow-up fix
+
+The diagnostic report at commit `198ac20` attributed four clicks during `board.teaching` to `S.sortHotbar`. Three were swaps and one was its trailing light resync. The original two clicks remain unattributed.
+
+The sorter now checks the running scheduler task before each swap and again before refreshing. Completed swaps stand. A later pass reads the current slots. The sorter also skips the 500 ms after digging when Mineflayer could delay a hotbar click internally. The 12-second refresh skips active surveys independently. Both timers resume on their usual schedule when the task ends or is cancelled. Explicit equip and recovery calls remain available.
+
+The offline click-origin tests exercise the real sorter and observer with a simulated inventory. With scheduler access withheld, the observer still catches the burst and the judge rejects it. With scheduler access, dispatch stops subsequent swaps and the trailing refresh. No new field run was performed.
+
+## Original investigation
 
 Evidence came from the saved changed and enabled run folders only. No game, live data or bed was used.
 
@@ -58,7 +68,7 @@ Every packet is still written unchanged. The judge, the observer's window, the f
 - **The reproduction.** One starting slot gives the field order, with this click sequence and cadence.
 - **The diagnostics.** A synthetic burst straddles dispatch. The test checks that the in-window clicks name `S.sortHotbar` and `light`, that `before` carries the two earlier swaps, that all four packets were written, that no absolute path or item data is kept, and that the judge still fails the arm.
 
-## Why the sorter is not changed here
+## Why the original investigation left the sorter unchanged
 
 The owner is reproduced but not observed. Holding the sorter during a survey would make the next survey pass without showing who sent the clicks. It would also change routine bot behaviour on an inference.
 

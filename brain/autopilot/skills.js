@@ -1090,13 +1090,13 @@ module.exports = function makeSkills({ bot, api, log }) {
   // the held item drifts the same way as the bag (Walter 2026-11-09 watched OzoGo444 chop a tree with a sword and its fist and then jump in
   // place: the nav pillar's 'Server refused to place dirt' - the bot thought it held dirt). A light resync every 12 s while nothing is being
   // clicked, dug or opened keeps the bot's view of its bag and hand close to the server's; equip asks for one first when the last is old.
+  // Only routine maintenance yields to the survey. Explicit equip and recovery still need light().
+  const surveying = () => api.scheduler?.running?.name === 'board.teaching'
+  const light = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
+  S.resyncLight = light
   if (!bot._resyncTimer || bot._equipWrapped !== 3) {
-    if (bot._resyncTimer) clearInterval(bot._resyncTimer)
     bot._lastClickAt = 0
     if (!bot._clickStamped) { const oc = bot.clickWindow.bind(bot); bot.clickWindow = (...a) => { bot._lastClickAt = Date.now(); return oc(...a) }; bot._clickStamped = true }
-    const light = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
-    S.resyncLight = light
-    bot._resyncTimer = setInterval(() => { try { if (!bot.entity || bot.currentWindow || bot.targetDigBlock || Date.now() - (bot._lastClickAt || 0) < 3000) return; light() } catch {} }, 12000)
     if (bot._equipWrapped !== 3) {
       const oe = (bot._equipOrig = bot._equipOrig || bot.equip.bind(bot))
       bot.equip = async (item, dest) => {
@@ -1122,6 +1122,8 @@ module.exports = function makeSkills({ bot, api, log }) {
       bot._equipWrapped = 3
     }
   }
+  if (bot._resyncTimer) clearInterval(bot._resyncTimer)
+  bot._resyncTimer = setInterval(() => { try { if (surveying() || !bot.entity || bot.currentWindow || bot.targetDigBlock || Date.now() - (bot._lastClickAt || 0) < 3000) return; S.resyncLight() } catch {} }, 12000)
   // ---- a fixed hotbar (Walter 2026-11-10: "if I have a sword, it's always in slot 1"): 1 sword, 2 pickaxe, 3 axe, 4 shovel, 5 building
   // block, 6 torches, 7 food, 8 ladders (else a bow), 9 free. Sorted every 30 s while nothing else is going on, one hotbar-swap click per
   // slot that is wrong, then a resync. It also makes a wrong tool in hand easy to spot. ----
@@ -1138,6 +1140,9 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (bot._combat && bot._combat.engaged && bot._combat.engaged()) return 0
     let moved = 0
     for (let k = 0; k < 8; k++) {
+      // Dispatch can happen during a click or its 120 ms pause. Mineflayer also waits
+      // inside clickWindow for 500 ms after digging, so don't queue a delayed swap.
+      if (surveying() || (bot.lastDigTime != null && Date.now() - bot.lastDigTime < 500)) return moved
       if (k === bot.quickBarSlot) continue
       const want = LAYOUT[k](); if (!want) continue
       if (want.slot === 36 + bot.quickBarSlot) continue
@@ -1148,12 +1153,11 @@ module.exports = function makeSkills({ bot, api, log }) {
       try { await bot.clickWindow(want.slot, k, 2); moved++ } catch {}
       await new Promise(r => setTimeout(r, 120))
     }
-    if (moved) { try { S.resyncLight && S.resyncLight() } catch {} }
+    if (moved && !surveying()) { try { S.resyncLight && S.resyncLight() } catch {} }
     return moved
   }
   if (bot._hotbarTimer) clearInterval(bot._hotbarTimer)
   bot._hotbarTimer = setInterval(() => { if (Date.now() - (bot._lastClickAt || 0) < 5000) return; S.sortHotbar().catch(() => {}) }, 30000)
-  if (!S.resyncLight) S.resyncLight = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
   // ---------- skill contract (issue #443, roadmap #439): prerequisites, predictions and verified outcomes for the iron-trip skills ----------
   // goto, gather, craft and smelt keep their signatures and return values; each call is now checked BEFORE the expensive work (a missing tool, ingredient, fuel, station, target or
   // permission is a structured rejection with a recovery option and the legacy "no": 0 / false / { ok: false }) and read from the world AFTER (bag, position, chest), so a false

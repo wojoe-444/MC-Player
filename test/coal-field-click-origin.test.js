@@ -2,7 +2,7 @@
 // Coal survey changed arm (2026-12-13, docs/COAL-FIELD-CLICKS.md): two outgoing window_click packets, 133 ms apart,
 // right after Smeo's survey walk began. The trace kept no slot, mode or owner. The server's Inventory NBT order changed in
 // that same sample interval, and the same final layout appears in both inspected arms (enabled, changed) about 30-45 s after each client start.
-// 1. The real fixed-hotbar sorter (brain/autopilot/skills.js S.sortHotbar, a 30 s timer that ignores scheduler tasks) turns
+// 1. The real fixed-hotbar sorter (brain/autopilot/skills.js S.sortHotbar, a 30 s timer outside surveys) turns
 //    the field kit into exactly that server order from one starting selection, with ~120 ms between clicks. That is a
 //    synthetic reproduction of a plausible owner, not proof that it sent the two field packets.
 // 2. The field observer now records a bounded, repo-relative origin and the click's slot coordinates, plus the clicks just
@@ -47,8 +47,8 @@ function rig(t, quickBarSlot, onWrite = () => {}) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return { bot, inv, sent, dir }
 }
-function skills(t, r) {
-  const S = makeSkills({ bot: r.bot, api: { statePath: f => path.join(r.dir, f), profile: { get: () => ({}) }, log() {}, say() {}, nav: { reach: {}, nav: {} } }, log() {} })
+function skills(t, r, scheduler) {
+  const S = makeSkills({ bot: r.bot, api: { scheduler, statePath: f => path.join(r.dir, f), profile: { get: () => ({}) }, log() {}, say() {}, nav: { reach: {}, nav: {} } }, log() {} })
   clearInterval(r.bot._resyncTimer); clearInterval(r.bot._hotbarTimer)
   t.after(() => { clearInterval(r.bot._resyncTimer); clearInterval(r.bot._hotbarTimer) })
   return S
@@ -56,11 +56,12 @@ function skills(t, r) {
 const order = inv => inv.slots.slice(36, 45).filter(Boolean).map(i => i.name).join(',')
 
 test('the fixed-hotbar sorter reproduces the field reorder and a ~120 ms click cadence', async t => {
-  const runs = await Promise.all(Array.from({ length: 9 }, async (_, qb) => {
+  const runs = []
+  for (let qb = 0; qb < 9; qb++) {
     const r = rig(t, qb)
     await skills(t, r).sortHotbar()
-    return { qb, order: order(r.inv), sent: r.sent }
-  }))
+    runs.push({ qb, order: order(r.inv), sent: r.sent })
+  }
   // Exactly one starting selection gives the field order: hotbar slot 3, the sword.
   assert.deepEqual(runs.filter(r => r.order === FIELD_ORDER).map(r => r.qb), [3])
   const { sent } = runs[3]
@@ -70,15 +71,19 @@ test('the fixed-hotbar sorter reproduces the field reorder and a ~120 ms click c
   for (let i = 1; i < sent.length; i++) assert.ok(sent[i].at - sent[i - 1].at >= 100, `gap ${i}`)
 })
 
-test('origin diagnostics attribute a burst that straddles dispatch, without dropping a packet', async t => {
+function observedRig(t, startAfter) {
   const scheduler = Object.assign(new EventEmitter(), { running: { name: 'autopilot' }, tasks: [], focuses: [] })
-  // The survey starts between the second and third clicks, as in the changed arm.
-  const r = rig(t, 3, n => { if (n === 2) scheduler.running = { name: 'board.teaching' } })
+  const r = rig(t, 3, n => { if (n === startAfter) scheduler.running = { name: 'board.teaching' } })
   const board = { summary: () => ({ seq: 0 }), fact() { return { ok: false } }, permission: () => ({ granted: false }) }
   r.bot._board = board
   const rows = []
   const api = { bot: r.bot, scheduler, nav: { goto() {} } }
   observe(api, e => rows.push(e), null, { root: ROOT })
+  return { r, scheduler, rows }
+}
+
+test('observer control without scheduler access reproduces the original burst across dispatch', async t => {
+  const { r, rows } = observedRig(t, 2)
   await skills(t, r).sortHotbar()
 
   assert.equal(r.sent.length, 4, 'every click still reached the client')
@@ -98,4 +103,66 @@ test('origin diagnostics attribute a burst that straddles dispatch, without drop
   assert.ok(!/itemId|itemCount|cursorItem/.test(text))
   // The judge is unchanged: an interaction in the window still fails the arm.
   assert.equal(judge({ arm: 'changed', traces: { ozo: [], smeo: hits }, events: [], changes: [], board: {}, players: {} }).status, 'fail')
+})
+
+test('active survey skips both timers and direct sorting, but explicit equip still reaches the observer', async t => {
+  const { r, scheduler, rows } = observedRig(t)
+  scheduler.running = { name: 'board.teaching' }
+  const timers = new Map()
+  t.mock.method(global, 'setInterval', (fn, ms) => { timers.set(ms, fn); return {} })
+  const S = skills(t, r, scheduler)
+  const initial = order(r.inv)
+  timers.get(12000)()
+  timers.get(30000)()
+  assert.equal(await S.sortHotbar(), 0)
+  assert.deepEqual(r.sent, [])
+  assert.equal(order(r.inv), initial)
+  assert.equal(r.bot._lastResyncAt, undefined)
+  assert.ok(!rows.some(e => e.type === 'interaction'))
+
+  // A stale hand still gets its requested refresh for an urgent equip.
+  await r.bot.equip(r.bot.heldItem, 'hand')
+  assert.deepEqual(r.sent.map(s => s.slot), [-999])
+  assert.deepEqual(rows.filter(e => e.type === 'interaction').map(e => e.slot), [-999])
+  scheduler.running = null
+  timers.get(12000)()
+  assert.deepEqual(r.sent.map(s => s.slot), [-999, -999])
+})
+
+for (const n of [2, 3]) test('survey starting after swap ' + n + ' stops the burst including its final refresh', async t => {
+  const { r, scheduler, rows } = observedRig(t, n)
+  const S = skills(t, r, scheduler)
+  assert.equal(await S.sortHotbar(), n)
+  assert.deepEqual(r.sent.map(s => s.slot), [36, 36, 40].slice(0, n))
+  assert.ok(!rows.some(e => e.type === 'interaction'))
+  assert.equal(r.bot._lastResyncAt, undefined)
+  assert.equal(r.inv.selectedItem, null)
+  assert.equal(r.bot.heldItem.name, 'iron_sword')
+  scheduler.running = { name: 'autopilot' }
+  assert.equal(await S.sortHotbar(), 3 - n)
+  assert.equal(order(r.inv), FIELD_ORDER)
+  assert.deepEqual(r.sent.map(s => s.slot), n === 2 ? [36, 36, 40, -999] : [36, 36, 40])
+})
+
+test('dispatch during the last layout slot pause suppresses the trailing resync', async t => {
+  const { r, scheduler, rows } = observedRig(t)
+  for (let i = 36; i < 42; i++) r.inv.updateSlot(i, null)
+  r.inv.updateSlot(9, new Item(data.itemsByName.ladder.id, 1))
+  const sorting = skills(t, r, scheduler).sortHotbar()
+  await new Promise(resolve => setImmediate(resolve))
+  scheduler.running = { name: 'board.teaching' }
+  assert.equal(await sorting, 1)
+  assert.deepEqual(r.sent.map(s => s.slot), [9])
+  assert.equal(r.inv.slots[43].name, 'ladder')
+  assert.ok(!rows.some(e => e.type === 'interaction'))
+})
+
+test('recent digging cannot queue a delayed Mineflayer hotbar click across dispatch', async t => {
+  const { r, scheduler } = observedRig(t)
+  const S = skills(t, r, scheduler)
+  r.bot.lastDigTime = new Date()
+  assert.equal(await S.sortHotbar(), 0)
+  assert.deepEqual(r.sent, [])
+  r.bot.lastDigTime = new Date(Date.now() - 501)
+  assert.equal(await S.sortHotbar(), 3)
 })
