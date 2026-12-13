@@ -6,7 +6,7 @@ const stages = ['prepare', 'descend', 'extract', 'return', 'deliver']
 // Grounded feet stay in these support cells. Stairs can support the
 // player at full height, even when approached from the low side.
 function lowFloor(floor) {
-  return floor?.name === 'dirt_path' || floor?.name === 'farmland' || floor?.name === 'soul_sand' ||
+  return floor?.name === 'dirt_path' || floor?.name === 'farmland' || floor?.name === 'soul_sand' || floor?.name === 'mud' ||
     (floor?.name?.endsWith('_slab') && floor.getProperties?.()?.type === 'bottom')
 }
 function normalize(t) {

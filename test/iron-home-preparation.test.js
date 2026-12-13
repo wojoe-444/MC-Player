@@ -435,14 +435,43 @@ test('preparation on a bottom slab advances only after a side landing opens', as
   assert.equal(calls.length, 3)
 })
 
+// Keep the old loaded GoalNear as a control, independent of the iron endpoint filter.
+test('blocked dirt path settles after Navigator releases the walk', async t => {
+  const { sim, bot, S, nav, calls } = await setup(t)
+  sim.set(1, 62, 5, 'dirt_path')
+  sim.fill(0, 65, 4, 2, 65, 6, 'stone')
+  // The skill contract uses a real timeout for inventory sync, outside S.wait.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  bot.on('physicsTick', () => t.mock.timers.tick(50))
+  const goal = new goals.GoalNear(3, 64, 3, 3)
+  S.stepDeadline = Date.now() + 11000
+  let result
+  const walk = S.goto(goal, { dig: false, escalate: false, ms: 10000, maxMs: 10000 })
+    .then(r => { result = r })
+  assert.ok((await sim.run(() => nav.lastGoto?.ok, 200)).ok)
+  assert.equal(nav.current, null)
+  assert.equal(nav.owner, null)
+  assert.equal(sim.at().y, 62.9375)
+  assert.ok(nav.satisfied(goal))
+  assert.equal(goal.isEnd(sim.cell()), false)
+  assert.equal(result, undefined)
+  assert.equal((await sim.run(() => result, 12)).ticks, 10)
+  await walk
+  assert.ok(result.ok)
+  assert.ok(S.contract.last('goto').falseSuccess)
+  assert.equal(calls.length, 1)
+})
+
 for (const loaded of [false, true]) {
   const leg = loaded ? 'loaded return' : 'preparation'
-  for (const floor of ['dirt_path', 'farmland', 'soul_sand', 'bottom slab', 'blocked dirt_path']) {
+  for (const floor of ['dirt_path', 'farmland', 'soul_sand', 'mud', 'bottom slab', 'blocked dirt_path', 'blocked mud']) {
     test(leg + ' across ' + floor, async t => {
       const { sim, bot, G, S, calls, iron } = await setup(t)
-      const blocked = floor === 'blocked dirt_path'
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+      bot.on('physicsTick', () => t.mock.timers.tick(50))
+      const blocked = floor.startsWith('blocked ')
       if (floor === 'bottom slab') sim.set(1, 62, 5, 'stone_slab', { type: 'bottom' })
-      else sim.set(1, 62, 5, blocked ? 'dirt_path' : floor)
+      else sim.set(1, 62, 5, floor.replace(/^blocked /, ''))
       if (blocked) sim.fill(0, 65, 4, 2, 65, 6, 'stone')
       else sim.clear(2, 63, 5)
       if (loaded) {
@@ -474,6 +503,7 @@ for (const loaded of [false, true]) {
         assert.equal(goal.isEnd(S.v(1, 63, 5)), false)
         assert.equal(opts.escalate, false)
         assert.equal(opts.startAtDig, false)
+        if (!loaded) assert.equal(opts.noLadders, true)
         assert.ok(opts.ms <= 10000 && opts.maxMs === opts.ms)
         const trip = G.mission.shipment()
         const expected = loaded ? ['return', 'deliver'] : ['prepare', 'descend']

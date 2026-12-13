@@ -38,7 +38,7 @@ These are **whole iron step ticks** at 50 ms each, unlike the navigation-only co
 | East-facing stairs, return | 55 + 1, deliver | 55 + 1, deliver |
 | Dirt path with low ceiling blocking the exit, either leg | First call still pending at the 2,100-tick fixture cap | 55 + 2 + 2, no advance |
 
-All four straight stair orientations supported preparation on the stair itself. On the east-facing return the first call ended airborne. After settling, the next call recognized home without a second walk. This behavior is unchanged. The blocked baseline is a censored observation. Its cause and elapsed wall time are unknown.
+All four straight stair orientations supported preparation on the stair itself. On the east-facing return the first call ended airborne. After settling, the next call recognized home without a second walk. This behavior is unchanged. The blocked baseline is a censored observation. A [controlled-clock replay](OFFLINE-IRON-BLOCKED-PATH.md) explains the cap.
 
 Only local preparation and nearby loaded approaches from below changed. Return keeps its three-block goal radius and skips the three supports and bottom slabs only at the minimum home height. The farmland fixture measured less than half a block of fall onto the crop bed. The simulation does not model server-side trampling. Inventory held five raw iron including two pre-existing items. Three remained cargo and zero ingots were credited. These fixtures measure navigation and stage changes only.
 
