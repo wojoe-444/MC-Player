@@ -11,6 +11,7 @@
 const fs = require('fs')
 const { LOG_RE } = require('./timber')
 const FS = require('./fastscan')
+const { rankOf } = require('../motor/tooltier')
 
 module.exports = function plan(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -281,19 +282,64 @@ module.exports = function plan(G, S, M, api, log) {
       // house, and the walk for them ended on the shelter roof, stuck, three times (06:58-07:06)
       const chests = findBlocks({ matching: ids(/^chest$/), maxDistance: 16, count: 10, point: h }).filter(p => Math.abs(p.y - h.y) <= 1).slice(0, 6)
       if (!chests.length) return false
-      const want = [[cobbleRe, 48], [/_log$/, 16], [/_planks$/, 8], [/^stick$/, 8], [/^torch$/, 64], [/^(coal|charcoal)$/, 32], [/^(bread|dried_kelp|cooked_[a-z_]+|baked_potato|apple|sweet_berries|carrot)$/, 32], [/_pickaxe$|_sword$|_axe$|^shield$/, 9], [/^crafting_table$/, 1], [/^furnace$/, 1], [/_sapling$/, 8], [/^(raw_iron|iron_ingot)$/, 64], [/^dirt$/, 16], [/^(string|fishing_rod)$/, 8]]
+      const tools = [/_pickaxe$|_sword$|_axe$|^shield$/, 9]
+      const want = [[cobbleRe, 48], [/_log$/, 16], [/_planks$/, 8], [/^stick$/, 8], [/^torch$/, 64], [/^(coal|charcoal)$/, 32], [/^(bread|dried_kelp|cooked_[a-z_]+|baked_potato|apple|sweet_berries|carrot)$/, 32], tools, [/^crafting_table$/, 1], [/^furnace$/, 1], [/_sapling$/, 8], [/^(raw_iron|iron_ingot)$/, 64], [/^dirt$/, 16], [/^(string|fishing_rod)$/, 8]]
+      const usablePick = it => it.name.endsWith('_pickaxe') && rankOf(it.name) <= 4 &&
+        (bot.registry?.items?.[it.type]?.maxDurability ?? it.maxDurability) - (it.durabilityUsed ?? 0) >= 3
       let took = 0
       for (const cp of chests) {
+        S.check()
         // plain walking only: the escalating go-to climbed onto the shelter roof over the home chests and stood there, stuck (06:58, 07:03)
         let r = await S.goto(new goals.GoalLookAtBlock(cp, bot.world, { reach: 3.5 }), { dig: false, ms: 25000, escalate: false })
         if (!r.ok) r = await S.goto(new goals.GoalNear(cp.x, cp.y, cp.z, 2), { dig: false, ms: 20000, escalate: false })
         if (!r.ok && S.eye().distanceTo(cp.offset(0.5, 0.5, 0.5)) > 4.4) continue
-        let c; S.closeWindows(); try { c = await bot.openContainer(bot.blockAt(cp)) } catch { continue }
+        S.check()
+        let c; S.closeWindows(); try { c = await bot.openContainer(bot.blockAt(cp)) } catch (e) {
+          if (S.isAbort(e) || e?.name === 'StepTimeout') throw e
+          continue
+        }
         try {
-          for (const it of c.containerItems()) {
+          // Mineflayer copies the window inventory back to the bag on close.
+          const bag = () => c.items ? c.items() : S.items()
+          const count = re => bag().reduce((n, i) => n + (re.test(i.name) ? i.count : 0), 0)
+          const items = c.containerItems()
+          const queue = items.filter(i => tools[0].test(i.name))
+          async function take(it, w, priority = false) {
+            S.check()
+            const have = count(w[0]), n = Math.min(it.count, w[1] - have)
+            if (n <= 0 || c.selectedItem) return
+            try {
+              // withdraw(type) would take a worn stack ahead of the chosen pick.
+              const first = priority && c.containerItems().find(i => i.type === it.type)
+              if (first && !usablePick(first)) {
+                if (!c.emptySlotCount() || c.slots[it.slot] !== it) return
+                await bot.transfer({ window: c, itemType: it.type, metadata: null, count: 1,
+                  sourceStart: it.slot, sourceEnd: it.slot + 1, destStart: c.inventoryStart, destEnd: c.inventoryEnd })
+              } else await c.withdraw(it.type, null, n)
+            } catch (e) { if (S.isAbort(e) || e?.name === 'StepTimeout') throw e }
+            took += Math.max(0, count(w[0]) - have)
+            S.check()
+          }
+          // Promote one pick only at a tool position. Keep food and other supplies in place.
+          async function takePick() {
+            if (bag().some(usablePick) || count(tools[0]) >= tools[1]) return false
+            const picks = queue.filter(usablePick).sort((a, b) => rankOf(a.name) - rankOf(b.name))
+            for (const pick of picks) {
+              queue.splice(queue.indexOf(pick), 1)
+              await take(pick, tools, true)
+              if (bag().some(usablePick)) return true
+            }
+            return false
+          }
+          let firstTool = true
+          for (const it of items) {
             const w = want.find(([re]) => re.test(it.name)); if (!w) continue
-            const have = cnt(w[0]), n = Math.min(it.count, w[1] - have); if (n <= 0) continue
-            try { await c.withdraw(it.type, null, n); took += n } catch {}
+            if (w !== tools) { await take(it, w); continue }
+            if (firstTool) {
+              firstTool = false
+              if (await takePick()) continue
+            }
+            if (queue.length) await take(queue.shift(), w)
           }
         } finally { try { c.close() } catch {} }
       }
