@@ -1102,12 +1102,14 @@ module.exports = function makeSkills({ bot, api, log }) {
     // placement, alternate recipe or retry, even on a missing-ingredient error.
     if (o.nearbyOnce) {
       const item = mcData.itemsByName[name]
+      const planks = PLANK_RE.test(name)
       const material = o.nearbyOnce()
-      if (!item || !material || count - S.count(name) !== 1) return false
+      if (!item || !material || count - S.count(name) !== (planks ? 4 : 1)) return false
       const table = S.tableNear(4)
-      if (!tableReady(table) || !reachOk(table)) return false
+      if (!tableReady(table) || !reachOk(table) || (planks && !S.canSee(table))) return false
       const recipe = bot.recipesFor(item.id, null, 1, table).find(r =>
-        r.delta.some(d => d.count === -3 && mcData.items[d.id].name === material))
+        (!planks || r.result.count === 4) &&
+        r.delta.some(d => d.count === (planks ? -1 : -3) && mcData.items[d.id].name === material))
       if (!recipe) return false
       S.check()
       try { await craftBatch(recipe, 1, table) } catch (e) {

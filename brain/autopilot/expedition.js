@@ -121,6 +121,33 @@ function route(G, S, LD, home) {
       const full = S.fuelPlan(batch)
       if (full?.name === 'coal' || full?.name === 'charcoal') fuel = full
     }
+    // A log burns for just 1.5 items. Its four planks cover the entire
+    // six-item shipment ceiling. Keep this inside the existing smelt turn.
+    if (batch > 1 && fuel?.name?.endsWith('_log') && S.stepDeadline && !G.fails['iron-smelt'] && S.count(fuel.name)) {
+      const log = fuel.name, planks = log.replace(/_log$/, '_planks')
+      const owner = S.ctx, deadline = S.stepDeadline, logs = S.count(log), baseline = t.baseline
+      const ready = () => {
+        if (owner !== S.ctx || S.aborted()) throw Object.assign(Error('delivery interrupted'), { name: 'AbortError' })
+        S.check()
+        // Reserve the full lag allowance used by S.smelt for the larger load.
+        return deadline === S.stepDeadline && deadline - Date.now() >= 3 * (batch * 10500 + 15000) &&
+          trip() === t && t.stage === 'deliver' && t.cargo >= batch && t.baseline === baseline && atHome() &&
+          raw() === before && S.count('iron_ingot') === ingots && !S.inProjectField?.() &&
+          !G.survivalDue() && !S.bot._combat?.engaged?.() && !S.bot._reflexes?.holder('hands') &&
+          !S.bot._reflexes?.holder('body') && !(S.bot._breathBusyUntil > Date.now())
+      }
+      const fuelLogOnce = () => ready() && S.freeSlots() > 0 && !S.planks() &&
+        S.count(log) === logs && S.fuelPlan(1)?.name === log && log
+      // Use only an existing visible table. If this turn fails, let the
+      // ordinary smelt run after cooldown instead of retrying the craft.
+      const table = S.tableNear(4)
+      if (table && S.canSee(table) && fuelLogOnce()) {
+        const made = await S.craft(planks, 4, { nearbyOnce: fuelLogOnce })
+        if (!ready() || !made || S.count(log) !== logs - 1 || S.count(planks) !== 4) return false
+        fuel = S.fuelPlan(batch)
+        if (fuel?.name !== planks) return false
+      }
+    }
     const available = fuel ? Math.floor(fuel.per * fuel.have) : 6
     const n = Math.min(batch, available)
     if (n <= 0) { t.cargo = 0; mark(t, 'prepare', 'cargo missing before smelt'); return false }

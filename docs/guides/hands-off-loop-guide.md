@@ -189,6 +189,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| The first three shipments hid a fuel shortage. | Once coal ran out, each pair of ingots consumed two logs. | [One nearby craft supplied four planks](../experiments/2026-12-13-iron-cycles.md). | Carry scarce inputs across jobs and measure until the preferred supply runs out. *(Transfers.)* |
 | Crafting a spare left a netherite kit at home. | The last three stones had masked a missing tool tier in the departure check. | [Accepted the kit's usable pair and verified the ingot](../REVIEW-CORE-PROGRESSION-2026-12-13.md#first-verified-delivery-with-three-cobblestone). | Test the downstream decision after consuming the fallback. *(Transfers.)* |
 | Two worn picks fell below the kit's durability threshold but still supplied their replacements. | The mining selector could spend the final four uses. | [Kept mining eligible after tracing the actual crafts](../REVIEW-CORE-PROGRESSION-2026-12-13.md#split-stone-and-worn-picks-through-711). | Verify a replacement path before closing a fallback. *(Transfers.)* |
 | Cancelling after one log became four planks left both refill and torch preparation idle. | Refill counted 48 wood units while torches required 12 raw logs. | [Resume with prepared planks](../experiments/2026-12-13-low-stock-fuel.md) and recheck the reserve. | Test the next decision after each interruptible conversion. *(Transfers.)* |
@@ -609,7 +610,7 @@ If you remember only these, you can design a loop anywhere:
 1. **Sense**: a record you trust, built by code.
 2. **Decide**: with cheap rules first, a model only for judgement, and a cost number attached.
 3. **Act**: through narrow tools behind a gate.
-4. **Check**: something other than the actor confirms the result, with evidence.
+4. **Check**: something other than the actor confirms the result, with evidence. Repeat with the same inventory to expose costs that accumulate across jobs.
 5. **Remember**: small, capped, owned, reversible.
 6. **Ship and judge**: one change at a time, against the actor's own past, with an automatic way back.
 7. **Watch the loop itself**: a second loop whose subject is the first.
