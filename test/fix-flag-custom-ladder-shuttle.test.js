@@ -17,7 +17,7 @@ const SHAFT = { id: 'test-shaft', by: 'test-bot', entry: [0, 70, 0], wall: [1, 0
 class GoalBlock { constructor (x, y, z) { this.x = x; this.y = y; this.z = z } }
 class GoalNear { constructor (x, y, z, r) { this.x = x; this.y = y; this.z = z; this.r = r } }
 
-function rig(y0) {
+function rig(y0, walkError) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fix-ladder-shuttle-'))
   // the ladder module reads its registry when plan.js loads it, so the scratch registry is set before that
   process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
@@ -42,7 +42,11 @@ function rig(y0) {
     check () {}, wait: async () => {}, pickup: async () => true, items: () => [], aborted: () => false, isAbort: () => false,
     count: (n) => (n === 'ladder' ? 10 : 0), craft: async () => false, placeAgainst: async () => false,
     _gotoNoShaft: undefined,           // unset, so plan.js installs the shaft-first wrapper on it
-    goto: async (goal) => { calls.push({ goal, y: bot.entity.position.y }); return { ok: true } },
+    goto: async (goal) => {
+      calls.push({ goal, y: bot.entity.position.y })
+      if (walkError) throw walkError
+      return { ok: true }
+    },
   }
   const S = new Proxy(base, { get: (t, k) => (k in t ? t[k] : () => 0) })
   const api = { statePath: (f) => path.join(dir, f), profile: { get: () => ({ role: 'hillclimber', steps: null }) } }
@@ -116,5 +120,54 @@ test('a safety takeover during ascent prevents the fallback walk', async () => {
     assert.deepEqual(r.calls, [])
     assert.equal(result.name, 'AbortError')
     assert.equal(r.bot.controlState.forward, true)
+  } finally { vc.restore(); r.dispose() }
+})
+for (const reason of ['AbortError', 'StepTimeout']) test('shaft descent propagates ' + reason + ' without a fallback walk', async () => {
+  const r = rig(69)
+  const vc = climbClock(r)
+  try {
+    r.bot.entity.position.x = 0.8
+    r.bot.lookAt = async () => {
+      if (reason === 'AbortError') {
+        r.bot.emit('goal_updated', {})
+        r.bot.emit('goal_updated', null)
+        r.bot.controlState.forward = true
+      } else r.S.check = () => { throw Object.assign(new Error('deadline'), { name: reason }) }
+    }
+    const result = await r.S.goto(new GoalNear(5, 52, 5, 2)).catch(e => e)
+    assert.deepEqual(r.calls, [])
+    assert.equal(result.name, reason)
+    if (reason === 'AbortError') assert.equal(r.bot.controlState.forward, true)
+    assert.equal(r.bot._shaftFail, undefined)
+  } finally { vc.restore(); r.dispose() }
+})
+test('a cancelled approach to the shaft lip never starts manual entry', async () => {
+  const cancel = Object.assign(new Error('owner stopped'), { name: 'AbortError' })
+  const r = rig(70, cancel)
+  const vc = climbClock(r)
+  try {
+    r.bot.entity.position.x = 3.5
+    let aimed = false
+    r.bot.lookAt = async () => { aimed = true }
+    await assert.rejects(r.S.goto(new GoalNear(5, 52, 5, 2)), e => e === cancel)
+    assert.equal(aimed, false)
+    assert.equal(r.calls.length, 1)
+    assert.equal(r.bot._shaftFail, undefined)
+  } finally { vc.restore(); r.dispose() }
+})
+test('a safety goal during manual shaft entry keeps the replacement controls', async () => {
+  const r = rig(70)
+  const vc = climbClock(r)
+  try {
+    r.bot.entity.position.x = 3.5
+    r.bot.lookAt = async () => {
+      r.bot.emit('goal_updated', {})
+      r.bot.emit('goal_updated', null)
+      r.bot.controlState.forward = true
+    }
+    await assert.rejects(r.S.goto(new GoalNear(5, 52, 5, 2)), { name: 'AbortError' })
+    assert.equal(r.calls.length, 1)
+    assert.equal(r.bot.controlState.forward, true)
+    assert.equal(r.bot._shaftFail, undefined)
   } finally { vc.restore(); r.dispose() }
 })

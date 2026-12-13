@@ -535,3 +535,31 @@ for (const facing of ['east', 'west', 'north', 'south']) test('preparation lands
   assert.equal(calls.length, 1)
   assert.equal(G.mission.shipment().stage, 'descend')
 })
+for (const floor of ['dirt_path', 'farmland']) test('loaded return starting on nearby ' + floor + ' walks to home level', async t => {
+  const { sim, bot, G, S, calls, iron } = await setup(t)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  bot.on('physicsTick', () => t.mock.timers.tick(50))
+  G.state.home = [2, 64, 4]
+  sim.set(2, 64, 4, 'red_bed')
+  sim.set(1, 62, 5, floor)
+  sim.clear(2, 63, 5)
+  bot.entity.position.set(1.5, 62.9375, 5.5)
+  bot.entity.onGround = true
+  sim.give('raw_iron', 5)
+  const trip = G.mission.shipment()
+  trip.baseline = 2
+  trip.cargo = 3
+  G.mission.recordShipment(trip, 'return', 'synthetic pickup')
+  S.stepDeadline = Date.now() + 11000
+  let done = false
+  const result = iron.run().finally(() => { done = true })
+  assert.ok((await sim.run(() => done, 220)).ok)
+  assert.equal(await result, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].goal.isEnd(S.v(1, 62, 5)), false)
+  assert.equal(calls[0].opts.escalate, false)
+  assert.ok(bot.entity.onGround && sim.at().y >= 63)
+  assert.equal(G.mission.shipment().stage, 'deliver')
+  assert.equal(G.mission.shipment().cargo, 3)
+  assert.equal(G.mission.shipment().delivered, 0)
+})
