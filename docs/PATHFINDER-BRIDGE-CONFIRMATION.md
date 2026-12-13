@@ -24,4 +24,4 @@ The first reset used to discard the placement unless the updated position matche
 
 The edge approach records which of back and sneak it switched on. Cancellation releases those controls. Goal and movement replacement still retire the attempt, so late planner callbacks cannot clear a successor's controls. Boolean controls cannot identify another module reasserting an already-held key. Normal full stops still clear all controls.
 
-The [pending edit prototype](PATHFINDER-PENDING-EDITS.md) now bounds the blocked route while reserving the hand through settlement. Starting placeBlock does not prove that Mineflayer has sent a request. A delayed lookAt can still lead to a late write after the route fails.
+The [pending edit prototype](PATHFINDER-PENDING-EDITS.md) now bounds the blocked route while reserving the hand through settlement. Stock placeBlock can still write after a delayed lookAt. The [suspended aim experiment](PATHFINDER-SUSPENDED-AIM.md) now retires the fixture?s unsent placement when terrain changes during aim. The confirmation behavior above applies after dispatch.

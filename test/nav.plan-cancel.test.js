@@ -6,6 +6,11 @@ const { setup } = require('./reach.helpers')
 
 const candidate = require('./fixtures/pathfinder-2.4.5').pathfinder
 
+// The physics rig has no placement plugin and its simulated edit never aims.
+function simulatePlacement(bot) {
+  bot._placeBlockWithOptions = (ref, face) => bot.placeBlock(ref, face)
+}
+
 async function navCourse(t, dig, installPathfinder) {
   const r = await setup(sim => {
     if (dig) {
@@ -18,6 +23,7 @@ async function navCourse(t, dig, installPathfinder) {
       sim.floor(6, -5, 12, 5, 63)
     }
   }, { installPathfinder, items: dig ? { iron_pickaxe: 1 } : { cobblestone: 16 } })
+  simulatePlacement(r.bot)
   t.after(() => r.close())
   return r
 }
@@ -91,6 +97,7 @@ async function course(t, edit, installPathfinder = candidate) {
     if (edit === 'placeBlock') s.clear(2, 63, 0)
     if (edit === 'activateBlock') s.set(2, 64, 0, 'oak_fence_gate', { open: false, facing: 'east' })
   }, { installPathfinder, items: edit === 'placeBlock' ? { cobblestone: 16 } : { iron_pickaxe: 1 } })
+  simulatePlacement(r.bot)
   t.after(() => r.close())
   r.nav.detach() // isolate the raw planner from Navigator's movement policy
   const m = new Movements(r.bot)
@@ -104,7 +111,11 @@ async function course(t, edit, installPathfinder = candidate) {
 function pause(bot, method) {
   const calls = []
   bot[method] = (...args) => new Promise((resolve, reject) => {
-    calls.push({ args, resolve, reject: () => reject(new Error('simulated failure')) })
+    const finish = () => {
+      if (method === 'equip') bot.heldItem = args[0]
+      resolve()
+    }
+    calls.push({ args, resolve: finish, reject: () => reject(new Error('simulated failure')) })
   })
   return calls
 }
@@ -528,52 +539,193 @@ for (const [edit, method] of [['dig', 'equip'], ['placeBlock', 'equip'], ['place
   })
 }
 
-for (const outcome of ['resolve', 'reject']) test('Mineflayer lookAt before block_place, late ' + outcome, async t => {
-  const r = await course(t, 'placeBlock')
+async function pluginBridge(t, plugin = candidate) {
+  const r = await course(t, 'placeBlock', plugin)
   const { bot, sim } = r
   const writes = []
-  bot._client = { write: name => writes.push(name) }
-  bot.swingArm = () => {}
-  bot.supportFeature = name => name === 'blockPlaceHasInsideBlock'
+  const swings = []
+  const aims = []
+  const equips = []
+  const equip = bot.equip
+  bot.equip = (...args) => { equips.push(args[0]); return equip(...args) }
+  bot._client = { write: (name, packet) => writes.push([name, packet]) }
+  bot.swingArm = (...args) => swings.push(args)
+  bot.supportFeature = name => bot.registry.supportFeature(name)
   require('mineflayer/lib/plugins/generic_place')(bot)
   require('mineflayer/lib/plugins/place_block')(bot)
-  const place = bot.placeBlock
-  let looks
-  bot.placeBlock = (...args) => {
-    const look = bot.lookAt
-    looks = pause(bot, 'lookAt')
-    const result = place(...args)
-    bot.lookAt = look
-    return result
+  const look = bot.lookAt
+  bot.lookAt = (point, force) => {
+    if (!point.equals(new Vec3(2, 63.5, 0.5))) return look(point, force)
+    return new Promise((resolve, reject) => {
+      aims.push({ point, force, resolve: () => resolve(look(point, force)), reject: () => reject(new Error('aim failed')) })
+    })
   }
-  const pf = bot.pathfinder
-  const walk = new goals.GoalBlock(-2, 64, 0)
-  bot.once('path_stop', reason => {
-    assert.equal(reason, 'place_timeout')
-    pf.setGoal(walk)
-    bot.setControlState('sneak', true)
-  })
-  pf.setGoal(destination())
-  assert.ok((await sim.run(() => looks?.length, 100)).ok)
-  await sim.settle(120)
-  assert.deepEqual(writes, [])
-  assert.equal(pf.goal, walk)
-  assert.ok(bot.controlState.sneak)
-  looks[0][outcome]()
-  await flush()
-  // The planner cannot retract the suspended Mineflayer call.
-  if (outcome === 'resolve') {
-    assert.deepEqual(writes, ['block_place'])
+  function confirm() {
     const pos = new Vec3(2, 63, 0)
     const old = sim.set(2, 63, 0, 'cobblestone')
-    bot.emit('blockUpdate:' + pos, old, bot.blockAt(pos))
+    const block = bot.blockAt(pos)
+    bot.emit('blockUpdate', old, block)
+    bot.emit('blockUpdate:' + pos, old, block)
+  }
+  return Object.assign(r, { aims, writes, swings, equips, confirm })
+}
+
+for (const reason of ['timeout', 'replacement', 'movements', 'block_updated', 'chunk_loaded']) {
+  for (const outcome of ['resolve', 'reject']) test('Mineflayer suspended aim after ' + reason + ', late ' + outcome, async t => {
+    const r = await pluginBridge(t)
+    const { bot, sim, aims, writes, swings } = r
+    const pf = bot.pathfinder
+    await start(r, aims)
+    const walk = new goals.GoalBlock(-2, 64, 0)
+    if (reason === 'timeout') {
+      bot.once('path_stop', why => {
+        assert.equal(why, 'place_timeout')
+        pf.setGoal(walk)
+        bot.setControlState('sneak', true)
+      })
+      await sim.settle(119)
+      assert.ok(pf.isBuilding())
+      await sim.settle(1)
+      assert.equal(pf.goal, walk)
+      assert.ok(bot.controlState.sneak)
+    } else {
+      if (reason === 'replacement') pf.setGoal(walk)
+      else if (reason === 'movements') pf.setMovements(pf.movements)
+      else invalidateBridge(r, reason)
+      assert.ok(!pf.isBuilding())
+      assert.ok(!bot.controlState.back && !bot.controlState.sneak)
+      bot.setControlState('sneak', true)
+    }
+    const goal = pf.goal
+    aims[0][outcome]()
     await flush()
-  } else assert.deepEqual(writes, [])
-  assert.equal(pf.goal, walk)
-  assert.ok(bot.controlState.sneak)
-  bot.setControlState('sneak', false)
-  assert.ok((await sim.run(() => sim.reached, 60)).ok)
-  assert.ok(walk.isEnd(sim.cell()))
+    assert.deepEqual(writes, [])
+    assert.deepEqual(swings, [])
+    assert.equal(pf.goal, goal)
+    assert.ok(bot.controlState.sneak)
+    bot.setControlState('sneak', false)
+    if (goal === walk) assert.ok((await sim.run(() => sim.reached, 60)).ok)
+  })
+}
+
+for (const change of ['reject', 'empty', 'different', 'replaced stack', 'depleted']) {
+  test('Mineflayer cancels current aim on ' + change, async t => {
+    const r = await pluginBridge(t)
+    const { bot, aims, writes, swings } = r
+    await start(r, aims)
+    if (change === 'empty') bot.heldItem = null
+    if (change === 'different') bot.heldItem.type++
+    if (change === 'replaced stack') bot.heldItem = { ...bot.heldItem }
+    if (change === 'depleted') bot.heldItem.count = 0
+    if (change === 'reject') aims[0].reject()
+    else aims[0].resolve()
+    await flush()
+    assert.deepEqual(writes, [])
+    assert.deepEqual(swings, [])
+    assert.ok(!bot.pathfinder.isBuilding())
+    assert.ok(!bot.controlState.sneak && !bot.controlState.back)
+    assert.equal(r.sim.events.filter(e => e.ev === 'path_reset').at(-1).reason, 'place_error')
+  })
+}
+
+test('Mineflayer ordinary bridge matches stock aim, packet, confirmation and timing', async t => {
+  const results = []
+  for (const plugin of [require('mineflayer-pathfinder').pathfinder, candidate]) {
+    const r = await pluginBridge(t, plugin)
+    const { bot, sim, aims, swings, writes, confirm } = r
+    let sneak = 0
+    bot.on('physicsTick', () => { if (bot.controlState.sneak) sneak++ })
+    bot.pathfinder.setGoal(destination())
+    assert.ok((await sim.run(() => aims.length, 100)).ok)
+    assert.deepEqual(writes, [])
+    aims[0].resolve()
+    await flush()
+    assert.equal(aims.length, 1)
+    assert.equal(aims[0].force, undefined)
+    assert.deepEqual(swings, [['right', undefined]])
+    assert.deepEqual(writes.map(([name]) => name), ['block_place'])
+    await sim.settle(2)
+    assert.ok(bot.controlState.sneak)
+    confirm()
+    await flush()
+    assert.ok((await sim.run(() => sim.reached, 80)).ok)
+    assert.equal(aims.length, 1)
+    assert.ok(!bot.controlState.sneak && !bot.controlState.back)
+    results.push({ writes, sneak, ticks: sim.ticks, cell: sim.cell() })
+  }
+  assert.deepEqual(results[1], results[0])
+})
+
+test('expired Mineflayer aim blocks another scaffold until settlement', async t => {
+  const r = await pluginBridge(t)
+  const { bot, sim, aims, equips, writes } = r
+  const stops = []
+  bot.on('path_stop', reason => stops.push(reason))
+  await start(r, aims)
+  await sim.settle(120)
+  assert.deepEqual(stops, ['place_timeout'])
+  bot.entity.position.set(0.5, 64, 0.5)
+  bot.entity.velocity.set(0, 0, 0)
+  bot.pathfinder.setGoal(destination())
+  assert.ok((await sim.run(() => stops.length === 2, 60)).ok)
+  assert.deepEqual(stops, ['place_timeout', 'place_timeout'])
+  assert.equal(equips.length, 1)
+  aims[0].resolve()
+  await flush()
+  assert.deepEqual(writes, [])
+  await start(r, aims)
+  assert.equal(equips.length, 2)
+  aims[1].reject()
+  await flush()
+})
+
+test('Mineflayer refusal after dispatch resets the current bridge and releases controls', async t => {
+  const r = await pluginBridge(t)
+  const { bot, sim, aims, writes } = r
+  await start(r, aims)
+  aims[0].resolve()
+  await flush()
+  assert.equal(writes.length, 1)
+  const ref = bot.blockAt(new Vec3(1, 63, 0))
+  const air = bot.blockAt(new Vec3(2, 63, 0))
+  bot.emit('blockUpdate:' + ref.position, ref, ref)
+  bot.emit('blockUpdate:' + air.position, air, air)
+  await flush()
+  assert.equal(sim.events.filter(e => e.ev === 'path_reset').at(-1).reason, 'place_error')
+  assert.ok(!bot.pathfinder.isBuilding() && !bot.controlState.sneak && !bot.controlState.back)
+  assert.equal(bot.listenerCount('blockUpdate:' + ref.position), 0)
+  assert.equal(bot.listenerCount('blockUpdate:' + air.position), 0)
+})
+
+test('Mineflayer aim and confirmation share one deadline and reserve the hand through reply', async t => {
+  const r = await pluginBridge(t)
+  const { bot, sim, aims, equips, writes, confirm } = r
+  const stops = []
+  bot.on('path_stop', reason => stops.push(reason))
+  await start(r, aims)
+  await sim.settle(115)
+  aims[0].resolve()
+  await flush()
+  assert.equal(writes.length, 1)
+  invalidateBridge(r, 'chunk_loaded')
+  await sim.settle(4)
+  assert.deepEqual(stops, [])
+  await sim.settle(1)
+  assert.deepEqual(stops, ['place_timeout'])
+  bot.entity.position.set(0.5, 64, 0.5)
+  bot.entity.velocity.set(0, 0, 0)
+  bot.pathfinder.setGoal(destination())
+  assert.ok((await sim.run(() => stops.length === 2, 60)).ok)
+  assert.deepEqual(stops, ['place_timeout', 'place_timeout'])
+  assert.equal(equips.length, 1)
+  assert.equal(writes.length, 1)
+  confirm()
+  await flush()
+  sim.clear(2, 63, 0)
+  await start(r, aims)
+  assert.equal(equips.length, 2)
+  aims[1].reject()
+  await flush()
 })
 
 test('visible scaffold does not settle the placement or release the hand', async t => {
