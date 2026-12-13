@@ -81,8 +81,9 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     if (!store) return false
     const t = now(); if (!force && t - lastSave < 1000) return false
     lastSave = t
-    try { store.data.ledger = ledger.snapshot(); store.data.commit = G.commit && G.commit.snapshot ? G.commit.snapshot() : null } catch {}
-    return store.save()
+    let complete = true
+    try { store.data.ledger = ledger.snapshot(); store.data.commit = G.commit && G.commit.snapshot ? G.commit.snapshot() : null } catch { complete = false }
+    return store.save() && complete
   }
   const touch = (m) => { m.updated = now() }
 
@@ -203,10 +204,12 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     for (const m of made) { const n = Mi.normalize(m, t); if (!n.mission) return { ok: false, why: 'template produced an invalid record: ' + n.why }; ok.push(n.mission) }
     store.data.missions = list().concat(ok)
     const root = ok[0]; ensureEpisode(root)
-    if (root.trip) X.recordShipment(root.trip, 'prepare', 'checking mining supplies')
+    const prepared = root.trip && X.recordShipment(root.trip, 'prepare', 'checking mining supplies')
     X.counters.started++
     note(`mission ${root.id} begins: ${root.motivation}`)
-    save(true)
+    // Only the runtime counter and log changed since prepare. Retry a failed
+    // or incomplete checkpoint immediately, and save non-shipment starts once.
+    if (!prepared) save(true)
     return { ok: true, id: root.id }
   }
   // the way back to the plain picker by hand (or by a chat command): ends the mission without a rest period
@@ -221,7 +224,7 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
     const at = now()
     note(`iron ${root.id} at ${at} ${trip.stage} -> ${stage} (+${at - trip.at}ms) ${why} at ${posArr()}`)
     trip.at = at; trip.stage = stage
-    touch(root); save(true)
+    touch(root); return save(true)
   }
 
   function autoStart(first) {
