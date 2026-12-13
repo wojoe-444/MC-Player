@@ -1,8 +1,8 @@
 'use strict'
-// Local experiment. Requires both git objects. Plans are compiled in memory only.
+// Apply the rejected stop checks only in memory to the same plan as the control.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { execFileSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { compileFunction } = require('node:vm')
 const { EventEmitter } = require('node:events')
@@ -12,9 +12,6 @@ const registry = require('minecraft-data')(version)
 const Item = require('prismarine-item')(version)
 const windows = require('prismarine-windows')(version)
 
-function source(ref) {
-  return execFileSync('git', ['show', ref + ':brain/autopilot/plan.js'], { cwd: __dirname, encoding: 'utf8' })
-}
 function load(code) {
   const filename = require.resolve('../../brain/autopilot/plan')
   const mod = { exports: {} }
@@ -22,12 +19,32 @@ function load(code) {
     mod, createRequire(filename), filename, require('node:path').dirname(filename))
   return mod.exports
 }
-const stop = source('05453c2')
-const guard = 'if (picked && berriesStocked()) break'
+const baseline = readFileSync(require.resolve('../../brain/autopilot/plan'), 'utf8')
+const start = baseline.indexOf("    for (const p of ripe.slice(0, 12)) {", baseline.indexOf("id: 'berries'"))
+const end = baseline.indexOf("      const b = S.block(p); if (!b || b.metadata < 2) continue", start)
+assert.ok(start >= 0 && end > start, 'berry loop changed, review the experiment')
+const stop = baseline.slice(0, start) + `    for (const p of ripe.slice(0, 12)) {
+      // Drops can enter the bag between bushes or during a walk. Count only confirmed inventory.
+      if (picked && cnt('sweet_berries') >= 24) break
+      // GoalNear, not GoalLookAtBlock: the look-at goal's raycasts timed the path search out among the bushes and nothing was ever picked
+      // (18 bushes stood ripe while the bot starved, 16:00). From 2 blocks away the bush is within reach.
+      // a row of bushes cannot be walked through (the pathfinder avoids their thorns): stand within arm's reach, not next to it
+      const center = p.offset(0.5, 0.5, 0.5)
+      if (S.dist(center) > 4.2) {
+        const r = await S.goto(new goals.GoalNear(p.x, p.y, p.z, 3), { dig: false, ms: 20000 })
+        if (picked && cnt('sweet_berries') >= 24) break
+        if (!r.ok && S.dist(center) > 4.2) {
+          await S.goto(new goals.GoalNear(p.x, p.y, p.z, 4), { dig: false, ms: 15000 })
+          if (picked && cnt('sweet_berries') >= 24) break
+        }
+        if (S.dist(center) > 4.4) continue
+      }
+` + baseline.slice(end)
+const guard = "if (picked && cnt('sweet_berries') >= 24) break"
 assert.equal(stop.split(guard).length, 4)
 // Try finishing the reachable group, without starting another approach when stocked.
-const group = stop.replace(guard, 'if (picked && berriesStocked() && S.dist(p.offset(0.5, 0.5, 0.5)) > 4.2) break')
-const plans = [load(source('a799441')), load(stop), load(group)]
+const group = stop.replace(guard, "if (picked && cnt('sweet_berries') >= 24 && S.dist(p.offset(0.5, 0.5, 0.5)) > 4.2) break")
+const plans = [load(baseline), load(stop), load(group)]
 
 const lane = x => new Vec3(x + 0.5, 64, 0.5)
 async function simulate(plan, { xs, start = 22, work = 0, meals = 4, miss = [], blocked = false,
@@ -50,6 +67,10 @@ async function simulate(plan, { xs, start = 22, work = 0, meals = 4, miss = [], 
   const S = require('../../brain/autopilot/skills')({ bot, api, log() {} })
   clearInterval(bot._resyncTimer)
   clearInterval(bot._hotbarTimer)
+  // This lane models item consumption, not network inventory synchronization.
+  // Stub after skills installs its timed equip wrapper so meals use the lane clock.
+  bot.equip = async item => { bot.heldItem = item }
+  bot.unequip = async () => { bot.heldItem = null }
   const G = require('../../brain/autopilot/goals')(S, {}, api, () => {})
   G.state.home = [0, 64, 0]
   for (const id of ['seeds', 'farm', 'tend', 'storage', 'shelter']) G.cool[id] = Infinity
@@ -78,7 +99,13 @@ async function simulate(plan, { xs, start = 22, work = 0, meals = 4, miss = [], 
       collect()
     }
   }
-  bot.consume = async () => { change(-1); bot.food += 2; m.eaten++ }
+  bot.consume = async () => {
+    assert.equal(bot.heldItem.name, 'sweet_berries')
+    change(-1)
+    bot.heldItem = bot.inventory.slots[9]
+    bot.food += 2
+    m.eaten++
+  }
   bot.activateBlock = b => {
     const target = b.position.x
     ripe.delete(target)
@@ -178,10 +205,10 @@ for (const [name, options] of Object.entries(cases)) {
     }
     if (name === 'missed') assert.deepEqual([base.distance, stop.distance, stop.collected], [48, 96, 6])
     if (name === 'pickup') assert.deepEqual([base.distance, stop.distance, stop.pickup], [50, 152, 1])
-    if (name === 'delayed') assert.ok(stop.distance > base.distance)
+    if (name === 'delayed') assert.deepEqual([base.distance, stop.distance], [48, 168])
     if (name === 'split') assert.equal(stop.distance, base.distance)
-    if (name === 'distant') assert.equal(stop.distance, 280)
-    if (name === 'regrown') assert.equal(stop.distance, 0)
+    if (name === 'distant') assert.deepEqual([base.distance, stop.distance], [80, 280])
+    if (name === 'regrown') assert.deepEqual([base.distance, stop.distance], [48, 0])
     if (name === 'blocked') assert.deepEqual([stop.walks, stop.distance, stop.picks], [2, 0, 0])
     if (['scarce', 'lost', 'blocked'].includes(name)) assert.deepEqual(stop, base)
     if (name !== 'cluster') assert.deepEqual(group, stop)

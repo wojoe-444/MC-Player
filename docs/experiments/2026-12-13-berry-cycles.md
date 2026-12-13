@@ -9,17 +9,15 @@ The extra 72 blocks come entirely from retracing the lane.
 
 ## Reproduce offline
 
-From the a799441 checkout with both commits available locally, run in PowerShell
+Run from the repository root with dependencies installed.
 
 ```powershell
-$env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node --test --test-concurrency=1 tools/offline/berry-cycles.js
 ```
 
-The standalone test loads the two versions of `brain/autopilot/plan.js` with
-`git show` and compiles them in memory. All other modules come from the checkout.
-The plans also differ in torch crafting, which never runs with 48 torches.
-A third copy changes only the first stop check in the berry loop.
+The test loads the checked-out plan and substitutes the proposed berry loop in memory.
+The third variant changes only the first stop check to finish nearby bushes.
+The original comparison used a799441. All three variants now share the same torch logic.
 
 ## Whole trips
 
@@ -28,7 +26,7 @@ approach attempts, any final pickup walks and the return to work, omitting
 zero-length moves. Visits count berry jobs, including ones within reach.
 The last column applies to all three plans.
 
-| Case | a799441 | 05453c2 | Finish reachable group | Visits in same order | End stock |
+| Case | a799441 | Stop at 24 | Finish reachable group | Visits in same order | End stock |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Spaced row | 5 / 48 | 8 / 120 | 8 / 120 | 1, 5, 5 | 24 |
 | Compact group | 3 / 30 | 10 / 130 | 6 / 60 | 1, 5, 2 | 24 |
@@ -53,7 +51,8 @@ before the next meal or when the horizon ends before another meal.
 
 ## What the simulation covers
 
-- Production picker, step runner, inventory, eating skill and berry loop.
+- Production picker, step runner, inventory counts, eating skill and berry loop.
+  Simulated hand swaps and consumption skip network synchronization delays.
   Daytime, equipped bag, unrelated crop, storage and shelter jobs cooling.
   Start with 22 berries. After the initial iron selection and return, repeat
   four times with two minutes of synthetic work and hunger set to 14.
