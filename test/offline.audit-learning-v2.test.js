@@ -4,7 +4,7 @@
 // Evidence and interpretation: docs/AUDIT-LEARNING-V2-PREFLIGHT.md.
 //
 // * CONTROL   a falsification attempt that the current harness defeats. Must pass.
-// * REGRESSION   requires the learning resume hook to prevent drift.
+// * REGRESSION   protects the resume hook and opportunity reporting.
 // * LIMIT     documents current behaviour a reader must know. Passes today.
 // * ANALYSIS  exact arithmetic over the frozen constants. Passes today.
 //
@@ -166,17 +166,45 @@ test('CONTROL V3b freeze before the first workspace check and reject command fai
   assert.equal(pairReport({ retained: asRow(retained), reset: asRow(reset) }).curves.find(c => c.kind === 'probe').status, 'matched')
 })
 
-test('LIMIT V4 four probes where neither arm leaves home or crafts read as four measured ties', () => {
+test('REGRESSION V4 four idle probes contribute no measured ties', () => {
   const idle = { live: home, ticks: 6000, clock: { saved: SAVED, zero: SAVED, day: 25, daytime: 14000 },
     scores: T.score(Array.from({ length: 100 }, () => home), 6000, 0, null) }
   const r = pairReport({ retained: idle, reset: idle }, T.policy.probeDays)
   assert.ok(r.curves.filter(c => c.kind === 'probe').every(c => c.status === 'matched'))
   for (const k of ['efficiency', 'independence']) {
-    assert.deepEqual(r.probeSummary[k], { observed: 4, planned: 4, ties: 4, meanDelta: 0, independentHistoryCI: null }, k)
+    assert.deepEqual(r.probeSummary[k], { observed: 0, planned: 4, ties: 0, idleTies: 4, unknownActivityTies: 0, meanDelta: null, independentHistoryCI: null }, k)
   }
   for (const k of ['navigation', 'recovery', 'ambitions']) assert.equal(r.probeSummary[k].observed, 0, k)
-  // Nothing in the report separates "no opportunity in either arm" from "equal skill".
-  assert.equal(JSON.stringify(r.probeSummary).includes('opportunit'), false)
+  const first = r.curves.find(c => c.kind === 'probe')
+  assert.equal(first.delta.independence, 0)
+  assert.deepEqual(first.opportunity.reset, { daytime: 14000, daylightTicks: 0, trips: 0, crafted: 0, injuries: 0 })
+  const unknown = { ...idle, scores: T.score([home], 6000, null, null) }
+  const missing = pairReport({ retained: idle, reset: unknown })
+  assert.equal(missing.probeSummary.independence.unknownActivityTies, 1)
+  assert.equal(missing.probeSummary.efficiency.idleTies, 0)
+  assert.equal(missing.curves.find(c => c.kind === 'probe').opportunity.reset.crafted, null)
+  const active = { ...idle, scores: T.score([{ ...home, hp: 8, pos: [21, 64, 3] }, home], 6000, 1, null) }
+  const measured = pairReport({ retained: active, reset: active })
+  for (const k of ['efficiency', 'independence', 'navigation', 'recovery']) assert.equal(measured.probeSummary[k].ties, 1)
+  assert.deepEqual(measured.curves.find(c => c.kind === 'probe').opportunity.retained,
+    { daytime: 14000, daylightTicks: 0, trips: 1, crafted: 1, injuries: 1 })
+})
+
+test('V4 mixed windows preserve differences and distinguish incomplete activity from zero', () => {
+  const rows = T.schedule().filter(j => j.kind === 'probe').map(job => {
+    const retained = job.arm === 'retained'
+    const crafted = job.day === 75 ? null : job.day === 100 ? 2 : 0
+    const sample = job.day === 50 && retained ? { ...home, food: 10 } : home
+    return { job, live: home, ticks: 6099, scores: T.score([sample], 6099, crafted, null),
+      clock: { saved: SAVED, zero: SAVED, day: job.day, daytime: 23000 },
+      start: { world: 'same', state: job.arm, memoryFiles: retained ? ['m'] : [] } }
+  })
+  const r = T.report({ rows, attempts: [], plan: { policy: T.policy } })
+  assert.equal(r.curves.find(c => c.kind === 'probe').opportunity.retained.daylightTicks, 3200)
+  assert.deepEqual(r.probeSummary.independence, { planned: 4, observed: 2, ties: 1, idleTies: 1,
+    unknownActivityTies: 1, meanDelta: -0.5, independentHistoryCI: null })
+  assert.equal(r.probeSummary.efficiency.observed, 1)
+  assert.equal(r.probeSummary.efficiency.idleTies, 2)
 })
 
 // The bot's own daylight gates, read from the brain so the numbers below move if they do.
@@ -208,7 +236,12 @@ test('ANALYSIS V5 inherited probe start times: share of 6,000-tick windows with 
     }
     const rows = jobs.map(job => ({ job, live: home, ticks: 6000, clock: clock(job.arm), scores: T.score([home], 6000, 0, null),
       start: { world: 'w', state: job.arm, memoryFiles: job.arm === 'retained' ? ['m'] : [] } }))
-    if (T.report({ plan: { policy: T.policy }, attempts: [], rows }).curves.find(c => c.kind === 'probe').status !== 'matched') rejected++
+    const probe = T.report({ plan: { policy: T.policy }, attempts: [], rows }).curves.find(c => c.kind === 'probe')
+    for (const arm of ['retained', 'reset']) {
+      assert.equal(probe.opportunity[arm].daytime, clock(arm).daytime)
+      assert.equal(probe.opportunity[arm].daylightTicks, windows[clock(arm).daytime])
+    }
+    if (probe.status !== 'matched') rejected++
   }
   assert.ok(rejected > 0 && rejected / 2400 < 0.025, 'rejected ' + rejected + ' of 2400')
   // An honest pair at a start with no daylight work is still eligible.

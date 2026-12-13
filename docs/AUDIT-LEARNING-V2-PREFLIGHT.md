@@ -6,7 +6,7 @@
 
 The same 1.35-second synthetic stall still disqualified a pair after #559 moved process scans into workers. Workspace checks can still block. On a saved learning world the first command after connection is now tick freeze, before the first post-launch workspace check. Ordinary route trials and fresh-world staging keep their existing order. The guard remains active. The model now implements the verified shutdown required by #559. V2 retains the original failure as a control with the hook disabled. V3 requires matched starts with the hook enabled.
 
-This cannot recover ticks elapsed before the connection opens. The 20-tick pair tolerance is unchanged. A guarded rehearsal and opportunity reporting remain outstanding. No study has been initialized.
+This cannot recover ticks elapsed before the connection opens. The 20-tick pair tolerance is unchanged. C and D now retain natural time, report per-arm opportunities, separate idle ties in regression V4 and require the original clean checkout for reports. See the [prespecified analysis](LEARNING-TRIAL.md#prespecified-analysis). The findings below describe the reviewed revision. A guarded rehearsal remains outstanding. No study has been initialized.
 
 ## Original recommendation
 

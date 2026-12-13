@@ -18,6 +18,12 @@ function cleanHead() {
   assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).trim(), '', 'commit changes first')
   return C.resolveCommit(repo, 'HEAD')
 }
+function frozenReport(root, head = cleanHead) {
+  const s = T.load(root)
+  assert.equal(head(), s.plan.head, 'report requires the original frozen checkout')
+  for (const row of s.rows) T.checkpoint(root, row)
+  return T.report(s)
+}
 function freeze(root, ctx, candidate, init) {
   const head = cleanHead()
   const builds = [head]
@@ -69,9 +75,7 @@ async function main([cmd, id, confirm, ...rest]) {
     return { id, stop: true }
   }
   if (cmd === 'report') {
-    const s = T.load(root)
-    for (const row of s.rows) T.checkpoint(root, row)
-    return { id, stopped: fs.existsSync(stop), ...T.report(s) }
+    return { id, stopped: fs.existsSync(stop), ...frozenReport(root) }
   }
   const release = St.lock(bedDir)
   assert.ok(release, 'bed busy')
@@ -110,4 +114,4 @@ if (require.main === module) main(process.argv.slice(2)).then(r => console.log(J
   console.error(e.message)
   process.exitCode = 1
 })
-module.exports = { main, freeze }
+module.exports = { main, freeze, frozenReport }

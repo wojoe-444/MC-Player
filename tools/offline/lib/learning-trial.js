@@ -61,6 +61,16 @@ function clocksMatch(a, b) {
     [0, policy.probeTicks].every(dt => Math.floor((a.daytime + dt) / day) === Math.floor((b.daytime + dt) / day) &&
       phase(a.daytime + dt) === phase(b.daytime + dt))
 }
+// Project each natural start over the planned window, ignoring sleep and overshoot.
+function opportunity(row) {
+  if (!row) return null
+  const t = row.clock?.daytime
+  const valid = Number.isSafeInteger(t) && t >= 0 && t < day
+  const overlap = offset => Math.max(0, Math.min(t + policy.probeTicks, offset + 11500) - Math.max(t, offset + 1800))
+  const counts = row.scores?.counts
+  return { daytime: valid ? t : null, daylightTicks: valid ? overlap(0) + overlap(day) : null,
+    trips: counts?.trips ?? null, crafted: counts?.crafted ?? null, injuries: counts?.injuries ?? null }
+}
 function report(state) {
   const rows = state.rows
   const curves = schedule().filter(j => j.arm === 'retained').map(j => {
@@ -72,18 +82,30 @@ function report(state) {
     const status = !a || !b ? 'missing' : matched ? 'matched' : 'confounded'
     const delta = Object.fromEntries(metrics.map(k => {
       if (j.kind === 'probe' && !matched) return [k, null]
-      const x = a?.scores[k], y = b?.scores[k]
+      const x = a?.scores?.[k], y = b?.scores?.[k]
       return [k, x == null || y == null ? null : x - y]
     }))
     const retried = state.attempts.some(x => x.status !== 'committed' && pair.some(r => r?.job.id === x.job))
-    return { kind: j.kind, day: j.day, status, retried, retained: a?.scores ?? null, reset: b?.scores ?? null, delta }
+    const curve = { kind: j.kind, day: j.day, status, retried, retained: a?.scores ?? null, reset: b?.scores ?? null, delta }
+    if (j.kind === 'probe') {
+      const [retained, reset] = pair.map(opportunity)
+      curve.opportunity = { retained, reset }
+      const events = [retained, reset].flatMap(o => [o?.trips, o?.crafted, o?.injuries])
+      curve.idle = !matched ? null : events.some(n => n > 0) ? false : events.every(n => n === 0) ? true : null
+    }
+    return curve
   })
   const activeTicks = Object.fromEntries(arms.map(a => [a, rows.filter(r => r.job.kind === 'campaign' && r.job.arm === a)
     .reduce((sum, r) => sum + r.ticks, 0)]))
   const probes = curves.filter(c => c.kind === 'probe' && c.status === 'matched')
   const probeSummary = Object.fromEntries(metrics.map(k => {
-    const values = probes.map(p => p.delta[k]).filter(Number.isFinite)
+    // Keep nonzero differences even in quiet windows.
+    const tied = probes.filter(p => p.delta[k] === 0)
+    const idleTies = tied.filter(p => p.idle === true).length
+    const unknownActivityTies = tied.filter(p => p.idle === null).length
+    const values = probes.filter(p => p.delta[k] !== 0 || p.idle === false).map(p => p.delta[k]).filter(Number.isFinite)
     return [k, { observed: values.length, planned: policy.probeDays.length, ties: values.filter(v => v === 0).length,
+      idleTies, unknownActivityTies,
       meanDelta: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null, independentHistoryCI: null }]
   }))
   return { plan: state.plan, attempts: state.attempts, complete: rows.length === schedule().length, activeTicks, probeSummary,

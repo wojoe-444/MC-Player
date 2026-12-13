@@ -245,7 +245,7 @@ test('CONTROL L1 environmental progress: campaign curves move, matched probes re
   const campaign = r.curves.filter(c => c.kind === 'campaign')
   assert.ok(campaign.every(c => c.status === 'confounded'))
   assert.ok(campaign.some(c => c.delta.efficiency !== 0), 'environmental divergence is visible in main curves')
-  assert.deepEqual(r.probeSummary.efficiency, { observed: 4, planned: 4, ties: 4, meanDelta: 0, independentHistoryCI: null })
+  assert.deepEqual(r.probeSummary.efficiency, { observed: 4, planned: 4, ties: 4, idleTies: 0, unknownActivityTies: 0, meanDelta: 0, independentHistoryCI: null })
   // CONTROL L2 reset purity: every reset start is first life; retained probes carry memory.
   for (const { job, start } of seen.filter(s => s.job.arm === 'reset')) {
     assert.equal(start.state, plan.fresh, job.id)
@@ -302,7 +302,7 @@ function analyzeIdeas(kind, counts) {
     assert.equal(curve[arm].ambitions, null)
   }
   assert.equal(curve.delta.ambitions, null)
-  assert.deepEqual(report.probeSummary.ambitions, { observed: 0, planned: 4, ties: 0, meanDelta: null, independentHistoryCI: null })
+  assert.deepEqual(report.probeSummary.ambitions, { observed: 0, planned: 4, ties: 0, idleTies: 0, unknownActivityTies: 0, meanDelta: null, independentHistoryCI: null })
 }
 
 // Drive the real learning-bed run() with the server boundary stubbed, so the
