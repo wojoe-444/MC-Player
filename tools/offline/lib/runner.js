@@ -282,6 +282,8 @@ async function runScenario(o) {
         if (plans.has(r)) for (const aid of out.restarted) planned[aid]++
         if (camp && (!settlement || r.why !== Settlement.reason)) camp.ackRestart(r, out)
       } })
+    const startObs = !resumed && sc.observeStart ? sc.observeStart(rc) : null
+    if (startObs) await startObs.beforeBot()
     const traceStart = Date.now()
     sup.startAll()
     const first = {}
@@ -333,6 +335,7 @@ async function runScenario(o) {
       }
       base.project.start = start
     }
+    if (startObs) base.startObservation = await startObs.atRelease(A.map(a => [a.id, a.username]))
     await c('tick unfreeze')
     }
     if (settlement) Settlement.ready(A)
