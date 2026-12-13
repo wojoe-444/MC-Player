@@ -327,7 +327,13 @@ function configure(bot, mv, opts = {}) {
     },
     runCompute(search, fn) {
       const prev = computeScope
-      if (activeSearch !== search) activeSearch = search
+      if (activeSearch !== search) {
+        // Only the active search receives every terrain update. A paused
+        // generator may have missed changes while a different one ran.
+        search.blocks.clear()
+        search.safeBreak.clear()
+        activeSearch = search
+      }
       computeScope = {
         search,
         labor: new Map(),

@@ -258,3 +258,29 @@ test('detach restores bot.pathfinder.getPathFromTo once all configured movements
   nav.detach()
   assert.equal(sim.bot.pathfinder.getPathFromTo, origGetPathFromTo)
 })
+
+test('resuming interleaved searches sees lava added while the search was inactive', t => {
+  const { Navigator } = require('../brain/nav/navigator')
+  const sim = require('./nav.helpers').makeSim()
+  t.after(() => sim.dispose())
+  const { bot } = sim
+  const p = new Vec3(1, 64, 0)
+  sim.set(1, 64, 0, 'stone')
+  bot.pathfinder.getPathFromTo = function* (mv) {
+    for (let i = 0; i < 2; i++) {
+      const block = mv.getBlock(p, 0, 0, 0)
+      yield { result: { status: 'partial' }, name: block.name, allowed: mv.safeToBreak(block) }
+    }
+  }
+  const nav = new Navigator({ bot, goals, config: { escalate: true } })
+  nav.attach()
+  t.after(() => nav.detach())
+  nav.enterDigMode()
+  const start = () => bot.pathfinder.getPathFromTo(nav.mv, bot.entity.position)
+  const a = start(), b = start()
+  assert.equal(b.next().value.allowed, true)
+  a.next()
+  const lava = new Vec3(1, 65, 0)
+  bot.emit('blockUpdate', sim.set(1, 65, 0, 'lava'), bot.blockAt(lava))
+  assert.equal(b.next().value.allowed, false)
+})
