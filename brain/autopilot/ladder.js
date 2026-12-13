@@ -373,6 +373,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
           !S.zoneRefuses?.(ex) && !S.zoneRefuses?.(entry) && !S.zoneRefuses?.(opposite)) landing = opposite
     }
     const goal = landing ? new goals.GoalBlock(landing.x, landing.y, landing.z) : new goals.GoalNear(...sh.entry, 1)
+    const guard = !expedition && movementGuard()
     const walk = S.goto(goal, { dig: false, ms: 90000, escalate: far })
     if (expedition) {
       const r = await walk
@@ -380,9 +381,25 @@ module.exports = function ladder(bot, S, goals, v, log) {
       if (r?.ok === false) return false
       return surface(sh, Date.now() + 2500, true, ctx)
     }
-    await walk.catch(() => {})
+    await walk.catch(rethrowCancellation)
     const c = v(...sh.entry), t0 = Date.now()
-    try { while (Date.now() - t0 < 2500 && !L.inColumn(sh)) { await bot.lookAt(c.offset(0.5, 0.5, 0.5), true); bot.setControlState('forward', true); await sleep(50) } } catch {} finally { bot.setControlState('forward', false) }
+    bot.on?.('goal_updated', guard.onGoal)
+    try {
+      guard.checkpoint()
+      while (Date.now() - t0 < 2500 && !L.inColumn(sh)) {
+        await bot.lookAt(c.offset(0.5, 0.5, 0.5), true)
+        guard.checkpoint()
+        bot.setControlState('forward', true)
+        await sleep(50)
+        guard.checkpoint()
+      }
+    } catch (e) {
+      rethrowCancellation(e)
+      guard.checkpoint()
+    } finally {
+      bot.off?.('goal_updated', guard.onGoal)
+      if (!guard.displaced()) bot.setControlState('forward', false)
+    }
     return L.inColumn(sh)
   }
   // To the middle of the column cell (within 0.2): a bot pressed to the east edge of the shaft cell climbed nowhere ('climb not rising ... feet air,

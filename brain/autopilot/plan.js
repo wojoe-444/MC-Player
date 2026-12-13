@@ -131,7 +131,10 @@ module.exports = function plan(G, S, M, api, log) {
             } finally { riding = false }
           }
         }
-      } catch (e) { log('PLAN', 'shaft-first go-to (down): ' + e.message) }
+      } catch (e) {
+        if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || e?.name === 'Interrupt' || S.isAbort?.(e)) throw e
+        log('PLAN', 'shaft-first go-to (down): ' + e.message)
+      }
       try {
         const gy = goal ? (goal.y != null ? goal.y : (goal.pos && goal.pos.y)) : null, me = bot.entity.position
         if (!riding && gy != null && gy - me.y > 6 && !S.skyVisible()) {

@@ -33,7 +33,7 @@ function inject (bot) {
   let dynamicGoal = false
   let path = []
   let pathUpdated = false
-  // placeBlock can still be waiting for lookAt before writing its packet.
+  // Aim and confirmation share one placement deadline.
   // Only settlement frees the hand, even after a reset or deadline.
   let tick = 0
   let pendingHand = null
@@ -48,6 +48,18 @@ function inject (bot) {
 
   function equipHand (item) {
     return withHand('equip', () => bot.equip(item, 'hand'))
+  }
+
+  async function placeScaffold (attempt, ref, face, type) {
+    // Mineflayer 4.39.0 generic_place, default center of the selected face.
+    const held = bot.heldItem
+    if (held?.type !== type || !(held.count > 0)) throw new Error('Scaffold unavailable')
+    await bot.lookAt(ref.position.offset(0.5 + face.x / 2, 0.5 + face.y / 2, 0.5 + face.z / 2))
+    if (buildAttempt !== attempt) return
+    if (bot.heldItem !== held || held.type !== type || !(held.count > 0)) throw new Error('Scaffold changed')
+    // No second await before generic_place writes. Keep stock confirmation.
+    attempt.dispatched = true
+    return bot._placeBlockWithOptions(ref, face, { swingArm: 'right', forceLook: 'ignore' })
   }
 
   function handBlocked () {
@@ -193,9 +205,9 @@ function inject (bot) {
 
   function resetPath (reason, clearStates = true) {
     // Terrain changes invalidate waypoints, even before our target updates.
-    // Preserve a call in progress, even if it hasn't sent a packet yet.
+    // Invalidate suspended aim, but retain confirmation after dispatch.
     const terrain = reason === 'block_updated' || reason === 'chunk_loaded'
-    if (!terrain || !buildAttempt?.placing) cancelEdits()
+    if (!terrain || !buildAttempt?.dispatched) cancelEdits()
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
     path = []
     pathUpdated = false
@@ -636,6 +648,7 @@ function inject (bot) {
         if (!lockEquipItem.tryAcquire()) return
         const attempt = {}
         buildAttempt = attempt
+        const scaffoldType = block.type
         equipHand(block)
           .then(function () {
             if (buildAttempt !== attempt) return
@@ -645,7 +658,8 @@ function inject (bot) {
               holdPlacementControl('sneak')
             }
             attempt.placing = true
-            withHand('place', () => bot.placeBlock(refBlock, new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz)))
+            const face = new Vec3(placingBlock.dx, placingBlock.dy, placingBlock.dz)
+            withHand('place', () => placeScaffold(attempt, refBlock, face, scaffoldType))
               .then(function () {
                 if (buildAttempt !== attempt) return
                 releasePlacementControl('sneak')

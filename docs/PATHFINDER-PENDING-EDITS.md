@@ -28,13 +28,13 @@ Ten nearby floor changes previously allowed eleven pending dig equips. The fixtu
 
 ## Pending hand operations after #682
 
-The offline fixture gives each planner equip and each placeBlock call 120 physics ticks (six seconds at 20 ticks/s). This is a prototype budget, chosen to exceed Mineflayer's five-second placement response wait at normal tick rate. It starts at the call, includes aiming, and survives terrain resets and replacements. A stopped tick stream has no wall-clock bound. The budget does not cover searches, edge approach, dig completion, gate activation, or repeated separate attempts.
+The offline fixture gives each planner equip and each scaffold attempt from aim through confirmation 120 physics ticks (six seconds at 20 ticks/s). This is a prototype budget, chosen to exceed Mineflayer's five-second placement response wait at normal tick rate. It starts at the call, includes aiming, and survives terrain resets and replacements. A stopped tick stream has no wall-clock bound. The budget does not cover searches, edge approach, dig completion, gate activation, or repeated separate attempts.
 
 Only a route waiting on that hand fails. A walk can cross the deadline and finish normally. A later edit that encounters an expired operation fails immediately. The fixture clears the route and controls without snapping the bot to the center of a possible gap. It emits path_stop with equip_timeout or place_timeout and the failed goal. Raw pathfinder.goto rejects with PathStopped. An empty path_update would incorrectly resolve that API. Unless a stop listener already installed a successor, goal_updated(null) retires Navigator with ok=false and err="goal changed". This avoids Reach retrying the edit manually. The event carries the specific reason, which neither public result exposes.
 
 The deadline never frees the hand. Only fulfillment or rejection does. The former overlapping placement tests now require serialization because an outstanding placeBlock may still need the hand. Digs and gate activations retain their overlapping callback tests. A promise that never settles leaves planner edits unavailable indefinitely. Other inventory users are outside this guard.
 
-The real Mineflayer generic_place and place_block plugins run against an in-memory write recorder. Pausing lookAt proves that zero writes can have occurred at timeout. A late rejection sends nothing. A late success still records one block_place after a replacement walk starts. Retiring callbacks cannot cancel that write, prevent a late swap or undo a world change. Preventing the write would need cancellation inside Mineflayer before dispatch. No live server behavior or safe production recovery is established.
+The [suspended aim experiment](PATHFINDER-SUSPENDED-AIM.md) moves the final ownership check after aiming in the fixture. Stock Mineflayer can still write after a caller abandons placeBlock. The fixture retains the hand until settlement in both the aiming and confirmation phases.
 
 ## When a request can still change the hand or world
 
