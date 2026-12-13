@@ -729,7 +729,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
   // escalate (default on, as before): a trunk no plain walk reaches may be walked to by nav's digging go-to. The wood step passes false (goals.js ensureWoodForTools)
-  S.chopTree = async (want = 6, { compareWood = false, ms = 180000, escalate = true, digTerrain = true } = {}) => {
+  S.chopTree = async (want = 6, { compareWood = false, ms = 180000, escalate = true, digTerrain = true, onProtected } = {}) => {
     // Walter 2026-11-10: natural trees above ground are kept. Once the lit tree farm has grown trees (or the bag has a bootstrap supply) this
     // refuses, and the wood comes from api.treefarm.farm.harvest (tree_farm harvest) instead.
     // S.chopWhy: why a run cut no log (the wood step passes it on as its stepWhy, goals.js ensureWoodForTools; work order step-wood)
@@ -778,6 +778,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       // group intact, even when only its unprotected canopy was visible.
       if (tree.some(restricted)) {
         for (const b of tree) protectedLogs.add(key(b.position))
+        onProtected?.(tree)
         continue
       }
       const probe = tally.starts === 1 && S.woodProbe?.selection(logs, start, decision)

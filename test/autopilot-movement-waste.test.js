@@ -378,3 +378,87 @@ test('expired stepDeadline throws StepTimeout before walking in chopTree', async
   await assert.rejects(() => run(() => S.chopTree(6, { ms: 60000, escalate: false })), { name: 'StepTimeout' })
   assert.deepEqual(walks, [])
 })
+
+test('wood-stock returns to work without revisiting a protected trunk on each refill', async t => {
+  const fs = require('node:fs'), path = require('node:path')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wood-cycle-'))
+  const prior = process.env.BOT_REGISTRY
+  process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
+  t.after(() => {
+    if (prior === undefined) delete process.env.BOT_REGISTRY
+    else process.env.BOT_REGISTRY = prior
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const { S, sim, bot, api, walks, dug, run } = await setup(t, {
+    build(s) {
+      s.fill(-11, 64, 0, -11, 67, 0, 'oak_log')
+      s.fill(6, 64, -2, 6, 69, 2, 'stone')
+    }
+  })
+  api.statePath = f => path.join(dir, f)
+  api.profile = { get: () => ({ role: 'assistant', steps: ['wood-stock', 'torches', 'tool-kit', 'eat'] }) }
+  bot.time.timeOfDay = 6000
+  for (const name of ['furnace', 'stone_sword', 'torch', 'bread', 'cobblestone', 'crafting_table', 'stick', 'ladder', 'oak_sapling']) sim.give(name, 32)
+  for (let i = 0; i < 2; i++) Object.assign(sim.give('stone_pickaxe'), { maxDurability: 131, durabilityUsed: 0 })
+  sim.give('stone_axe')
+  sim.give('oak_log', 11)
+  const G = require('../brain/autopilot/goals')(S, {}, api, api.log)
+  t.after(() => G.dispose())
+  G.state.home = [-6, 64, 0]
+  G.state.grove = [[-11, 64, 0]]
+  require('../brain/autopilot/plan')(G, S, {}, api, api.log)
+  const { Recipe } = require('prismarine-recipe')(bot.registry)
+  S.resyncInventory = async () => {}
+  S.tableNear = () => ({ position: new Vec3(1, 64, 0) })
+  bot.inventory.count = id => S.count(bot.registry.items[id].name)
+  bot.recipesAll = id => Recipe.find(id, null)
+  bot.recipesFor = id => bot.recipesAll(id).filter(r => r.delta.every(d => d.count >= 0 || bot.inventory.count(d.id) >= -d.count))
+  bot.craft = async (recipe, times) => {
+    assert.equal(recipe.result.id, bot.registry.itemsByName.oak_planks.id)
+    assert.equal(recipe.result.count, 4)
+    const logs = S.items().find(item => item.name === 'oak_log' && item.count >= times)
+    logs.count -= times
+    sim.give('oak_planks', times * 4)
+  }
+  const dig = bot.dig
+  bot.dig = async b => {
+    await dig(b)
+    if (dug.length === 5) {
+      const drop = Object.values(bot.entities).find(e => e.itemName === 'oak_log')
+      drop.isValid = false
+      delete bot.entities[drop.id]
+    }
+  }
+  let total = 0
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) sim.ticks += 31 * 60 * 20 // after the failed-tree cache expires
+    sim.fill(15, 64, 0, 15, 67, 0, 'oak_log')
+    const result = await run(async () => {
+      const job = G.pick()
+      assert.equal(job?.id, 'wood-stock')
+      assert.ok(await job.run(), G.stepWhy)
+      assert.ok((await S.goto(new goals.GoalNear(0, 64, 0, 0.6), { dig: false, escalate: false, ms: 15000 })).ok)
+    })
+    total += result.distXZ
+    const received = i === 1 ? 3 : 4
+    assert.equal(S.logs(), 11 + received)
+    assert.ok(await S.craft('oak_planks', received * 4))
+    assert.equal(S.planks(), received * 4)
+    for (const item of S.items()) if (item.name === 'oak_planks') item.count = 0 // delivered
+    assert.equal(S.logs(), 11)
+  }
+  t.diagnostic(total.toFixed(1) + ' blocks across ' + walks.length + ' walks')
+  assert.ok(total < 110)
+  const before = walks.length
+  const empty = await run(async () => {
+    const job = G.pick()
+    assert.equal(job?.id, 'wood-stock')
+    return job.run()
+  })
+  assert.equal(empty.val, false)
+  assert.equal(walks.length, before)
+  assert.deepEqual(G.state.badTrees, [])
+  assert.equal(S.logs(), 11)
+  assert.equal(dug.length, 12)
+  assert.ok(walks.every(w => w.target[0] !== -11))
+})

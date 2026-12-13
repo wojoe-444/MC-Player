@@ -427,7 +427,11 @@ module.exports = function plan(G, S, M, api, log) {
       if (S.freeSlots() <= 1) { why.push(`no free slot for a log (${S.freeSlots()} free)`); G.stepWhy = why.join('; '); return false }
       // plain walks to trees only: an escalating walk to a trunk no plain path reaches digs and bridges for up to two minutes and sits idle (the stall of this step; the wood step did the same in #376)
       const compareWood = process.env.AUTOPILOT_WOOD_CHOICE === 'on'
-      let got = await S.chopTree(12, { compareWood, ms: 150000, escalate: false })
+      // A fallback walk cannot make a protected group harvestable. Remember
+      // only its exact cells for this job, without banning nearby trees.
+      const protectedLogs = new Set()
+      const onProtected = tree => { for (const b of tree) protectedLogs.add(S.key(b.position)) }
+      let got = await S.chopTree(12, { compareWood, ms: 150000, escalate: false, onProtected })
       let tried = 0, reached = 0, candidates = 0, walkEnds = []
       if (!got) {
         // walk the grove / the trees seen before around home, staying on the surface
@@ -443,11 +447,11 @@ module.exports = function plan(G, S, M, api, log) {
         candidates = trees.length
         for (const t of trees) {
           if (tried >= 4 || homeNotReached) break
-          if (bad(t)) continue
+          if (bad(t) || (protectedLogs.size && protectedLogs.has(S.key(t)))) continue
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
           const before = got
-          if (r.ok) got += await S.chopTree(12, { compareWood, ms: 90000, escalate: false })
+          if (r.ok) got += await S.chopTree(12, { compareWood, ms: 90000, escalate: false, onProtected })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
           if (got) break
         }
