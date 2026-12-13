@@ -59,3 +59,32 @@ turn leaves the existing cooldown and skips conversion on the next attempt.
 Controls cover lost sight, changed cargo, hunger, combat, new fuel, project
 restrictions, deadline, cancellation and phantom output. The ordinary
 delivery check still requires both bag deltas at home.
+
+## Can one more coal finish the two-log run?
+
+With three coal in the bag and one in a nearby home chest, the first
+restock brought the bag to four. All 16 ingots arrived in 23 turns.
+When the first withdrawal left the window unchanged, that same coal
+remained in the chest until turn 23. The last four picks were iron,
+wood-stock, restock and iron-smelt. Immediately before the window closed
+the bag held two raw iron and zero coal, with 14 ingots credited. Turn
+24 credited the last two and cleared cargo.
+
+Denied opens, unchanged withdrawals and an unreachable chest all left
+14 delivered and two raw in cargo after 32 turns. Visible coal next to
+the shaft landing gave the same result. The expedition's exposed-ore
+search only requested iron, and the separate coal step requires no home.
+No new mining permission was assumed.
+
+The no-chest run picked restock five times. With a chest, two restocks
+ran, including an empty second visit after a successful first withdrawal.
+No chest sets a three-minute delay, while a fruitless chest visit sets
+15 minutes. Extending the first delay could hide newly available supplies.
+
+Chest approaches used the real movement wrapper with simulated pathfinder
+results. A failed look goal two blocks away already resolves in range,
+one pathfinder call per visit. At five blocks a blocked visit made three
+calls (look, near, near). In a single-turn control the third call reached
+the chest and recovered the coal. Removing that retry would lose a real
+recovery path in the model. No production change or timing claim follows
+from these counts.
