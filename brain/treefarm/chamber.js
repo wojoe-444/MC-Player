@@ -47,7 +47,26 @@ const FURNITURE = /(^|_)(bed|chest|barrel|crafting_table|furnace|smoker|anvil|en
 const TORCH = /^(torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern)$/
 const NO_CHAMBER = 'no birch chamber yet: stand in it and say "birch chamber here"'
 
-module.exports = function createChamber({ bot, goals, say = () => {}, config: C, state: S, save, now = Date.now, log = () => {}, engine: eng, privateZones = () => [] }) {
+module.exports = function createChamber({ bot, goals, say = () => {}, config: C, state: S, save, now = Date.now, log = () => {}, engine: eng, privateZones = () => [], readRules = () => ({}) }) {
+  function zoneError(chamber) {
+    try {
+      const { workZone, noDig = [] } = readRules()
+      const protectedAreas = [...noDig, ...(privateZones() || []).map(area => ({ ...area, r: area.r ?? 16 }))]
+      const boxes = [chamber.box, ...chamber.farms.map(farm => L.bounds(farm)), ...chamber.storage.map(([x,,z]) => ({ x0: x, x1: x, z0: z, z1: z }))]
+      for (const { x0, x1, z0, z1 } of boxes) {
+        if (workZone) {
+          const dx = Math.max(Math.abs(x0 - workZone.x), Math.abs(x1 - workZone.x))
+          const dz = Math.max(Math.abs(z0 - workZone.z), Math.abs(z1 - workZone.z))
+          if (!(Math.hypot(dx, dz) <= workZone.r)) return 'the chamber or storage extends outside the work zone'
+        }
+        for (const area of protectedAreas) {
+          const dx = Math.max(0, x0 - area.x, area.x - x1)
+          const dz = Math.max(0, z0 - area.z, area.z - z1)
+          if (!(Math.hypot(dx, dz) > area.r)) return 'the chamber or storage overlaps a protected zone'
+        }
+      }
+    } catch { return 'cannot verify chamber zones' }
+  }
   const F = () => ({ ...DEFAULTS, ...(C.chamber || {}) })
   const farm = eng.farm
   const get = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)) } catch { return null } }
@@ -157,6 +176,8 @@ module.exports = function createChamber({ bot, goals, say = () => {}, config: C,
       storage: sc.storage, protect: sc.protect, floor: sc.cells.size, farms: old ? old.farms : [], ledger: old ? old.ledger : blankLedger(),
       cycle: old ? old.cycle : null, treesSinceExpand: old ? old.treesSinceExpand || 0 : 0, lastCycle: old ? old.lastCycle || 0 : 0, at: now(), by: bot.username
     }
+    const why = zoneError(ch)
+    if (why) return { ok: false, why }
     S.chamber = ch; save()
     const fit = pickBlock(ch)
     log(`CHAMBER marked ${sc.box.x0}..${sc.box.x1},${sc.box.y},${sc.box.z0}..${sc.box.z1}: ${sc.cells.size} floor cells, ${sc.storage.length} chest(s), ${sc.protect.length} protected block(s)${fit.ok ? `, fits ${fit.rect.cols}x${fit.rect.rows}` : `; ${fit.why}`}`)
@@ -263,6 +284,8 @@ module.exports = function createChamber({ bot, goals, say = () => {}, config: C,
   async function build(ctx, { quiet = false } = {}) {
     const ch = S.chamber
     if (!ch) return { ok: false, why: NO_CHAMBER }
+    const why = zoneError(ch)
+    if (why) return { ok: false, why }
     if (!overworld()) return { ok: false, why: 'only in the overworld' }
     if (eng.isRunning()) return { ok: false, busy: true, why: 'the tree engine is busy' }
     return inScope(ch, async () => {
@@ -307,6 +330,11 @@ module.exports = function createChamber({ bot, goals, say = () => {}, config: C,
     const ch = S.chamber
     if (!ch) { if (manual) say(`I cannot work the chamber: ${NO_CHAMBER}.`); return { status: 'done' } }
     if (!overworld()) return { status: 'retry', afterMs: 600000 }
+    const why = zoneError(ch)
+    if (why) {
+      if (manual) say(`I cannot work the chamber: ${why}.`)
+      return { status: 'retry', afterMs: 600000, why }
+    }
     if (eng.isRunning()) return { status: 'retry', afterMs: 30000 }
     const o = F()
     ch.lastCycle = now()

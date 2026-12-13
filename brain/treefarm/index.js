@@ -70,7 +70,11 @@ function register(api) {
   })
 
   // the birch chamber: its own state section, its own chests, its own opt-in routine (see chamber.js)
-  const chamber = createChamber({ bot: api.bot, goals: api.goals, say, config, state, save, now: api.now, log, engine, privateZones: () => (typeof api.privateZones === 'function' ? api.privateZones() : []) })
+  function readRules() {
+    try { return JSON.parse(fs.readFileSync(api.statePath('zone.json'), 'utf8')) }
+    catch (error) { if (error.code === 'ENOENT') return {}; throw error }
+  }
+  const chamber = createChamber({ bot: api.bot, goals: api.goals, say, config, state, save, now: api.now, log, engine, readRules, privateZones: () => (typeof api.privateZones === 'function' ? api.privateZones() : []) })
 
   // ---------- tasks ----------
   const manualTask = (opts) => scheduler.submit({

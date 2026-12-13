@@ -36,6 +36,21 @@ function mk({ inv = { iron_axe: 1, birch_log: 5 }, config = {}, carveOpts = {}, 
   return { ...r, chamber }
 }
 const ctx = () => fakeCtx()
+
+test('chamber checks the whole footprint and rechecks permissions before working', async () => {
+  const bench = mk()
+  let rules = { workZone: { x: -22, z: -26, r: 2 } }
+  const chamber = createChamber({ bot: bench.bot, goals: bench.bot.goals, config: bench.cfg, state: bench.state, save: bench.save, engine: bench.engine, readRules: () => rules })
+  assert.match(chamber.mark().why, /work zone/)
+  rules = {}
+  assert.ok(chamber.mark().ok)
+  rules = { noDig: [{ x: -22, z: -26, r: 1 }] }
+  assert.match((await chamber.build(ctx())).why, /protected zone/)
+  assert.match((await chamber.cycle(ctx())).why, /protected zone/)
+  assert.equal(bench.state.chamber.cycle, null)
+  rules = null
+  assert.match((await chamber.build(ctx())).why, /cannot verify/)
+})
 const inside = (x, z) => x >= IN.x0 && x <= IN.x1 && z >= IN.z0 && z <= IN.z1
 const growAll = (r) => { for (const f of r.state.chamber.farms) for (const s of L.spots(f)) if (/sapling/.test(blockName(r.bot, s.x, f.spotY[`${s.x},${s.z}`], s.z))) growTree(r.bot, { x: s.x, z: s.z, h: 6, species: 'birch', y0: f.spotY[`${s.x},${s.z}`] }) }
 const near2 = (a, x, z) => Math.abs(a[0] - x) <= 2 && Math.abs(a[2] - z) <= 2
