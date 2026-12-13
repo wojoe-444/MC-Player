@@ -162,9 +162,7 @@ class Navigator extends EventEmitter {
       mv.placeCost = 3
       mv.scafoldingBlocks = SCAFFOLD.map(n => reg.itemsByName[n] && reg.itemsByName[n].id).filter(id => id !== undefined)
       for (const b of reg.blocksArray) if (PROTECTED.test(b.name)) mv.blocksCantBreak.add(b.id)
-      const breakWeight = (b) => this.reach.breakWeight(b, mv)
-      breakWeight._worldDependent = true
-      mv.exclusionAreasBreak.push(breakWeight)
+      mv.exclusionAreasBreak.push(b => this.reach.breakWeight(b, mv))
       this._dig = { mv, handle }
     }
     this._dig.handle.index.rescan()
