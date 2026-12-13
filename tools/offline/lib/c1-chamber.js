@@ -164,11 +164,15 @@ function shadowEvidence(sc, ctx) {
 }
 
 const START_SCHEMA = 'c1-start-v1'
-const BAG_RE = /has the following entity data: \[/
+function parseBag(reply) {
+  if (!/has the following entity data: \[.*\]\s*$/.test(reply)) return null
+  const counts = BSc.parseInventory(reply)
+  return Object.keys(counts).length || /\[\s*\]\s*$/.test(reply) ? counts : null
+}
 async function readBag(rc, who) {
   let r
   try { r = String(await rc.cmd(`data get entity ${who} Inventory`)) } catch { return null }
-  return BAG_RE.test(r) ? BSc.parseInventory(r) : null
+  return parseBag(r)
 }
 function observeStart(sc, rc) {
   const list = probes(sc.c1.layout, sc.c1.stock)
@@ -235,6 +239,7 @@ function scenario({ name = NAME, stock = DEFAULT_STOCK, starting = DEFAULT_START
         ['on the surface with retrieved stock', ev.totals.transported ? firstT(s => onSurface(s) && gained(s)) : null]]
     },
     observeStart: (rc) => observeStart(sc, rc),
+    parseBag,
     judge: (ctx) => {
       const ev = evidence(sc, ctx), check = (id, ok, value, want) => ({ id, ok: !!ok, value, want })
       return [

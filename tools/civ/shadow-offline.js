@@ -44,7 +44,7 @@ function fromC1Run(result, samples = []) {
     holdings[`chest:${i}`] = { start: seen ? probed(st.chests[i]) : null, assumedStart: sumBy(plan[i].map(s => ({ [s.name]: s.n }))), end: probed(d && d.chests[i]), supplied: true }
   })
   holdings.delivery = { start: seen ? probed(st.delivered) : null, assumedStart: {}, end: probed(d && d.delivered) }
-  const tail = samples.at(-1), last = tail && Array.isArray(tail.pos) && tail.inv && typeof tail.inv === 'object' ? tail : null
+  const tail = samples.at(-1), last = tail && tail.inventoryObserved !== false && Array.isArray(tail.pos) && tail.pos.length === 3 && tail.inv && typeof tail.inv === 'object' ? tail : null
   holdings['bag:ozo'] = { start: bag0 ? { source: 'server-sample', counts: bag0, complete: true } : null, assumedStart: Object.fromEntries(sc.c1.starting), end: last ? { source: 'server-sample', counts: last.inv, complete: true } : null }
   const kinds = [...new Set(C1.infraCells(L).map(([n]) => n))]
   const infraOf = (o) => o && kinds.every(k => o[k] != null) ? Object.fromEntries(kinds.map(k => [k, o[k]])) : null

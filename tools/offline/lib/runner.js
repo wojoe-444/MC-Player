@@ -60,13 +60,15 @@ function startBot(botDir, env, offsets) {
 }
 function killTree(child) { try { if (child && child.pid && child.exitCode == null) { if (process.platform === 'win32') cp.execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-child.pid) } } catch { /* gone */ } }
 
-async function sampleOnce(rc, who = NAME) {
+async function sampleOnce(rc, who = NAME, parseBag) {
   const g = async (what) => { try { const r = await rc.cmd(`data get entity ${who} ${what}`); return /No entity|Found no/.test(r) ? null : r } catch { return null } }
   const pos = await g('Pos'); if (!pos) return null
   const [inv, hp, food, dm, dth] = [await g('Inventory'), await g('Health'), await g('foodLevel'), await rc.cmd('time query daytime').catch(() => ''), await rc.cmd(`scoreboard players get ${who} deaths`).catch(() => '')]
   const num = (s) => { const m = /(-?\d+(\.\d+)?)[fdb]?\s*$/.exec(String(s || '').trim()); return m ? +m[1] : null }
   const d = /has (\d+)/.exec(dth)
-  return { pos: BSc.parseNums(pos.replace(/^[^\[]*/, '')).map(v => +v.toFixed(2)), hp: num(hp), food: num(food), inv: inv ? BSc.parseInventory(inv) : {}, deaths: d ? +d[1] : 0, day: num(dm) }
+  const inventory = parseBag ? parseBag(inv) : (inv ? BSc.parseInventory(inv) : {})
+  return { pos: BSc.parseNums(pos.replace(/^[^\[]*/, '')).map(v => +v.toFixed(2)), hp: num(hp), food: num(food), inv: inventory || {},
+    ...(inventory === null ? { inventoryObserved: false } : {}), deaths: d ? +d[1] : 0, day: num(dm) }
 }
 
 async function waitLoaded(rc, pts, ms = 60000) {
@@ -366,7 +368,7 @@ async function runScenario(o) {
         for (const a of A) {
           const sample = timing?.sample(rc)
           let row = null
-          try { row = await sampleOnce(sample || rc, a.username) }
+          try { row = await sampleOnce(sample || rc, a.username, sc.parseBag) }
           catch (e) { if (/closed/.test(e.message)) throw e }
           finally { sample?.finish() }
           samplesBy[a.id].push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })

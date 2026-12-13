@@ -55,6 +55,7 @@ test('a probe that throws or answers nonsense is a missed read, never zero, and 
   assert.equal(ev.still, true)
   const thrown = mockRc(() => { throw new Error('gone') })
   assert.equal(await C1.readBag(thrown, 'OzoGo444'), null)
+  assert.equal(await C1.readBag(mockRc(() => 'OzoGo444 has the following entity data: [{'), 'OzoGo444'), null)
   assert.deepEqual(await C1.readBag(mockRc(() => 'OzoGo444 has the following entity data: []'), 'OzoGo444'), {})
 })
 
@@ -104,6 +105,7 @@ test('a mock C1 run writes the start observation: probes before the bot is spawn
       if (line.startsWith('data get entity')) {
         if (spawnedAt == null) return 'No entity was found'
         if (line.endsWith('Pos')) return `${who} has the following entity data: [` + L.start.slice(0, 3).map(n => n + 'd').join(', ') + ']'
+        if (line.endsWith('Inventory') && calls.slice(spawnedAt).includes('tick unfreeze')) throw Error('inventory unavailable')
         if (line.endsWith('Inventory')) return `${who} has the following entity data: [{count: 8, Slot: 0b, id: "minecraft:bread"}]`
       }
       return '20'
@@ -134,4 +136,8 @@ test('a mock C1 run writes the start observation: probes before the bot is spawn
   assert.equal(e.start.observed, true); assert.deepEqual(e.start.problems, [])
   assert.equal(e.holdings['chest:0'].start.counts.oak_log, 5); assert.deepEqual(e.holdings['bag:ozo'].start.counts, { bread: 8 })
   assert.equal(e.infrastructure.start.counts.chest, 4)
+  const tail = SO.readRun(path.join(root, 'runs', r.id)).samples.at(-1)
+  assert.equal(tail.pos.length, 3)
+  assert.equal(tail.inventoryObserved, false)
+  assert.equal(e.holdings['bag:ozo'].end, null)
 })
