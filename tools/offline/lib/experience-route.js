@@ -281,7 +281,7 @@ async function shutdown(srv, monitor) {
   verifyStop(child, srv.log())
 }
 
-async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan, launch = S.start, onConnect, run = play, guardMs = 30000,
+async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan, launch = S.start, onConnect, run = play, guardMs = 30000, traceDrainMs,
   prepare = install, check = () => {}, verify = bot => K.buildDigest(bot).digest, difficulty = 'peaceful', worldSeed = ctx.course?.seed ?? seed } = {}) {
   const { bedDir, build, modules, java, jar } = ctx
   checked(await preflight({ bedDir }))
@@ -319,7 +319,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
   }
   const timer = setInterval(poll, guardMs)
   const timeout = setTimeout(() => monitor.abort(new Error('session deadline')), sessionMs)
-  let srv, installed, result
+  let srv, installed, result, playError, combinedError
   try {
     monitor.check()
     if (ctx.detour) {
@@ -340,6 +340,9 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
     monitor.check()
     result = await run(srv.rcon, installed, ctx, spec, monitor)
     monitor.check()
+  } catch (e) {
+    playError = e
+    throw e
   } finally {
     try {
       // Keep accepting IPC until the walker closes, including on failed play.
@@ -347,10 +350,18 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
         await monitor.bot?.dispose()
       } finally {
         monitor.timing?.flush()
-        try { await monitor.writer?.close() } catch (e) { monitor.abort(e) }
+        try { await monitor.writer?.close(traceDrainMs) } catch (e) {
+          const prior = ctx.failure || playError
+          if (prior && prior !== e) {
+            combinedError = new AggregateError([prior, e], prior.message + ' / ' + e.message)
+            ctx.failure = combinedError
+          }
+          monitor.abort(e)
+        }
       }
       if (srv && result) await shutdown(srv, monitor)
       else if (srv) { srv.rcon.close(); await srv.stop() }
+      if (combinedError) throw combinedError
     } finally {
       await monitor.server?.dispose()
       clearInterval(timer)
