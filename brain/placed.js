@@ -28,28 +28,65 @@ function attach(bot, log = () => {}) {
   if (bot._placed && bot._placed.v === 1) return bot._placed
   if (bot._placed && bot._placed.dispose) try { bot._placed.dispose() } catch {}
   const me = () => bot.username
-  let world = 'unknown', map = new Map(), adds = new Map(), dels = new Set(), dirty = false, saveT = null
+  let world = 'unknown', map = new Map(), saveT = null, stopped = false
+  // Each world keeps its own last edit per position (null means deletion).
+  const pending = new Map()
+  let refreshNeeded = false
   const worldKey = () => { const sp = bot.spawnPoint; return sp ? `spawn ${Math.floor(sp.x)},${Math.floor(sp.z)}` : 'unknown' }
   function read() {
-    try {
-      const raw = fs.readFileSync(FILE, 'utf8')
-      return { all: JSON.parse(raw), raw }
-    } catch { return { all: { worlds: {} } } }
+    let raw
+    try { raw = fs.readFileSync(FILE, 'utf8') } catch (e) {
+      if (e.code === 'ENOENT') return { all: { worlds: {} } }
+      throw e
+    }
+    const all = JSON.parse(raw)
+    const object = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+    if (!object(all) || !object(all.worlds) || !Object.values(all.worlds).every(object)) {
+      throw new Error('invalid placement worlds')
+    }
+    return { all, raw }
   }
-  function load() {
-    world = worldKey()
-    const { all } = read(), w = (all.worlds || {})[world] || {}
+  function merge(w, edits) {
+    for (const [key, rec] of edits) {
+      if (rec === null) delete w[key]
+      else w[key] = rec
+    }
+  }
+  function load(next = worldKey()) {
+    let w
+    try {
+      w = read().all.worlds[next] || {}
+      refreshNeeded = false
+    } catch (e) {
+      // A read can fail before the first placement. Retry even if no edits follow.
+      refreshNeeded = true
+      later()
+      saveT?.unref?.()
+      log('placed log load: ' + e.message)
+      if (world === next) return
+      w = {}
+    }
+    world = next
+    if (pending.has(world)) merge(w, pending.get(world))
     map = new Map(Object.entries(w))
   }
+  function later() {
+    if (!stopped && !saveT) saveT = setTimeout(save, 5000)
+  }
   function save() {
+    if (saveT) clearTimeout(saveT)
     saveT = null
-    if (!dirty) return
+    if (!pending.size) {
+      if (refreshNeeded && !stopped) load(world)
+      return
+    }
     try {
-      const { all, raw } = read(); all.worlds = all.worlds || {}
-      const w = all.worlds[world] || {}
-      for (const [key, rec] of adds) w[key] = rec
-      for (const key of dels) delete w[key]
-      all.worlds[world] = w
+      const { all, raw } = read()
+      for (const [id, edits] of pending) {
+        const w = all.worlds[id] || {}
+        merge(w, edits)
+        all.worlds[id] = w
+      }
       // Even a place-then-break can delete a peer's record. Compare only after
       // merging a fresh read, and adopt the peer's other changes either way.
       const next = JSON.stringify(all)
@@ -58,16 +95,26 @@ function attach(bot, log = () => {}) {
         const tmp = FILE + '.' + me() + '.tmp'
         fs.writeFileSync(tmp, next); safeRename(tmp, FILE)
       }
-      map = new Map(Object.entries(w)); adds.clear(); dels.clear(); dirty = false
-    } catch (e) { log('placed log save: ' + e.message) }
+      map = new Map(Object.entries(all.worlds[world] || {}))
+      refreshNeeded = false
+      pending.clear()
+    } catch (e) {
+      log('placed log save: ' + e.message)
+      later()
+      saveT?.unref?.()
+    }
   }
-  const later = () => { dirty = true; if (!saveT) saveT = setTimeout(save, 5000) }
+  function edit(key, rec) {
+    if (!pending.has(world)) pending.set(world, new Map())
+    pending.get(world).set(key, rec)
+    later()
+  }
   function add(p, name, by) {
     if (NOT_BUILDS.test(name)) return
     const rec = [name, by, Date.now()], key = k(p)
-    map.set(key, rec); adds.set(key, rec); dels.delete(key); later()
+    map.set(key, rec); edit(key, rec)
   }
-  function drop(key) { if (!map.has(key)) return; map.delete(key); adds.delete(key); dels.add(key); later() }
+  function drop(key) { if (map.delete(key)) edit(key, null) }
 
   // who swung an arm lately (other players; bots log their own placements)
   const swings = new Map()
@@ -88,9 +135,17 @@ function attach(bot, log = () => {}) {
       }
     } catch {}
   }
-  const onSpawn = () => { try { save(); load() } catch {} }
+  const onSpawn = () => { save(); load() }
+  function dispose() {
+    stopped = true
+    bot.removeListener('entitySwingArm', onSwing); bot.removeListener('blockPlaced', onPlaced)
+    bot.removeListener('blockUpdate', onUpdate); bot.removeListener('spawn', onSpawn)
+    bot.removeListener('end', dispose)
+    save()
+  }
   bot.on('entitySwingArm', onSwing); bot.on('blockPlaced', onPlaced); bot.on('blockUpdate', onUpdate); bot.on('spawn', onSpawn)
-  try { load() } catch {}
+  bot.on('end', dispose)
+  load()
 
   const api = {
     v: 1,
@@ -100,7 +155,7 @@ function attach(bot, log = () => {}) {
     byWho: () => { const n = {}; for (const r of map.values()) n[r[1]] = (n[r[1]] || 0) + 1; return n },
     near: (p, r = 8) => { const out = []; for (const [key, rec] of map) { const [x, y, z] = key.split(',').map(Number); if (Math.abs(x - p.x) <= r && Math.abs(y - p.y) <= r && Math.abs(z - p.z) <= r) out.push({ x, y, z, name: rec[0], by: rec[1] }) } return out },
     save,
-    dispose: () => { bot.removeListener('entitySwingArm', onSwing); bot.removeListener('blockPlaced', onPlaced); bot.removeListener('blockUpdate', onUpdate); bot.removeListener('spawn', onSpawn); save() },
+    dispose,
   }
   bot._placed = api
   return api
