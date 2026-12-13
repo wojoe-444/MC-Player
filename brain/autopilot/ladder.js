@@ -327,16 +327,24 @@ module.exports = function ladder(bot, S, goals, v, log) {
     if (!drop && bot.entity.position.y >= sh.entry[1] &&
         !await surface(sh, Math.min(end, Date.now() + 2500), false, ctx)) return
     let best = bot.entity.position.y, since = Date.now(), pulses = 0
+    let lowest = best, correctionLow = best
     while (Date.now() < end && L.inColumn(sh)) {
       if (!freeToMove(ctx)) return
       const p = bot.entity.position
       if (drop ? Math.floor(p.y) <= target : p.y <= target + 0.1) break
+      if (!drop) lowest = Math.min(lowest, p.y)
       if (best - p.y >= 0.2) { best = p.y; since = Date.now() }
       if (Date.now() - since >= 500) {
         const below = v(x, Math.floor(p.y) - 1, z)
         const clear = () => {
           const b = S.block(below)
           return b && (drop ? S.isAir(b) && safeLanding(below) : b.name === 'ladder' && !liquidNear(below))
+        }
+        if (!drop) {
+          // Renew only for four new blocks since the last attempt. A bounce
+          // can't raise the baseline, even if we correct at the top of it.
+          if (correctionLow - lowest >= 4) pulses = 0
+          correctionLow = lowest
         }
         if (++pulses > 3 || !clear()) break
         const aim = v(x + 0.5 - dx * 0.1, p.y + 1.6, z + 0.5 - dz * 0.1)
