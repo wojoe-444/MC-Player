@@ -88,3 +88,30 @@ calls (look, near, near). In a single-turn control the third call reached
 the chest and recovered the coal. Removing that retry would lose a real
 recovery path in the model. No production change or timing claim follows
 from these counts.
+
+## Timber for the last shipment
+
+With the chest empty, reveal a four-log oak 22 blocks from home when
+the eighth pair of raw iron arrives. Turn 22 ran ordinary wood-stock.
+One trip to the trunk and one walk back delivered all 16 on turn 23.
+There was no extra trip to remove on the successful path.
+
+Blocking only the first return exposed a fuel loss. The walk failed
+before the table was used, but its iron-smelt failure count suppressed
+the plank recipe on turn 25. Both versions delivered 16 on that turn.
+The old run left two logs. The new run left three logs and two planks.
+The next iron-smelt run may use the existing recipe if the only failure
+was that walk on the same trip. It consumes the exception even if it
+fails again. The cooldown, hold, table checks and smelt budget still apply.
+
+One protected upper log refused the whole tree, including after the
+scouting walk. Missing drops produced four cuts and no fuel. Both runs
+kept two raw and 14 credited through turn 32. Cancellation at pickup
+propagated with the same cargo. With every return blocked, three failed
+iron-smelt turns ended the mission. Both raw and all four logs stayed in
+the bag. The replay stops there because the old trip is no longer active.
+
+The serial offline tests use the picker, surface scan, group protections,
+chopper, mine decisions and delivery code. Sight, movement, block removal,
+drop collection, inventory transactions and time are simulated. Lighting
+is on cooldown. These counts give no live timing or pathfinding estimate.

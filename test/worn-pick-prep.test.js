@@ -431,7 +431,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
         bot.entity.position = home.offset(3, 0, 0)
         return
       }
-      if (cycles.chest !== 'stocked') throw Object.assign(Error('blocked'), { name: 'NoPath' })
+      if (!['stocked', 'empty'].includes(cycles.chest)) throw Object.assign(Error('blocked'), { name: 'NoPath' })
     }
     S.goto = async (goal, opts) => {
       if (!goal.pos?.equals?.(cp) && !(goal.x === cp.x && goal.y === cp.y && goal.z === cp.z)) return walk(goal, opts)
@@ -441,8 +441,8 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     bot.blockAt = p => p.equals(cp) ? { name: 'chest', position: p } : blockAt(p)
     bot.findBlocks = ({ matching }) => matching.includes?.(registry.blocksByName.chest.id) ? [cp] : []
     costs.opens = costs.taken = 0
-    // One coal persists across opens. Only closing the window updates the bag.
-    let stock = 1
+    // Any coal persists across opens. Only closing the window updates the bag.
+    let stock = cycles.chest === 'empty' ? 0 : 1
     bot.openContainer = async b => {
       assert.equal(b.name, 'chest')
       costs.opens++
@@ -488,8 +488,9 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     b.position = p
     return b
   }
-  S.seen = re => {
-    if (bot.entity.position.y !== 40) return []
+  const surfaceSeen = S.seen
+  S.seen = (re, opts) => {
+    if (bot.entity.position.y !== 40) return cycles?.timber ? surfaceSeen(re, opts) : []
     const visible = ores.slice(mined)
     if (seam) {
       visible.push(seam)
@@ -537,11 +538,18 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     }
   })
   const trip = G.ironRoute.trip()
+  if (cycles?.timber) timberFixture(r, costs, home, cycles.timber)
   const steps = []
   for (let i = 0; i < (cycles?.turns ?? (cycles ? 32 : 4)) && trip.delivered < (cycles ? 16 : 1); i++) {
     const before = trip.delivered
+    if (cycles?.timber === 'cancel' && i === 21) {
+      await assert.rejects(G.step(), { name: 'AbortError' })
+      steps.push(G.lastStep)
+      break
+    }
     await G.step()
     steps.push(G.lastStep)
+    if (cycles?.timber && !G.ironRoute.trip()) break
     if (cycles && trip.delivered > before) {
       assert.equal(G.lastStep, 'iron-smelt')
       assert.equal(trip.delivered - before, 2)
@@ -730,4 +738,121 @@ test('the second near attempt can recover a distant chest on the first restock',
   assert.equal(costs.approaches, 3)
   assert.equal(costs.opens, 1)
   assert.equal(S.count('coal'), 4)
+})
+
+function timberFixture({ S, G, add }, costs, home, mode) {
+  const { bot } = S
+  const Block = require('prismarine-block')(version)
+  const base = new Vec3(22, 64, 0)
+  const logs = Array.from({ length: 4 }, (_, i) => base.offset(0, i, 0))
+  // Reveal the tree only for the final shipment, after the initial fuel has run out.
+  const available = () => G.ironRoute.trip()?.delivered === 14 && S.count('raw_iron') === 2
+  const { blockAt, findBlocks } = bot
+  bot.blockAt = p => {
+    if (p.x < 18) return blockAt(p)
+    const name = available() && logs.some(q => q.equals(p)) ? 'oak_log' : p.y === 63 ? 'dirt' : 'air'
+    const b = Block.fromStateId(registry.blocksByName[name].defaultState, 0)
+    b.position = p
+    return b
+  }
+  bot.findBlocks = opts => available() && opts.matching.includes?.(registry.blocksByName.oak_log.id)
+    ? logs.slice() : findBlocks(opts)
+  if (mode === 'refused') S.noDigAt = p => p.equals?.(base.offset(0, 2, 0))
+  const { goto, digBlock, tableNear, ensureFurnace } = S
+  S.ensureFurnace = async () => { assert.ok(G.ironRoute.atHome()); return ensureFurnace() }
+  S.tableNear = () => G.ironRoute.atHome() ? tableNear() : null
+  G.state.lightAt = Date.now() + 3600000
+  costs.moves = []
+  S.goto = async (goal, opts) => {
+    if (goal.x === base.x) {
+      assert.equal(opts.dig, false)
+      assert.equal(opts.escalate, false)
+      assert.equal(S.fuelPlan(1), null)
+      costs.moves.push('tree')
+      bot.entity.position = home.offset(21, 0, 0)
+    } else if (goal.x === 0 && bot.entity.position.x > 18) {
+      if (G.lastStep === 'iron-smelt') {
+        assert.equal(opts.dig, false)
+        assert.equal(opts.escalate, false)
+        assert.ok(opts.ms <= 90000 && opts.ms === opts.maxMs)
+      }
+      costs.moves.push('home')
+      if (mode === 'blocked' || (mode === 'retry' && costs.moves.length === 2)) return { ok: false }
+      bot.entity.position = home
+    } else return goto(goal, opts)
+    return { ok: true }
+  }
+  let drops = 0
+  costs.cuts = 0
+  S.digBlock = async b => {
+    if (b.name !== 'oak_log') return digBlock(b)
+    assert.ok(S.inReach(b))
+    const index = logs.findIndex(q => q.equals(b.position))
+    assert.ok(index >= 0)
+    logs.splice(index, 1)
+    costs.cuts++
+    drops++
+    return true
+  }
+  S.pickup = async () => {
+    if (!drops) return
+    if (mode === 'cancel') throw Object.assign(Error('cancelled'), { name: 'AbortError' })
+    if (mode !== 'missing') add('oak_log', drops)
+    drops = 0
+  }
+}
+
+for (const timber of ['legal', 'retry', 'refused', 'missing', 'blocked', 'cancel']) {
+  test('last iron shipment with distant timber: ' + timber, async t => {
+    const { steps, trip, S, costs, G } = await delivery(t, {
+      cycles: { logs: 2, coal: 3, shield: true, chest: 'empty', timber }
+    })
+    assert.deepEqual(steps.slice(20, 22), ['iron', 'wood-stock'])
+    assert.equal(costs.opens, 1)
+    assert.equal(costs.taken, 0)
+    assert.equal(costs.cuts, timber === 'refused' ? 0 : 4)
+    const done = timber === 'legal' || timber === 'retry'
+    assert.equal(trip.delivered, done ? 16 : 14)
+    assert.equal(G.state.dayStat.ingots, trip.delivered)
+    assert.equal(S.count('iron_ingot'), trip.delivered - 3)
+    assert.equal(trip.cargo, done ? 0 : 2)
+    assert.equal(S.count('raw_iron'), trip.cargo)
+    if (done) {
+      assert.deepEqual(steps.slice(22), timber === 'legal' ? ['iron-smelt'] : ['iron-smelt', 'mission-hold', 'iron-smelt'])
+      assert.deepEqual(costs.moves, timber === 'legal' ? ['tree', 'home'] : ['tree', 'home', 'home'])
+      assert.ok(G.ironRoute.atHome())
+      assert.equal(S.logs(), 3)
+      assert.equal(S.planks(), 2)
+    } else if (timber === 'blocked') {
+      assert.equal(steps.slice(22).filter(id => id === 'iron-smelt').length, 3)
+      assert.equal(G.ironRoute.trip(), undefined)
+      assert.equal(S.logs(), 4)
+      assert.equal(G.ironRoute.atHome(), false)
+    } else {
+      assert.equal(G.ironRoute.trip(), trip)
+      assert.equal(steps.slice(22).includes('iron-smelt'), false)
+      assert.equal(S.logs(), 0)
+      assert.deepEqual(costs.moves, timber === 'cancel' ? ['tree'] : ['tree', 'home'])
+    }
+  })
+}
+
+test('a missed walk allows only one plank attempt after returning', async t => {
+  const { S, G, costs, trip, loads } = logDelivery(t)
+  const smelt = G.steps.find(s => s.id === 'iron-smelt')
+  S.bot.entity.position = new Vec3(21, 64, 0)
+  assert.equal(await smelt.run(), false)
+  assert.equal(costs.crafts, 0)
+  S.bot.entity.position = new Vec3(0, 64, 0)
+  S.bot.craft = async () => {} // no planks arrived
+  G.fails['iron-smelt'] = 1
+  assert.equal(await smelt.run(), false)
+  assert.equal(costs.crafts, 1)
+  assert.deepEqual(loads, [])
+  G.fails['iron-smelt'] = 2
+  assert.equal(await smelt.run(), false)
+  assert.equal(costs.crafts, 1)
+  assert.deepEqual(loads, [3])
+  assert.equal(trip.cargo, 6)
+  assert.equal(trip.delivered, 0)
 })
