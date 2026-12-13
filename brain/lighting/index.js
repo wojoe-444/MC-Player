@@ -4,6 +4,7 @@
 //     below config.placeBelow, walks next to a plain floor there, checks it can see it and puts a torch on it;
 //   - "light up" does the same on request. Mining uses the same placer (torches.js) inside its hallways.
 const fs = require('fs')
+const { randomUUID } = require('crypto')
 const { Vec3 } = require('vec3')
 const createTorches = require('./torches')
 const baseConfig = require('./config.json')
@@ -33,10 +34,56 @@ function register(api) {
   const overworld = () => String((bot.game && bot.game.dimension) || 'overworld').replace('minecraft:', '') === 'overworld'
   const blockAt = (p) => { try { return bot.blockAt(p) || null } catch { return null } }
 
-  function save() {
+  // One deferred snapshot and at most one write. A save requested during I/O
+  // just flags a follow-up, which will serialize the latest map.
+  let scheduled = null, writing = false, pending = false, stopped = false
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  function snapshot() {
     state.routes = [...routes.entries()].map(([k, v]) => { const [x, y, z] = k.split(',').map(Number); return [x, y, z, v.n, v.last] })
-    try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(state)); fs.renameSync(tmp, file) } catch (e) { log('state save failed: ' + e.message) }
-    dirty = false; lastSave = api.now()
+    return JSON.stringify(state)
+  }
+  function save() {
+    if (stopped) return
+    dirty = true
+    if (writing) { pending = true; return }
+    if (!scheduled) scheduled = setImmediate(flush)
+  }
+  async function flush() {
+    scheduled = null
+    writing = true
+    dirty = false
+    let published = false
+    try {
+      await fs.promises.writeFile(tmp, snapshot())
+      // Reload calls stop synchronously and immediately re-reads the file.
+      // Never leave a rename in flight across that boundary.
+      if (!stopped) {
+        fs.renameSync(tmp, file)
+        published = true
+        lastSave = api.now()
+      }
+    } catch (e) {
+      dirty = true
+      lastSave = -Infinity // retry on the next accepted sample, even after a forced save
+      if (!stopped) log('state save failed: ' + e.message)
+    } finally {
+      if (!published) await fs.promises.unlink(tmp).catch(() => {})
+      writing = false
+      if (pending) { pending = false; save() }
+    }
+  }
+  function stop() {
+    if (stopped) return
+    stopped = true
+    bot.removeListener('move', onMove)
+    if (scheduled) clearImmediate(scheduled)
+    if (!dirty && !writing) return
+    // The old async write may still own tmp. Give the final snapshot its own file.
+    const final = file + '.tmp'
+    try {
+      fs.writeFileSync(final, snapshot())
+      fs.renameSync(final, file)
+    } catch (e) { log('state save failed: ' + e.message) }
   }
 
   // ---------- routes the bot really uses ----------
@@ -157,7 +204,7 @@ function register(api) {
 
   return {
     name: 'lighting',
-    stop() { bot.removeListener('move', onMove); if (dirty) save() },
+    stop,
     status: () => ({ running, routeCells: routes.size, placed: state.placed.length, torches: torches.count(), enabled: scheduler.isEnabled('lighting'), last }),
     torches, darkSpots, run, state, routes
   }

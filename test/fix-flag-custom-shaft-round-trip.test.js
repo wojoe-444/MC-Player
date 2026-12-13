@@ -253,6 +253,142 @@ test('shipment fuel interruption after loading leaves no receipt on checkpoint r
   assert.equal(loads.length, 1)
 })
 
+// Characterize the shared-station risk. The window closes on abort, but its
+// contents and burning coal survive. Only advance the loaded furnace explicitly.
+function persistentFurnace({ bot, skills, bag, clock }) {
+  const f = { input: null, output: null, fuel: null, opens: 0, closes: 0, accessible: true }
+  let heat = 0, progress = 0
+  function take(slot) {
+    const stack = f[slot]
+    bag[stack.name] = (bag[stack.name] || 0) + stack.count
+    f[slot] = null
+  }
+  function put(slot, id, count) {
+    const name = skills.mcData.items[id].name
+    if (bag[name] < count || (f[slot] && f[slot].name !== name)) throw new Error('invalid transfer')
+    bag[name] -= count
+    f[slot] = { name, count: (f[slot]?.count || 0) + count }
+  }
+  bot.openFurnace = async () => {
+    f.opens++
+    if (!f.accessible) throw new Error('out of reach')
+    return {
+      inputItem: () => f.input, outputItem: () => f.output, fuelItem: () => f.fuel,
+      takeInput: () => take('input'), takeOutput: () => take('output'), takeFuel: () => take('fuel'),
+      putInput: (id, meta, n) => put('input', id, n), putFuel: (id, meta, n) => put('fuel', id, n),
+      close() { f.closes++ }
+    }
+  }
+  skills.wait = async ms => {
+    clock.now += ms
+    for (let elapsed = 0; elapsed < ms; elapsed += 1000) {
+      if (!heat && f.input && f.fuel?.name === 'coal') {
+        heat = 80
+        if (!--f.fuel.count) f.fuel = null
+      }
+      if (!heat) continue
+      heat--
+      if (f.input?.name !== 'raw_iron' || ++progress < 10) continue
+      progress = 0
+      if (!--f.input.count) f.input = null
+      f.output = { name: 'iron_ingot', count: (f.output?.count || 0) + 1 }
+    }
+  }
+  return f
+}
+
+function reloadShipment({ G, S, api }) {
+  G.mission.dispose()
+  api.pid = (api.pid ?? process.pid) + 1
+  G.mission = require('../brain/autopilot/missions')(G, S, api, () => {})
+  G.mission.optIn(true)
+  G.mission.init()
+  assert.ok(G.mission.lastRevalidation.restart)
+  return G.mission.shipment()
+}
+
+async function interruptedLoad(t) {
+  const r = await deliveryRig(t, { coal: 1 })
+  const { skills, smelt, G, bag, clock } = r
+  const f = persistentFurnace(r)
+  const tick = skills.wait, start = clock.now
+  skills.wait = async ms => {
+    await tick(ms)
+    if (clock.now - start >= 20000) throw Object.assign(new Error('preempted'), { name: 'AbortError' })
+  }
+  await assert.rejects(smelt.run(), /preempted/)
+  skills.wait = tick
+  G.mission.stepEnded('iron-smelt', 'aborted', 20000)
+  assert.deepEqual([f.opens, f.closes, f.input.count, f.output.count, f.fuel], [1, 1, 2, 2, null])
+  assert.deepEqual([bag.raw_iron, bag.iron_ingot, bag.coal], [2, 16, 0])
+  return { ...r, f }
+}
+
+test('interrupted shipment waits for fuel then mines again despite four finished ingots', async t => {
+  const r = await interruptedLoad(t)
+  const { f, bag, iron, smelt, skills, G, bot } = r
+  const trip = reloadShipment(r)
+  assert.deepEqual([trip.stage, trip.cargo, trip.delivered], ['deliver', 4, 0])
+  await skills.wait(20000)
+  assert.equal(f.input, null)
+  assert.equal(f.output.count, 4)
+  assert.equal(smelt.need(), false)
+  assert.equal(iron.need(), false)
+  assert.ok(G.ironRoute.needsWood())
+  bag.coal = 1
+  assert.ok(smelt.need())
+  assert.equal(await smelt.run(), false)
+  assert.deepEqual([trip.stage, trip.cargo, trip.delivered, f.opens], ['prepare', 0, 0, 1])
+  assert.ok(iron.need())
+  // Simulate the descent to the registered bottom as on the first trip.
+  bot.entity.position = new Vec3(0.5, 55, 0.5)
+  assert.ok(await iron.run(), G.stepWhy)
+  assert.deepEqual([trip.cargo, bag.raw_iron, f.output.count], [4, 6, 4])
+  f.accessible = false
+  assert.equal(await smelt.run(), false)
+  assert.deepEqual([f.opens, f.output.count, bag.coal, trip.delivered], [2, 4, 1, 0])
+  f.accessible = true
+  const start = r.clock.now
+  assert.ok(await smelt.run())
+  assert.equal(r.clock.now - start, 40000)
+  assert.deepEqual([bag.raw_iron, bag.iron_ingot, trip.delivered, trip.cargo], [2, 24, 4, 0])
+  assert.equal(reloadShipment(r), undefined)
+  assert.equal(G.mission.status().history.at(-1).status, 'done')
+})
+
+test('cancelled shipment leaves partial output and input in place across restart', async t => {
+  const r = await interruptedLoad(t)
+  assert.ok(r.G.mission.abort())
+  assert.equal(reloadShipment(r), undefined)
+  assert.equal(r.G.mission.status().history.at(-1).status, 'abandoned')
+  assert.deepEqual([r.f.opens, r.f.input.count, r.f.output.count, r.bag.iron_ingot], [1, 2, 2, 16])
+})
+
+test('shipment cannot distinguish another identical partial load from its own', async t => {
+  const r = await deliveryRig(t, { coal: 1 })
+  const f = persistentFurnace(r)
+  f.input = { name: 'raw_iron', count: 2 }
+  f.output = { name: 'iron_ingot', count: 2 }
+  assert.ok(await r.smelt.run())
+  // Two old ingots are swept up, four cook, and two leftover ores return
+  // to the bag. Net raw loss limits the receipt despite six ingots gained.
+  assert.deepEqual([r.bag.raw_iron, r.bag.iron_ingot], [4, 22])
+  assert.deepEqual([r.trip.delivered, r.trip.cargo], [2, 2])
+  assert.deepEqual([f.input, f.output], [null, null])
+})
+
+test('ordinary shipment clears unrelated station stacks with no ownership check', async t => {
+  const r = await deliveryRig(t, { coal: 1 })
+  const f = persistentFurnace(r)
+  f.input = { name: 'raw_copper', count: 2 }
+  f.output = { name: 'copper_ingot', count: 3 }
+  f.fuel = { name: 'charcoal', count: 1 }
+  assert.ok(await r.smelt.run())
+  const { bag, trip } = r
+  assert.deepEqual([bag.raw_copper, bag.copper_ingot, bag.charcoal], [2, 3, 1])
+  assert.deepEqual([bag.raw_iron, bag.iron_ingot, trip.delivered], [2, 20, 4])
+})
+
 test('shipment fuel batch requires both raw loss and ingot gain at home', async t => {
   const { trip, smelt, S, bot, bag } = await deliveryRig(t, { ...spareTools, coal: 1 })
   for (const [raw, ingots, away] of [[6, 20, false], [2, 16, false], [2, 20, true]]) {

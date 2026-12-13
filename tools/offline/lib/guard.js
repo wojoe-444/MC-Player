@@ -28,7 +28,8 @@ const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
 //     When connections cannot be read, a join.js older than JOIN_LIVE_SEC counts (when in doubt, up).
 const JOIN_LIVE_SEC = 120
 function classify(processes, { bedDir = '' } = {}) {
-  const mine = norm(bedDir), reasons = []
+  // Require a path separator so a sibling like bed-live cannot be ignored.
+  const mine = bedDir ? norm(bedDir).replace(/\\$/, '') + '\\' : '', reasons = []
   for (const p of processes || []) {
     const name = String(p.name || '').toLowerCase(), cmd = String(p.cmd || ''), lc = norm(cmd)
     if (/^javaw?(\.exe)?$/.test(name)) {
@@ -46,6 +47,10 @@ function classify(processes, { bedDir = '' } = {}) {
 
 // -> [{ pid, name, cmd }], or null when the list could not be read (treated as "up": when in doubt, stay out of the way)
 function listProcesses(onFailure) {
+  return readProcesses(onFailure)
+}
+
+function readProcesses(onFailure, bedDir) {
   const started = process.hrtime.bigint()
   function failed(r, kind = 'exit') {
     // The runner persists the reason. Never include command lines, stderr or exception text.
@@ -62,7 +67,14 @@ function listProcesses(onFailure) {
     if (r.error || r.status !== 0) return failed(r)
     return r.stdout.split('\n').filter(Boolean).map(l => { const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); return m ? { pid: +m[1], name: path.basename(m[2]), cmd: m[3] } : null }).filter(Boolean)
   }
-  const ps = "Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' or Name='java.exe' or Name='node.exe'\" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js') { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress"
+  // Only worldUp knows which rows classify will ignore. Match the same
+  // directory boundary. Restrict folding to ASCII so that
+  // PowerShell and JS agree, and never interpolate arbitrary paths as code.
+  const mine = typeof bedDir === 'string' ? bedDir.replace(/\//g, '\\') : ''
+  const outside = /^[A-Za-z]:\\[A-Za-z0-9_. \\-]+$/.test(mine)
+    ? ` -and ($_.CommandLine -cmatch '[^ -~]' -or -not $_.CommandLine.Replace('/', '\\').ToLowerInvariant().Contains('${norm(mine).replace(/\\$/, '')}\\'))`
+    : ''
+  const ps = `Get-CimInstance Win32_Process -Filter "Name='javaw.exe' or Name='java.exe' or Name='node.exe'" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js'${outside}) { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress`
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
   if (r.error || r.status !== 0) return failed(r)
   const txt = String(r.stdout || '').trim()
@@ -78,7 +90,7 @@ function listProcesses(onFailure) {
 
 function worldUp({ bedDir, list = listProcesses } = {}) {
   let detail = ''
-  const procs = list === listProcesses ? listProcesses(info => { detail = ' (' + info + ')' }) : list()
+  const procs = list === listProcesses ? readProcesses(info => { detail = ' (' + info + ')' }, bedDir) : list()
   if (!procs) return { up: true, reasons: ['could not read the process list' + detail] }
   return classify(procs, { bedDir })
 }
