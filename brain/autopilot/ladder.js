@@ -167,6 +167,20 @@ module.exports = function ladder(bot, S, goals, v, log) {
     if (L.inColumn(sh)) return true
     const y = Math.floor(bot.entity.position.y), col = v(sh.entry[0], y, sh.entry[2]), w = sh.wall || [1, 0]
     if (y >= sh.entry[1] || y < sh.bottom[1]) return false
+    const ctx = movementContext()
+    let replaced = false
+    const onGoal = goal => { if (goal) replaced = true }
+    const displaced = () => replaced || movementContext() !== ctx || bot.pathfinder?.goal || bot._ap?.api?.nav?.nav?.current
+    const checkpoint = () => {
+      // A successor may already own the keys. Don't run its deadline check or let
+      // the caller mistake preemption for an ordinary failed side and retry.
+      if (displaced()) throw Object.assign(new Error('ladder entry interrupted'), { name: 'AbortError' })
+      S.check?.()
+    }
+    const rethrowCancellation = e => {
+      if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || S.isAbort?.(e)) throw e
+    }
+    checkpoint()
     const me = bot.entity.position
     const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => dx !== w[0] || dz !== w[1]).map(([dx, dz]) => col.offset(dx, 0, dz))
       .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
@@ -174,7 +188,8 @@ module.exports = function ladder(bot, S, goals, v, log) {
     // too far from the shaft to work a side cell: tunnel across at this level to within reach of it first (a level walk is the safe way to
     // the ladder; Smeo444 05:15 was 8 blocks off at y59 and the climb was skipped)
     if (sides.every(c => S.dist(c.offset(0.5, 0.5, 0.5)) > 4.5) && S.dist(col.offset(0.5, 0.5, 0.5)) < 24) {
-      await S.goto(new goals.GoalNear(col.x, col.y, col.z, 2), { dig: true, ms: 45000, escalate: false }).catch(() => {})
+      await S.goto(new goals.GoalNear(col.x, col.y, col.z, 2), { dig: true, ms: 45000, escalate: false }).catch(rethrowCancellation)
+      checkpoint()
       if (Math.abs(bot.entity.position.y - y) > 1.5) return false
     }
     // Partition once in distance order. Only the first open side can be
@@ -187,13 +202,40 @@ module.exports = function ladder(bot, S, goals, v, log) {
     for (const n of [...ready, ...blocked]) {
       if (n !== ready[0] && !open(n)) {
         if (S.dist(n.offset(0.5, 0.5, 0.5)) > 4.5 || !solid(n.offset(0, -1, 0))) continue
-        if ((await S.clearCell(n)) !== 'ok' || (await S.clearCell(n.offset(0, 1, 0))) !== 'ok') continue
+        const feet = await S.clearCell(n)
+        checkpoint()
+        if (feet !== 'ok') continue
+        const head = await S.clearCell(n.offset(0, 1, 0))
+        checkpoint()
+        if (head !== 'ok') continue
       }
       const fl = bot.entity.position.floored()
-      if (!(fl.x === n.x && fl.z === n.z)) await S.goto(new goals.GoalBlock(n.x, n.y, n.z), { dig: false, ms: 20000, escalate: false }).catch(() => {})
+      if (!(fl.x === n.x && fl.z === n.z)) {
+        await S.goto(new goals.GoalBlock(n.x, n.y, n.z), { dig: false, ms: 20000, escalate: false }).catch(rethrowCancellation)
+        checkpoint()
+      }
       const f2 = bot.entity.position.floored(); if (!(f2.x === n.x && f2.z === n.z) && S.dist(n.offset(0.5, 0, 0.5)) > 1.2) continue
       const t0 = Date.now()
-      try { while (Date.now() - t0 < 2500 && !L.inColumn(sh)) { await bot.lookAt(col.offset(0.5, 1.6, 0.5), true); bot.setControlState('forward', true); await sleep(50) } } catch {} finally { bot.setControlState('forward', false) }
+      let pressed = false
+      // A short-lived safety goal can finish before lookAt resumes.
+      bot.on?.('goal_updated', onGoal)
+      try {
+        while (Date.now() - t0 < 2500 && !L.inColumn(sh)) {
+          try { await bot.lookAt(col.offset(0.5, 1.6, 0.5), true) } catch (e) {
+            rethrowCancellation(e)
+            checkpoint()
+            break
+          }
+          checkpoint()
+          bot.setControlState('forward', true)
+          pressed = true
+          await sleep(50)
+          checkpoint()
+        }
+      } finally {
+        bot.off?.('goal_updated', onGoal)
+        if (pressed && !displaced()) bot.setControlState('forward', false)
+      }
       if (L.inColumn(sh)) return true
     }
     return L.inColumn(sh)
