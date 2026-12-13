@@ -222,7 +222,8 @@ function makeSim(opts = {}) {
   sim.cell = () => bot.entity.position.floored()
 
   // Real pathfinder with the same Movements configuration as join.js (the baseline the nav module improves on).
-  pathfinder(bot)
+  const installPathfinder = opts.installPathfinder || pathfinder
+  installPathfinder(bot)
   bot.pathfinder.thinkTimeout = 4000
   bot.on('path_update', (r) => sim.events.push({ ev: 'path_update', status: r.status, len: r.path.length, tick: sim.ticks }))
   bot.on('path_reset', (reason) => sim.events.push({ ev: 'path_reset', reason, tick: sim.ticks }))
