@@ -50,9 +50,10 @@ for (const edit of ['dig', 'placeBlock']) {
       bot.entity.velocity.set(0, 0, 0)
       await sim.settle(5)
       const next = nav.goto(new goals.GoalBlock(7, 64, 0), { startAtDig: true })
-      await sim.run(() => events.length === 3, 120)
-      assert.deepEqual(events, [start, 'stop', start])
+      await sim.settle(12)
+      assert.deepEqual(events, [start, 'stop'])
       release()
+      await sim.run(() => events.length === 3, 120)
       await new Promise(resolve => setImmediate(resolve))
       assert.deepEqual(events, [start, 'stop', start])
       resumeNext()
@@ -173,23 +174,55 @@ for (const edit of ['dig', 'placeBlock', 'activateBlock']) {
 }
 
 for (const edit of ['dig', 'placeBlock']) {
-  for (const newestFirst of [false, true]) test(edit + ' same item, newest first ' + newestFirst, async t => {
+  for (const reject of [false, true]) test(edit + ' serializes equips through two replacements, rejection=' + reject, async t => {
     const r = await course(t, edit)
     const equips = pause(r.bot, 'equip')
     const calls = pause(r.bot, edit)
-    for (let i = 0; i < 3; i++) await start(r, equips)
-    assert.equal(equips[0].args[0], equips[2].args[0])
-    assert.equal(equips[1].args[0], equips[2].args[0])
-    let expected = 0
-    for (const i of newestFirst ? [2, 1, 0] : [0, 1, 2]) {
-      if (i === 2) expected++
-      if (i === 1) equips[i].reject()
-      else equips[i].resolve()
-      await flush()
-      await r.sim.settle(1)
-      assert.equal(calls.length, expected)
-      assert.equal(equips.length, 3)
+    await start(r, equips)
+    // Re-stage behind the gap. From the lip, replanning can simply walk over it.
+    r.bot.entity.position.set(0.5, 64, 0.5)
+    r.bot.entity.velocity.set(0, 0, 0)
+    for (let i = 0; i < 2; i++) {
+      r.bot.pathfinder.setGoal(destination())
+      await r.sim.settle(4)
     }
+    assert.equal(equips.length, 1)
+    if (reject) equips[0].reject()
+    else equips[0].resolve()
+    await flush()
+    await r.sim.run(() => equips.length > 1, 50)
+    assert.equal(equips.length, 2)
+    assert.equal(equips[0].args[0], equips[1].args[0])
+    assert.equal(calls.length, 0)
+    equips[1].resolve()
+    await flush()
+    assert.equal(calls.length, 1)
+    calls[0].resolve()
+    await flush()
+  })
+
+  test(edit + ' bounds pending equips under nearby updates', async t => {
+    const r = await course(t, edit)
+    const equips = pause(r.bot, 'equip')
+    const calls = pause(r.bot, edit)
+    await start(r, equips)
+    // Re-stage behind the gap. From the lip, replanning can simply walk over it.
+    r.bot.entity.position.set(0.5, 64, 0.5)
+    r.bot.entity.velocity.set(0, 0, 0)
+    for (let i = 0; i < 10; i++) {
+      const old = r.sim.set(4, 63, 0, i % 2 ? 'stone' : 'dirt')
+      r.bot.emit('blockUpdate', old, r.bot.blockAt(old.position))
+      await r.sim.settle(2)
+    }
+    assert.equal(equips.length, 1)
+    equips[0].resolve()
+    await flush()
+    assert.equal(calls.length, 0)
+    await r.sim.run(() => equips.length > 1, 50)
+    assert.equal(equips.length, 2)
+    equips[1].resolve()
+    await flush()
+    assert.equal(calls.length, 1)
     calls[0].resolve()
     await flush()
   })
@@ -217,16 +250,44 @@ for (const edit of ['dig', 'placeBlock']) {
   })
 }
 
-for (const edit of ['walk', 'dig', 'placeBlock']) {
+test('replacement chooses its own tool after a stale equip settles', async t => {
+  const r = await course(t, 'dig')
+  const { bot, sim } = r
+  const equips = pause(bot, 'equip')
+  let tool = { name: 'stone_pickaxe' }
+  bot.pathfinder.bestHarvestTool = () => tool
+  const held = []
+  bot.dig = async () => { held.push(bot.heldItem.name) }
+  await start(r, equips)
+  tool = { name: 'iron_pickaxe' }
+  bot.pathfinder.setGoal(destination())
+  await sim.settle(5)
+  assert.equal(equips.length, 1)
+  bot.heldItem = equips[0].args[0]
+  equips[0].resolve()
+  await flush()
+  await sim.run(() => equips.length === 2, 50)
+  assert.deepEqual(held, [])
+  assert.equal(equips[1].args[0], tool)
+  bot.heldItem = tool
+  equips[1].resolve()
+  await flush()
+  assert.deepEqual(held, ['iron_pickaxe'])
+})
+
+for (const edit of ['walk', 'dig', 'placeBlock', 'table']) {
   test('ordinary ' + edit + ' matches installed', async t => {
     const results = []
     for (const plugin of [require('mineflayer-pathfinder').pathfinder, candidate]) {
-      const { sim, log } = await course(t, edit, plugin)
+      const { sim, log, bot } = await course(t, edit === 'table' ? 'placeBlock' : edit, plugin)
+      if (edit === 'table') sim.set(1, 63, 0, 'crafting_table')
+      let sneakTicks = 0
+      bot.on('physicsTick', () => { if (bot.controlState.sneak) sneakTicks++ })
       const result = await sim.goto(destination(), { maxTicks: 300 })
       assert.ok(result.ok)
       if (edit === 'dig') assert.ok(log.dug.length)
       if (edit === 'placeBlock') assert.ok(log.placed.length)
-      results.push({ cell: sim.cell(), log, ticks: edit === 'walk' ? result.ticks : undefined })
+      results.push({ cell: sim.cell(), log, ticks: result.ticks, sneakTicks })
     }
     assert.deepEqual(results[1], results[0])
   })
