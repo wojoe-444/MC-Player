@@ -81,19 +81,59 @@ function journal(dir) {
   const lines = fs.readFileSync(path.join(dir, 'board.jsonl'), 'utf8').split('\n')
   return lines.slice(1, -1).map(s => JSON.parse(s))
 }
-function monitor(arm, dir) {
+// Defer on an uncommitted tail in either stream. It could be a first sight.
+function trace({ botDir, player }, worldId) {
+  const text = fs.readFileSync(path.join(botDir, 'coal-events.jsonl'), 'utf8')
+  if (!text.endsWith('\n')) return
+  const rows = text.slice(0, -1).split('\n').map(line => JSON.parse(line))
+  const initial = rows.filter(e => e?.type === 'initial')
+  if (initial.length !== 1 || initial[0].world !== worldId || initial[0].player !== player ||
+      rows.some((e, i) => !Number.isSafeInteger(e?.us) || (i && e.us < rows[i - 1].us) ||
+        e.type === 'error' || e.type === 'overflow')) return
+  return rows
+}
+
+function publication(dir, agents, worldId, since) {
+  const events = journal(dir)
+  const lead = events.at(-1)
+  if (events.length !== 3 || events.slice(0, 2).some(e => e?.t !== 'hello') ||
+      lead?.t !== 'publish' || lead.w !== 'ozo' || lead.lid !== 'coal-sighting' || lead.op !== lead.lid ||
+      lead.kind !== 'fact' || lead.topic !== 'teaching.coal' || lead.ttl !== 6000 ||
+      !equal(lead.body, { block: 'coal_ore', dim: 'overworld', x: 7, y: 65, z: 0 })) return
+  const board = Board.summarize(dir)
+  if (!board.ok || board.tornBytes || board.ignored || board.world !== worldId || board.unit !== 'tick' ||
+      board.seq !== lead.seq || !bots.every(id => board.writers[id]?.hellos === 1)) return
+  const teacher = trace(agents.find(a => a.id === 'ozo'), worldId)
+  const marker = teacher?.find(e => e.type === 'published' && e.seq === lead.seq && e.lid === lead.lid)
+  if (!marker || marker.us < since || marker.granted !== false || marker.task !== 'board.teaching' ||
+      !teacher.slice(0, teacher.indexOf(marker)).some(e => e.type === 'submit' && e.lid === lead.lid &&
+        e.task === marker.task && Number.isSafeInteger(e.seq) && e.seq < lead.seq && e.us >= since)) return
+  const learner = trace(agents.find(a => a.id === 'smeo'), worldId)
+  if (!learner || learner.some(e => e.type === 'sight' && equal(e.cell, target))) return
+  return marker
+}
+
+function monitor(arm, dir, { agents, worldId, since, until, clock = now }) {
   const changes = []
+  let attempted = false
   return {
     changes,
     async tick(cmd) {
-      if (arm !== 'changed' || changes.length) return
-      const lead = journal(dir).find(e => e.lid === 'coal-sighting')
-      if (!lead || lead.w !== 'ozo' || lead.kind !== 'fact' || lead.topic !== 'teaching.coal' ||
-          !equal(lead.body, { block: 'coal_ore', dim: 'overworld', x: 7, y: 65, z: 0 }) || !Board.summarize(dir).ok) return
-      const before = now()
-      await cmd('execute if block 7 65 0 minecraft:coal_ore run setblock 7 65 0 minecraft:copper_ore')
+      if (arm !== 'changed' || attempted || clock() >= until) return
+      let marker
+      try { marker = publication(dir, agents, worldId, since) } catch (err) {
+        if (err.code === 'ENOENT' || err instanceof SyntaxError) return
+        throw err
+      }
+      if (!marker) return
+      const before = clock()
+      if (before <= marker.us || before >= until) return
+      attempted = true
+      const result = await cmd('execute if block 7 65 0 minecraft:coal_ore run setblock 7 65 0 minecraft:copper_ore')
       const verified = await cmd('execute if block 7 65 0 minecraft:copper_ore')
-      changes.push({ before, after: now(), seq: lead.seq, ok: /passed/i.test(verified) })
+      const after = clock()
+      changes.push({ before, after, seq: marker.seq, ok: after < until &&
+        /^Changed the block at 7, 65, 0$/i.test(result.trim()) && /^Test passed$/i.test(verified.trim()) })
     }
   }
 }

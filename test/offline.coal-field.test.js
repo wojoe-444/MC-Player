@@ -16,7 +16,7 @@ const Ag = require('../tools/offline/lib/agents')
 const Board = require('../tools/offline/lib/board')
 const worldId = 'campaign:synthetic:1'
 
-async function exercise(t, arm) {
+async function exercise(t, arm, onLead) {
   const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'coal-field-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const dir = Board.dirOf(root), agents = Ag.roster(F.bots)
@@ -37,9 +37,14 @@ async function exercise(t, arm) {
     assert.equal(env.BOT_MODE, 'autonomous')
     assert.match(env.NODE_OPTIONS, /^--require offline --require ".*coal-observer.js"$/)
   }
-  const monitor = F.monitor(arm, dir)
   const traces = { ozo: [], smeo: [] }, players = {}, since = F.now()
-  let block = 'coal_ore'
+  for (const a of agents) {
+    a.botDir = a.stateDir
+    a.player = Ag.playerOf(a.stateDir)
+  }
+  const context = { agents, worldId, since, until: since + 180e6 }
+  const monitor = F.monitor(arm, dir, context)
+    let block = 'coal_ore'
   const cell = new Vec3(...F.target)
   const replace = async cmd => {
     if (cmd === 'execute if block 7 65 0 minecraft:copper_ore' && block === 'copper_ore') return 'Test passed'
@@ -82,7 +87,10 @@ async function exercise(t, arm) {
       if (previous === undefined) delete process.env.BOT_TEACH_COAL
       else process.env.BOT_TEACH_COAL = previous
     }
-    observe(api, e => traces[id].push(e), require('../brain/los'))(mem)
+    observe(api, e => {
+      traces[id].push(e)
+      fs.appendFileSync(statePath('coal-events.jsonl'), JSON.stringify(e) + '\n')
+    }, require('../brain/los'))(mem)
     turns[id] = { bot, mem, observer, scheduler, api, stateDir }
   }
   for (const id of F.bots) {
@@ -98,6 +106,7 @@ async function exercise(t, arm) {
     mem.save()
     const name = Ag.playerOf(stateDir), summary = Ag.memorySummary(stateDir, worldId, name)
     players[id] = { name, isolated: summary.worldOk && summary.playerOk, cell: mem.cellsNear('overworld', cell, 0)[0]?.rec }
+    if (id === 'ozo' && onLead) await onLead(dir, context, traces)
     await monitor.tick(replace)
   }
   return { arm, traces, players, worldId, since, changes: monitor.changes, board: Board.summarize(dir),
@@ -149,7 +158,88 @@ for (const arm of F.arms) test('synthetic field with real board, scheduler and m
   edit(d => { d.players.smeo.cell.o = 'self' })
   if (arm === 'changed') {
     edit(d => { d.changes = [] }, 'inconclusive')
+    edit(d => { d.changes[0].before = d.traces.ozo.find(e => e.type === 'published').us - 84000 }, 'inconclusive')
+    edit(d => { d.changes[0].after = d.traces.smeo.find(e => e.type === 'sight' && e.cell[0] === 7).us }, 'inconclusive')
     edit(d => { d.changes[0].after = d.traces.smeo.at(-1).us }, 'inconclusive')
     edit(d => { d.events.at(-1).body.result = 'confirmed' })
   }
+})
+
+test('changed runner waits for both streams and verifies exactly once', async t => {
+  await exercise(t, 'changed', async (dir, context, traces) => {
+    const file = id => path.join(context.agents.find(a => a.id === id).botDir, 'coal-events.jsonl')
+    const board = path.join(dir, 'board.jsonl')
+    const journal = fs.readFileSync(board, 'utf8')
+    const lines = rows => rows.map(e => JSON.stringify(e) + '\n').join('')
+    const submit = traces.ozo.find(e => e.type === 'submit')
+    const prefix = lines(traces.ozo.slice(0, traces.ozo.indexOf(submit) + 1))
+    const marker = { ...traces.ozo.find(e => e.type === 'published'), us: submit.us + 219000 }
+    const publish = (patch = {}) => fs.writeFileSync(file('ozo'), prefix + lines([{ ...marker, ...patch }]))
+    let us = marker.us - 84000
+    const make = (opts = {}) => F.monitor('changed', dir, { ...context, clock: () => us, ...opts })
+    const monitor = make()
+    const unexpected = cmd => assert.fail(cmd)
+    const wait = async (m = monitor) => {
+      await m.tick(unexpected)
+      assert.deepEqual(m.changes, [])
+    }
+
+    // Journal is already committed at the historical -84 ms poll.
+    fs.writeFileSync(file('ozo'), prefix)
+    await wait()
+    us = marker.us
+    publish()
+    await wait(make()) // strict inequality
+    us += 416000
+    fs.writeFileSync(file('ozo'), prefix + JSON.stringify(marker))
+    await wait() // parseable but unterminated
+    fs.appendFileSync(file('ozo'), '\n')
+    fs.writeFileSync(board, journal.slice(0, -1))
+    await wait()
+    fs.writeFileSync(board, journal)
+    for (const patch of [{ seq: marker.seq - 1 }, { lid: 'coal-check' }, { granted: true },
+      { us: context.since - 1 }, { us: null }]) {
+      publish(patch)
+      await wait()
+    }
+    publish()
+    await wait(make({ until: us }))
+    const expired = make({ until: us + 1 })
+    fs.unlinkSync(file('ozo'))
+    await wait(expired)
+    us++
+    publish()
+    await wait(expired)
+    await wait(make({ worldId: 'campaign:old:1' }))
+    const learner = lines(traces.smeo)
+    const sight = { type: 'sight', cell: F.target, us: us - 1 }
+    fs.appendFileSync(file('smeo'), JSON.stringify(sight))
+    await wait()
+    fs.appendFileSync(file('smeo'), '\n')
+    await wait()
+    fs.writeFileSync(file('smeo'), learner)
+
+    const changed = 'Changed the block at 7, 65, 0'
+    for (const responses of [['Test failed', 'Test passed'], [changed, 'Test failed']]) {
+      const failed = make()
+      await failed.tick(async () => responses.shift())
+      assert.equal(failed.changes[0].ok, false)
+      await failed.tick(unexpected)
+    }
+    const calls = []
+    const before = us
+    await monitor.tick(async cmd => {
+      calls.push(cmd)
+      await monitor.tick(unexpected)
+      us += 500
+      return calls.length === 1 ? changed : 'Test passed'
+    })
+    await monitor.tick(unexpected)
+    assert.deepEqual(calls, [
+      'execute if block 7 65 0 minecraft:coal_ore run setblock 7 65 0 minecraft:copper_ore',
+      'execute if block 7 65 0 minecraft:copper_ore'
+    ])
+    assert.deepEqual(monitor.changes, [{ before, after: before + 1000, seq: marker.seq, ok: true }])
+    fs.writeFileSync(file('ozo'), lines(traces.ozo))
+  })
 })

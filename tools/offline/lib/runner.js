@@ -228,7 +228,6 @@ async function runScenario(o) {
       Object.assign(env, wood.flags(o.woodProbe.arm))
       if (!A[0].memoryAtResume.worldOk || !A[0].memoryAtResume.playerOk || fs.existsSync(path.join(A[0].stateDir, 'wood-probe.jsonl'))) throw Error('missing memory or old wood evidence')
     }
-    const survey = field && field.monitor(field.arm, boardDir)
     if (field) field.prepare(field.arm, A, envs, worldId)
     if (settlement) Settlement.prepare(settlement, A, envs, resumed)
     const prior = camp?.restored?.provenance?.settlement
@@ -315,12 +314,13 @@ async function runScenario(o) {
     for (const [aid, rr] of Object.entries(sup.report())) for (const e of rr.events) lifecycle.push({ id: aid, ...e, t: +((e.at - t0) / 1000).toFixed(1) })      // how each bot began (its pid), so a restart of one can be read against the other's
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
     const since = field && field.now()
+    const survey = field && field.monitor(field.arm, boardDir, { agents: A, worldId, since, until: since + minutes * 60e6 })
     let lastGuard = Date.now()
     while (Date.now() < end) {
       if (field?.arm === 'changed' && !survey.changes.length) {
         for (let i = 0; i < 6 && Date.now() < end; i++) {
           await sleep(500)
-          await survey.tick(c)
+          if (Date.now() < end) await survey.tick(c)
         }
       } else await sleep(trial ? 750 : 3000)
       const t = (Date.now() - t0) / 1000
