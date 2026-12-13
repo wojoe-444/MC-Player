@@ -60,7 +60,8 @@ function judge({ arm, board, worldId, events, traces, since, changes, finalBlock
   if (!baseline || baseline.known !== false || baseline.world !== worldId || baseline.player !== players.smeo.name ||
       (lead && baseline.seq >= lead.seq)) return missing('no clear pre-publication learner baseline')
   const ready = (e, id) => e.us >= since && e.granted === false && e.active && e.observer && e.nav && e.world === worldId &&
-    e.player === players[id].name && e.day === 1000 && point(e.pos)
+    e.player === players[id].name && e.day === 1000 && distance(e.pos, [0, 64, 0]) <= 24 &&
+    Number.isFinite(e.health) && e.health >= 18 && Number.isFinite(e.food) && e.food > 14
   const seen = o.find(e => e.task !== survey && validSight(e, 'coal_ore'))
   const gap = (e, id) => e.type === 'gap' && e.task === 'autopilot' && e.installed === !disabled && ready(e, id)
   if (!seen) return missing('no ordinary Ozo observation')

@@ -7,9 +7,13 @@ $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node --test --test-concurrency=1 test/offline.coal-field-audit.test.js
 ```
 
-The run gives 6 passing tests and 4 `todo` tests. Each `todo` states the invariant we want and currently fails, so it records an open blocker without failing the suite. Once a blocker is fixed, its `todo` test passes; then remove the `todo` marker.
+## Follow-up before field play
 
-## Verdict: no-go as staged
+The original audit at a845072 had six passes and four expected failures. All ten checks are now mandatory. The real picker with the original kit and inherited goals still reproduces both distractions. With a furnace and empty client goals the only eligible initial Ozo task in the stub world is wood-stock. The screen stays stone. The test now checks whether the actual gathering step is eligible, since the screen material alone cannot establish that.
+
+The observer records health and food at fallback. The judge checks those values and the public radius for both controls. Missing readings give no credit. These synthetic checks leave actual idle timing and travel open for field verification.
+
+## Original findings before the fixes
 
 Two harness-side problems make every arm very likely inconclusive, and they would use up the slot. Neither needs a production change. A third gap in the judge lets a control pass without being a real control. Fix B1 and B2 before booking the slot. Fix J1 before reading any control result.
 

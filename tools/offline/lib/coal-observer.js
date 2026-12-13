@@ -23,7 +23,7 @@ function observe(api, emit, los) {
     try {
       const mem = bot._memory.world
       const b = board.summary()
-      record(type, { seq: b.seq, granted: board.permission().granted, active: !!bot._ap.active(), observer: !!bot._memory.status().world.observer?.running,
+      record(type, { health: bot.health, food: bot.food, seq: b.seq, granted: board.permission().granted, active: !!bot._ap.active(), observer: !!bot._memory.status().world.observer?.running,
         world: mem.world.id, player: mem.player, nav: !!nav?.goto,
         known: mem.recall({ resource: 'coal', dim: 'overworld' }).sites.some(x => x.status === 'available'),
         ...more })

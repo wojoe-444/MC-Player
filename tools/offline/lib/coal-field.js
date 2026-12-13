@@ -12,7 +12,7 @@ const { set, ...world } = require('../worlds').select({ set: 'dev', ids: ['dev-0
 const target = [7, 65, 0]
 const starts = { ozo: [4.5, 64, 0.5, -90], smeo: [-7.5, 64, 0.5, -90] }
 const kit = { iron_pickaxe: 1, iron_axe: 1, iron_shovel: 1, iron_sword: 1, bread: 24, torch: 24 }
-const bags = { ozo: { ...kit, coal: 12 }, smeo: kit }
+const bags = { ozo: { ...kit, coal: 12, furnace: 1 }, smeo: kit }
 const policy = (arm, writer, world) => ({
   writer, world, choice: writer === 'ozo' ? 'share' : arm === 'decline' ? 'decline' : 'follow',
   publicCentre: { x: 0, y: 64, z: 0 }, radius: 24
@@ -44,6 +44,8 @@ function prepare(arm, agents, envs, worldId) {
     if (profile.planner?.enabled !== false || profile.stance !== 'autonomous' ||
         env.BOT_WORLD_ID !== worldId || env.BOT_BOARD_WRITER !== id) throw Error('invalid field client')
     fs.writeFileSync(path.join(stateDir, 'teaching.json'), JSON.stringify(policy(arm, id, worldId)), { flag: 'wx' })
+    // Replace copied seed goals only inside the disposable field client.
+    fs.writeFileSync(path.join(stateDir, 'goals.json'), '[]\n')
     // Keep the bed's isolation paths and forced offline preload. Drop inherited
     // work overrides, console commands and any safety opt-outs for both arms.
     for (const key of Object.keys(env)) {

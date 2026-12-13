@@ -2,8 +2,7 @@
 // Independent pre-slot audit of the coal-field arms (docs/COAL-FIELD-AUDIT.md).
 // No server, no Minecraft, no live data. The picker cases run the real planner-off
 // autopilot in one short child process each, with the field kit and the seed files
-// the bed copies into a client. Cases marked todo state the wanted invariant and
-// currently fail: they are the open field blockers, reported without failing the suite.
+// the bed copies into a client. The old kit remains a negative control.
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
@@ -32,9 +31,16 @@ async function pickWorker(o) {
     }
     fs.writeFileSync(path.join(dir, 'zone.json'), JSON.stringify({ workZone: { x: 0, z: 0, r: 46 }, noDig: [] }))
     fs.writeFileSync(path.join(dir, 'think-off'), '')
-    if (o.goals) fs.writeFileSync(path.join(dir, 'goals.json'), JSON.stringify(o.goals))
+    if (!o.seedGoals) {
+      fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify(profile))
+      F.prepare('enabled', [{ id: o.id, stateDir: dir }], {
+        [o.id]: { BOT_WORLD_ID: 'audit', BOT_BOARD_WRITER: o.id, NODE_OPTIONS: '' }
+      }, 'audit')
+    }
     const desc = F.describe('enabled')
-    const bag = Object.entries({ ...desc.bags[o.id], ...(o.extra || {}) }).map(([name, count]) => ({ name, count, type: 1 }))
+    const items = { ...desc.bags[o.id] }
+    if (o.noFurnace) delete items.furnace
+    const bag = Object.entries(items).map(([name, count]) => ({ name, count, type: 1 }))
     const [x, y, z] = desc.starts[o.id]
     const bot = Object.assign(new EventEmitter(), {
       username: profile.name, version: '1.21.6', game: { dimension: 'overworld' },
@@ -69,7 +75,7 @@ function picks(o) {
 
 // ---- synthetic, minimal evidence the judge accepts for the two controls ----
 const W = 'campaign:audit:1'
-const ready = (player, pos, extra = {}) => ({ granted: false, active: true, observer: true, nav: true, world: W, player, day: 1000, pos, ...extra })
+const ready = (player, pos, extra = {}) => ({ granted: false, active: true, observer: true, nav: true, health: 20, food: 20, world: W, player, day: 1000, pos, ...extra })
 const near = [4.5, 64, 0.5], behind = [-7.5, 64, 0.5]
 const sight = (us, task) => ({ type: 'sight', us, task, cell: [...F.target], block: 'coal_ore', dim: 'overworld', loaded: 'coal_ore',
   ray: true, memory: true, private: false, eye: [4.5, 65.62, 0.5], pos: near })
@@ -100,29 +106,20 @@ test('field kit: Smeo reaches the daytime fallback, its role has no eligible ste
   assert.deepEqual(r.order, [])
 })
 
-test('field kit as staged today: Ozo picks stone first, then wood-stock and the seeded pursue goal', () => {
-  const r = picks({ id: 'ozo' })
+test('original field kit: Ozo picks stone first, then wood-stock and the seeded pursue goal', () => {
+  const r = picks({ id: 'ozo', seedGoals: true, noFurnace: true })
   assert.equal(r.role, 'hillclimber')
   assert.equal(r.home, null)
   assert.deepEqual(r.order, ['stone', 'wood-stock', 'pursue'])
 })
 
-test('remedy candidate: a furnace in Ozo\'s bag and an empty goals.json leave only wood-stock', () => {
-  assert.deepEqual(picks({ id: 'ozo', extra: { furnace: 1 }, goals: [] }).order, ['wood-stock'])
-  assert.deepEqual(picks({ id: 'ozo', extra: { furnace: 1 } }).order, ['wood-stock', 'pursue'])
-  assert.deepEqual(picks({ id: 'ozo', goals: [] }).order, ['stone', 'wood-stock'])
+test('B1: the field kit removes the stone step that would mine the screen', () => {
+  assert.deepEqual(picks({ id: 'ozo', noFurnace: true }).order, ['stone', 'wood-stock'])
+  assert.deepEqual(picks({ id: 'ozo' }).order, ['wood-stock'])
 })
 
-test('B1: the stage screen and ore pedestal are not ordinary stone-gather targets', { todo: 'open field blocker B1' }, () => {
-  const src = /const stoneSrc = \/(.+)\/\r?\n/.exec(fs.readFileSync(path.join(root, 'brain/autopilot/goals.js'), 'utf8'))
-  assert.ok(src, 'stoneSrc moved')
-  const gatherable = new RegExp(src[1])
-  const placed = F.scenario('enabled').build().flatMap(c => /minecraft:(\w+)$/.exec(c)?.[1] || []).filter(b => b !== 'coal_ore')
-  assert.deepEqual(placed, ['stone', 'stone'])
-  assert.ok(!placed.some(b => gatherable.test(b)), 'Ozo\'s first pick (stone) gathers visible stone within 40 blocks')
-})
-
-test('B2: no seeded long goal is eligible for Ozo in the field', { todo: 'open field blocker B2' }, () => {
+test('B2: field preparation removes the long seeded pursuit', () => {
+  assert.deepEqual(picks({ id: 'ozo', seedGoals: true }).order, ['wood-stock', 'pursue'])
   assert.ok(!picks({ id: 'ozo' }).order.includes('pursue'))
 })
 
@@ -139,9 +136,16 @@ for (const arm of ['decline', 'disabled']) {
     assert.equal(variant(d, c => { c.traces.smeo.find(e => e.type === 'gap').pos = [7.5, 64, 2.5] }).status, 'inconclusive')
     assert.equal(variant(d, c => c.traces.smeo.push({ type: 'goal', us: 40 })).status, 'fail')
   })
-  test(`${arm} control: a learner outside the public area is not a matched opportunity`, { todo: 'open judge gap J1' }, () => {
+  test(`${arm} control: a learner outside the public area is not a matched opportunity`, () => {
     const d = control(arm)
-    assert.notEqual(variant(d, outside).status, 'pass')
+    assert.equal(variant(d, outside).status, 'inconclusive')
+    for (const id of arm === 'disabled' ? ['smeo', 'ozo'] : ['smeo']) {
+      const change = values => variant(d, c => Object.assign(c.traces[id].find(e => e.type === 'gap'), values)).status
+      assert.equal(change({ health: 18, food: 15 }), 'pass')
+      for (const values of [{ health: 17 }, { health: undefined }, { food: 14 }, { food: null }]) {
+        assert.equal(change(values), 'inconclusive')
+      }
+    }
   })
 }
 
@@ -164,6 +168,7 @@ test('isolation: prepare keeps the bed\'s viewer, dashboard and preload settings
       assert.match(env.NODE_OPTIONS, /^--require "pre\.js" --require ".*coal-observer\.js"$/)
       for (const k of ['AUTOPILOT_RETRY', 'AUTO_RECOVER', 'ALLOW_ARMOR', 'PENDING_CMD']) assert.equal(env[k], undefined, k)
       assert.deepEqual({ teach: env.BOT_TEACH_COAL, off: env.BRAIN_DISABLE }, { teach: '0', off: 'pilot,router' })
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(a.stateDir, 'goals.json'), 'utf8')), [])
       const policy = JSON.parse(fs.readFileSync(path.join(a.stateDir, 'teaching.json'), 'utf8'))
       assert.equal(policy.world, W)
       assert.equal(policy.choice, a.id === 'ozo' ? 'share' : 'follow')
