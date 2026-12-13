@@ -82,3 +82,17 @@ test('open sides precede closer rock and a newly open fallback needs no clearing
   assert.equal(await L.enterColumn(shaft), false)
   assert.deepEqual(walks, [v(0, 16, 1), v(0, 16, -1), v(-1, 16, 0)])
 })
+
+test('a failed loaded ascent preserves the return checkpoint and cargo', async () => {
+  const trip = { stage: 'return', baseline: 3, cargo: 4, delivered: 2 }
+  const before = { ...trip }
+  const G = { note () {}, mission: { recordShipment () { assert.fail('premature checkpoint') } } }
+  const S = {
+    bot: { entity: { position: v(0.5, 16, 0.5), onGround: true } },
+    flo: p => p.floored(), block: () => ({ name: 'ladder' }), check () {}
+  }
+  const L = { up: async () => false, inColumn: () => true, repair: async () => false }
+  assert.equal(await route(G, S, L, () => v(4, 64, 0)).exit(trip, shaft), false)
+  assert.equal(G.stepWhy, 'blocked ladder on return')
+  assert.deepEqual(trip, before)
+})
