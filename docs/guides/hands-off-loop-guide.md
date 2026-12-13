@@ -189,6 +189,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| A one-ingot shipment spent eight ladders after collection. | Inventory changed while walking back from the second branch. | [Checked the same shipment before digging deeper](../experiments/2026-12-13-sparse-iron.md). | Delay a receipt across the last wait before expensive work. Compare resources as well as completions. *(Transfers.)* |
 | The first three shipments hid a fuel shortage. | Once coal ran out, each pair of ingots consumed two logs. | [One nearby craft supplied four planks](../experiments/2026-12-13-iron-cycles.md). | Carry scarce inputs across jobs and measure until the preferred supply runs out. *(Transfers.)* |
 | Crafting a spare left a netherite kit at home. | The last three stones had masked a missing tool tier in the departure check. | [Accepted the kit's usable pair and verified the ingot](../REVIEW-CORE-PROGRESSION-2026-12-13.md#first-verified-delivery-with-three-cobblestone). | Test the downstream decision after consuming the fallback. *(Transfers.)* |
 | Two worn picks fell below the kit's durability threshold but still supplied their replacements. | The mining selector could spend the final four uses. | [Kept mining eligible after tracing the actual crafts](../REVIEW-CORE-PROGRESSION-2026-12-13.md#split-stone-and-worn-picks-through-711). | Verify a replacement path before closing a fallback. *(Transfers.)* |

@@ -613,11 +613,12 @@ async function delivery(t, { material, missingOutput = false, cycles, reload }) 
     }
     costs.trace = []
   }
+  if (cycles?.sparse) sparseMine(r, costs, shaft, home, consume, cycles.sparse)
   if (cycles?.timber) timberFixture(r, costs, home, cycles.timber)
   const steps = []
   for (let i = 0; i < (cycles?.turns ?? (cycles ? 32 : 4)) && trip.delivered < (cycles ? 16 : 1); i++) {
     const before = trip.delivered
-    if ((cycles?.timber === 'cancel' && i === 21) || (night === 'cancel' && i === 2)) {
+    if ((cycles?.timber === 'cancel' && i === 21) || (night === 'cancel' && i === 2) || (cycles?.sparse === 'owner' && i === 1)) {
       await assert.rejects(G.step(), { name: 'AbortError' })
       steps.push(G.lastStep)
       break
@@ -628,7 +629,7 @@ async function delivery(t, { material, missingOutput = false, cycles, reload }) 
     if (cycles?.timber && !G.ironRoute.trip()) break
     if (cycles && trip.delivered > before) {
       assert.equal(G.lastStep, 'iron-smelt')
-      assert.equal(trip.delivered - before, 2)
+      assert.equal(trip.delivered - before, cycles.sparse ? inputs.at(-1) : 2)
       assert.equal(trip.cargo, 0)
       assert.equal(S.count('raw_iron'), cycles.baseline || 0)
       const prior = (G.state.dayStats || []).reduce((n, day) => n + (day.ingots || 0), 0)
@@ -1118,4 +1119,143 @@ test('iron checkpoints preserve both pickups and charged steps across eight deli
     assert.ok(roots.some(m => m.trip.stage === 'deliver' && m.spent.runs === 2 * i - 1))
     assert.ok(roots.some(m => m.trip.delivered === 2 * i && m.spent.runs === 2 * i))
   }
+})
+
+// Fixed side seams. Only expose a face from the adjacent open tunnel cell.
+function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, mode) {
+  const { bot } = S
+  const Block = require('prismarine-block')(version)
+  const cells = new Map(), drops = []
+  const ores = mode !== 'normal' ? [new Vec3(-12, 40, 1)] : [new Vec3(-8, 40, 1), new Vec3(-8, 41, 1), new Vec3(1, 41, -10), new Vec3(1, 40, 11)]
+  const put = (p, name) => cells.set(p.toString(), name)
+  for (const p of ores) put(p, 'iron_ore')
+  const surface = S.block
+  S.block = p => {
+    if (p.y >= 60) return surface(p)
+    const name = !p.x && !p.z && p.y >= shaft.bottom[1] ? 'ladder' : cells.get(p.toString()) || 'stone'
+    const b = Block.fromStateId(registry.blocksByName[name].defaultState, 0)
+    b.position = p
+    if (name === 'ladder') b.getProperties = () => ({ facing: 'west' })
+    return b
+  }
+  const here = () => bot.entity.position.floored()
+  const visible = p => Math.abs(p.x - here().x) + Math.abs(p.z - here().z) === 1 && [0, 1].includes(p.y - here().y)
+  S.canSee = b => here().y === 64 || visible(b.position)
+  S.seen = re => ores.filter(visible).map(S.block).filter(b => re.test(b.name))
+  S.approach = async b => visible(b.position)
+  Object.assign(costs, { down: 0, up: 0, blocks: 0, cuts: 0, ore: 0, pickups: 0, deeper: [] })
+  S.digBlock = async b => {
+    const rung = b.position.equals(here().offset(0, -1, 0))
+    assert.ok(rung || visible(b.position))
+    const pick = S.toolFor(b).best
+    if (!pick) return false
+    advance(b.digTime(pick.type, false, false, false))
+    if (++pick.durabilityUsed >= pick.maxDurability) bot.inventory.updateSlot(pick.slot, null)
+    if (rung) bot.entity.position = b.position.offset(0.22, 0, 0.5)
+    costs.cuts++
+    put(b.position, 'air')
+    if (b.name === 'iron_ore') { costs.ore++; drops.push(b.position) }
+    else add('cobblestone')
+    return true
+  }
+  let pending = false
+  S.pickup = async () => {
+    if (!drops.length) return
+    costs.pickups++
+    advance(750)
+    // No entity left to chase. Inventory sync follows on the first step back.
+    if (['late', 'abort', 'owner', 'foreign', 'phantom'].includes(mode)) {
+      pending = true
+      drops.length = 0
+      return
+    }
+    for (const p of drops.splice(0)) if (mode !== 'lost' && p.distanceTo(here()) < 2) add('raw_iron')
+  }
+  S.placeAgainst = async (ref, face, name) => {
+    consume(registry.itemsByName[name].id, null, 1)
+    put(ref.position.plus(face), name)
+    advance(250)
+    return true
+  }
+  const walk = p => {
+    const n = here().distanceTo(p)
+    costs.blocks += n
+    advance(n * 300)
+    bot.entity.position = p.offset(0.5, 0, 0.5)
+  }
+  let aim
+  bot.lookAt = async p => { aim = new Vec3(Math.floor(p.x), here().y, Math.floor(p.z)) }
+  bot.setControlState = (key, on) => { if (key === 'forward' && on) walk(aim) }
+  const back = () => walk(new Vec3(...shaft.bottom))
+  S.goto = async goal => {
+    if (goal.x || goal.z || goal.y !== shaft.bottom[1]) return { ok: false }
+    if (pending) {
+      add('raw_iron')
+      pending = false
+      if (mode === 'abort') G.mission.abort()
+      if (mode === 'owner') S.ctx = { checkpoint() {} }
+      if (mode === 'foreign') Object.assign(shaft, { digging: true, by: 'Other' })
+    }
+    back()
+    return { ok: true }
+  }
+  M.LD.rideTo = async () => { costs.down++; advance(15000); bot.entity.position = new Vec3(...shaft.bottom).offset(0.5, 0, 0.5); return true }
+  M.LD.up = async () => {
+    back()
+    costs.up++
+    costs.climbed = (costs.climbed || 0) + home.y - shaft.bottom[1]
+    advance(750 * (home.y - shaft.bottom[1]))
+    bot.entity.position = home
+    return true
+  }
+  if (mode === 'normal') put(new Vec3(0, 38, 0), 'magma_block')
+  const dig = M.LD.dig
+  M.LD.putShaft = () => {}
+  M.LD.dig = async (p, y, opts) => {
+    costs.deeper.push(y)
+    const result = await dig(p, y, opts)
+    costs.end = result.end
+    return result
+  }
+}
+
+for (const sparse of ['normal', 'late', 'lost', 'prompt', 'abort', 'owner', 'foreign', 'phantom']) test('sparse iron: ' + sparse, async t => {
+  const prior = process.env.AUTOPILOT_IRON_SEARCH
+  process.env.AUTOPILOT_IRON_SEARCH = '0'
+  t.after(() => {
+    if (prior == null) delete process.env.AUTOPILOT_IRON_SEARCH
+    else process.env.AUTOPILOT_IRON_SEARCH = prior
+  })
+  const interrupted = ['abort', 'owner', 'foreign'].includes(sparse)
+  const turns = sparse === 'normal' ? 12 : interrupted || sparse === 'lost' ? 2 : 3
+  const cycles = { logs: 6, coal: 8, shield: true, turns, sparse, baseline: sparse === 'normal' ? 0 : 1 }
+  const { costs, G, trip, S, inputs } = await delivery(t, { cycles, missingOutput: sparse === 'phantom' })
+  const branches = G.state.ironViews.map(r => [r.dir, r.len])
+  assert.equal(costs.ore, costs.pickups)
+  if (sparse === 'normal') {
+    assert.deepEqual(branches, [[1, 11], [2, 8], [3, 10], [1, 12], [2, 12], [3, 12], [1, 12]])
+    assert.deepEqual(inputs, [1, 2, 1])
+    assert.deepEqual([trip.delivered, costs.down, costs.up, costs.blocks, costs.cuts], [4, 4, 3, 154, 76])
+    assert.deepEqual(costs.deeper, [36, 32])
+    assert.equal(costs.end, 'unsafe landing')
+    return
+  }
+  assert.deepEqual(branches, [[1, 12], [2, 12]])
+  assert.equal(costs.blocks, 48)
+  assert.equal(costs.ore, 1)
+  const lost = sparse === 'lost'
+  assert.deepEqual(costs.deeper, lost ? [36] : [])
+  assert.equal(costs.cuts, lost ? 53 : 49)
+  assert.equal(S.count('ladder'), lost ? 8 : 12)
+  if (lost || interrupted) {
+    assert.equal(costs.up, 0)
+    assert.equal(trip.delivered, 0)
+    assert.deepEqual(inputs, [])
+    assert.equal(S.count('raw_iron'), lost ? 1 : 2)
+    return
+  }
+  assert.equal(costs.climbed, 24)
+  assert.equal(G.state.mineEmpty, 0)
+  assert.deepEqual(inputs, [1])
+  assert.equal(trip.delivered, sparse === 'phantom' ? 0 : 1)
 })

@@ -48,6 +48,7 @@ function rig({ ingots, shield, freeSlots = 20 }) {
     check() {}, wait: async () => {}, say() {}, aborted: () => false, isAbort: () => false, stepDeadline: 0,
     goto: async (goal) => { clock.now += 5000; bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5); return { ok: true } },
   }
+  base.ctx = null // An unowned walk has stable identity across awaits.
   const S = new Proxy(base, { get: (t, k) => (k in t ? t[k] : () => 0) })
   const api = { statePath: (f) => path.join(dir, f), profile: { get: () => ({ role: 'hillclimber', steps: null }) } }
   const prevReg = process.env.BOT_REGISTRY

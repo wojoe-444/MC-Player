@@ -1401,7 +1401,7 @@ module.exports = function plan(G, S, M, api, log) {
         }
         const sh = LD.shafts().find(s => s.id === st.mine.shaft)
         if (sh) {
-          const bb = v(...sh.bottom)
+          const bb = v(...sh.bottom), owner = S.ctx
           if (adaptive) {
             if (!LD.inColumn(shaft)) await S.goto(new goals.GoalBlock(bb.x, bb.y, bb.z), { dig: false, ms: 20000, maxMs: 20000, escalate: false })
             route.pickup(trip)
@@ -1412,9 +1412,20 @@ module.exports = function plan(G, S, M, api, log) {
               return route.fail('extension foot, supplies or return unsafe')
             }
           } else if (S.dist(bb) > 3) await S.goto(new goals.GoalNear(bb.x, bb.y, bb.z, 1), { dig: false, ms: trip ? 20000 : 90000, escalate: false })
+          if (trip && !adaptive) {
+            if (owner !== S.ctx) throw Object.assign(Error('extension interrupted'), { name: 'AbortError' })
+            S.check()
+            if (route.trip() !== trip) return route.fail('shipment changed before extension')
+          }
           if (injured()) return retreat()
           if (S.dist(bb.offset(0.5, 0, 0.5)) < 2) {
             if (trip && sh.digging && sh.by !== bot.username) return route.fail('shaft in use by another player')
+            // A branch drop can reach inventory during the walk back. The
+            // adaptive path already checks this before verifying the foot.
+            if (trip && !adaptive) {
+              route.pickup(trip)
+              if (trip.cargo) { st.mineEmpty = 0; return route.exit(trip, shaft) }
+            }
             // Two fresh, full misses: sample the next disjoint section
             // (two high, plus its own floor and ceiling). Keep the eight
             // ladder supply gate, depth limit and normal extension fallback.
