@@ -1115,14 +1115,14 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!S.has('furnace')) { if (!(await S.craft('furnace', 1))) return null }
     return await S.placeWork('furnace')
   }
-  S.fuelPlan = (n = 1, { keepLogs = 0 } = {}) => { // what to burn: junk wooden tools when they cover the job (that uses them up), then coal/charcoal, planks, logs
+  S.fuelPlan = (n = 1, { keepLogs = 0, emptyFuelSlot = false } = {}) => { // what to burn: junk wooden tools when they cover the job (that uses them up), then coal/charcoal, planks, logs
     const inv = {}; for (const it of bot.inventory.items()) inv[it.name] = (inv[it.name] || 0) + it.count
     if (S.inProjectField?.()) for (const [name, qty] of Object.entries(S.projectBill())) inv[name] = Math.max(0, (inv[name] || 0) - qty)
     try { const j = (S.junk ? S.junk() : []).filter(i => /^wooden_/.test(i.name)); if (j.length && j.length >= n) return { name: j[0].name, per: 1, have: j.filter(i => i.name === j[0].name).length } } catch {}
     // A furnace takes one fuel type at a time. Avoid running dry and reopening
     // it when charcoal alone covers the load. Keep the existing choice for
     // loads reaching the watchdog's 150 s furnace wait at 10 s per item.
-    if (n > 8 && n < 15 && inv.coal === 1 && inv.charcoal >= 2) {
+    if (emptyFuelSlot && n > 8 && n < 15 && inv.coal === 1 && inv.charcoal >= 2) {
       return { name: 'charcoal', per: 8, have: inv.charcoal }
     }
     for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
@@ -1134,7 +1134,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.smelt = async (input, n, { keepFuelLogs = 0 } = {}) => {
     const have = S.count(input); n = Math.min(n, have)
     if (n <= 0) return 0
-    const fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
+    let fuel = S.fuelPlan(n, { keepLogs: keepFuelLogs }); if (!fuel) return 0
     const furnaceBlock = await S.ensureFurnace(); if (!furnaceBlock) return 0
     if (S.inProjectField?.() && (!canSpend(input, n) || S.projectBill().glass)) return 0
     S.closeWindows()
@@ -1146,7 +1146,15 @@ module.exports = function makeSkills({ bot, api, log }) {
       // a furnace left with output or another input in it refused the new load ('destination full', torches failed x5): empty it first
       try { if (f.outputItem()) await f.takeOutput() } catch {}
       try { const li = f.inputItem(); if (li && li.name !== input) await f.takeInput() } catch {}
-      try { const fi = f.fuelItem(); if (fi && fi.name !== fuel.name) await f.takeFuel() } catch {}
+      try {
+        const fi = f.fuelItem()
+        // Never displace existing coal to apply the mixed-fuel optimization.
+        if (!fi && fuel.name === 'coal' && fuel.have === 1 && n > 8 && n < 15) {
+          const full = S.fuelPlan(n, { keepLogs: keepFuelLogs, emptyFuelSlot: true })
+          if (full?.name === 'charcoal' && full.have >= 2) fuel = full
+        }
+        if (fi && fi.name !== fuel.name) await f.takeFuel()
+      } catch {}
       const need = Math.ceil(n / fuel.per)
       const fuelItem = mcData.itemsByName[fuel.name]
       const qty = Math.min(need + (fuel.per < 2 ? 1 : 0), fuel.have)

@@ -1755,18 +1755,27 @@ test('mixed fuel: three ordinary torch and mining cycles use one furnace visit e
   assert.deepEqual([furnace.opens, furnace.closes, elapsed], [3, 3, 360000])
 })
 
+test('mixed fuel: a preloaded coal stays in the furnace and covers the batch with one more coal', async t => {
+  const { smelt, furnace, bag } = ordinarySmelt(t)
+  Object.assign(bag, { raw_iron: 12, charcoal: 2 })
+  furnace.fuel = { name: 'coal', count: 1 }
+  assert.ok(await smelt.run())
+  assert.deepEqual([bag.iron_ingot, bag.coal, bag.charcoal, furnace.opens], [12, 0, 2, 1])
+})
+
 test('mixed fuel: prefer coal on ties and never count project charcoal toward a full load', t => {
   const { skills, bag } = ordinarySmelt(t)
+  const plan = n => skills.fuelPlan(n, { emptyFuelSlot: true })
   bag.charcoal = 2
-  assert.equal(skills.fuelPlan(8).name, 'coal')
-  for (const n of [9, 12, 14]) assert.equal(skills.fuelPlan(n).name, 'charcoal')
-  assert.equal(skills.fuelPlan(15).name, 'coal')
+  assert.equal(plan(8).name, 'coal')
+  for (const n of [9, 12, 14]) assert.equal(plan(n).name, 'charcoal')
+  assert.equal(plan(15).name, 'coal')
   bag.coal++
-  assert.equal(skills.fuelPlan(12).name, 'coal')
+  assert.equal(plan(12).name, 'coal')
   bag.coal--
   skills.inProjectField = () => true
   skills.projectBill = () => ({ charcoal: 1 })
-  assert.equal(skills.fuelPlan(12).name, 'coal')
+  assert.equal(plan(12).name, 'coal')
 })
 
 test('mixed fuel: an uncollected furnace output earns no ingots', async t => {
