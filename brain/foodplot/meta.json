@@ -1,0 +1,11 @@
+{
+  "name": "foodplot",
+  "version": 1,
+  "kind": "job",
+  "summary": "Underground carrot plot: build beds, harvest, replant, bank the surplus it made and expand once it has paid for it.",
+  "requires": [],
+  "provides": [
+    "foodplot"
+  ],
+  "claims": []
+}

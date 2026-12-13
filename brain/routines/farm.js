@@ -35,8 +35,10 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   const cropIds = () => Object.keys(crops.CROPS).map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
   function ripeAt(site) {
     return FS.findBlocks(bot, { point: site.pos, matching: cropIds(), maxDistance: site.radius, count: 400 })
-      .filter(p => crops.isRipe(bot.blockAt(p), bot.blockAt(p.offset(0, -1, 0))))
+      .filter(p => crops.isRipe(bot.blockAt(p), bot.blockAt(p.offset(0, -1, 0))) && !otherOwner(p))
   }
+  // a crop inside another job's plot (brain/foodplot) is that job's to harvest and replant: never picked here
+  const otherOwner = (p) => { try { return !!(bot._foodplot && bot._foodplot.owns(p)) } catch { return false } }
 
   // ---------- small steps ----------
   async function collectNear(ctx, p) {

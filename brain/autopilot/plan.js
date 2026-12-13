@@ -1505,7 +1505,7 @@ module.exports = function plan(G, S, M, api, log) {
     const h = home(); if (!h) return
     const fl = findBlocks({ matching: ids(/^farmland$/), maxDistance: 32, count: 120, point: h })
     st.farm = st.farm || []
-    for (const p of fl) if (!st.farm.some(q => q[0] === p.x && q[1] === p.y && q[2] === p.z)) st.farm.push([p.x, p.y, p.z])
+    for (const p of fl) if (!st.farm.some(q => q[0] === p.x && q[1] === p.y && q[2] === p.z) && !(bot._foodplot && bot._foodplot.owns(p))) st.farm.push([p.x, p.y, p.z])   // the food plot's beds are its own (brain/foodplot)
     if (st.farm.length > 120) st.farm = st.farm.slice(-120)
   }
   steps.push({ id: 'berries', budget: 120000, cool: 90000, need: () => { if (S.isNight() || cnt('sweet_berries') >= 24) return false; const h = home(); if (!h) return false; return findBlocks({ matching: ids(/^sweet_berry_bush$/), maxDistance: 32, count: 40, point: h }).some(p => { const b = S.block(p); return b && b.metadata >= 2 }) }, run: async () => {
