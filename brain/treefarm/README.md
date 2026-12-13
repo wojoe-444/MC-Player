@@ -80,6 +80,36 @@ Tests: `test/treefarm.layout.test.js` (pure), `test/treefarm.farm.test.js` (mock
 
 Not proven: a farm under a real cave roof (underground mode is geometry and unit tests only), Serene Seasons winter (saplings do not grow in some seasons: check on the live world), bone meal (not used).
 
+## The birch chamber (CIV-10, #726): production underground, opt-in
+
+A player builds an underground chamber with a chest of starter supplies in it. The bot builds a lit birch lattice there, harvests it, replants it, puts the net new logs into the chamber chest and adds lattice blocks while there is room. Code: `chamber.js`. It reuses `layout.js` and `farm.js` in underground mode, and `engine.run` for the felling. It is **off unless asked**: no routine runs until "chamber routine on".
+
+**What the player provides.** The chamber needs a flat floor with a roof above it. Birch needs **9 free blocks above a stone floor**, or 8 above dirt. The room must be at least 5 x 5 of free floor, and 13 x 9 for the first 3 x 2 block. Put one chest in the chamber (on the floor or one block up) with birch saplings, dirt (one per sapling on stone) and torches. A starting bag of 10 saplings, 24 dirt and 48 torches is enough for the first 3 x 2 block, with room to spare. The bot needs an axe.
+
+**How to use it** (chat, all through `api.commands` and `onChat`, matched before the other tree phrases):
+
+| say | does |
+|---|---|
+| `birch chamber here` / `this is the birch chamber` (high) | Stand inside the chamber. The bot flood-fills the floor from where it stands, counting only cells with a roof, so an opening to the sky is not part of it. It finds the chests (storage), the furniture (beds, tables, furnaces, doors ...) and blocks other players placed (from the placed-block log), and says how big a lattice fits. |
+| `build the birch chamber` (high) | Takes saplings, dirt and torches from the chamber chest, lays out the biggest lattice block that fits, puts a dirt block on the stone under each sapling spot, plants birch and lights every square. |
+| `work the birch chamber` (high) | One cycle. Tend: pick up drops, replant, relight. Harvest: fell the grown lattice trees with the engine, then replant. Expand when allowed. Deposit. |
+| `chamber routine on` / `off` | The idle routine `forestry` (off by default) runs a cycle every `cycleMinutes` (10) while idle. Night does not stop it underground. |
+| `birch chamber status` | Blocks, saplings, grown trees, empty spots, torches, the production ledger, and what the next expansion is waiting for. |
+| `stop the chamber` | Cancels the running chamber task. A pillar is always taken down first. |
+| `forget the chamber` | Forgets the saved chamber. Nothing in the world changes. |
+
+**Rules it keeps.**
+- **Builds and zones.** A lattice block covers free floor cells only, so it never covers a wall, chest or bed. It stays `protectPad` (2) blocks away from furniture and outside any `api.privateZones()`.
+- **Trees.** It fells only trees that stand on its own lattice spots. A log pillar on stone is not a tree and is left alone.
+- **Sapling reserve.** `reserveSaplings` (2) always stays in the bag for replanting. Planting and expansion never use it. Before a harvest, one more sapling is kept for each tree about to be felled.
+- **Deposits.** Only net new logs go into the chest. The logs the bot carried in stay in the bag (the cycle's baseline is saved, so a stopped cycle is counted once when it resumes). Saplings above `keepSaplings` (8), sticks above 16 and leaf blocks go into the chest too. It never uses the base wood chests or the furnace chests.
+- **Expansion.** A new block is added only when every existing spot is planted, the farm has produced `expandAfterTrees` (2) trees since the last block, and there are `expandMinSaplings` saplings above the reserve plus the torches and dirt it needs. It stops at `maxBlocks` (4) or when the chamber is full. The status line says what it is waiting for.
+- **Ownership.** Each dirt block it lifts is recorded per block (`farm.lifted`).
+
+**Isolation.** Chamber farms live in `state.chamber`, never in `state.farms`. The surface farm, the think-brain's `tree_farm` skill and the keep-natural-trees policy are unchanged. Engine runs for the chamber go through `engine.withScope`: chamber chests only, chamber areas only, no work-site chest, and no change to the base routine's clock. Their pending replants and decay visits are tagged `scope: 'chamber'`, and base runs skip them (and the reverse). Food and crops are not touched.
+
+**Status of the evidence.** Proven offline only, with the mock bench in `test/treefarm.chamber.test.js` (6 tests, about 25 s). The tests cover marking and refusals: a sky opening, a low ceiling, a missing chest. They cover the build (stocked only from the chamber chest, dirt lifted, the reserve kept, every square lit, furniture left untouched, state saved). They cover a full cycle: harvest, birch replanted, only net new logs deposited, expansion into a second block that does not overlap the first, a torch in a corner against two walls, and the base state unchanged. They cover expansion refusals, cancelling mid-harvest and resuming, and that the routine is off by default with chat routed to it. **Not proven**: anything on a real server. That includes real growth under torch light underground (the lab proved it at the surface only), pillar timing under a ceiling, and the 30-minute unattended certification the issue asks for.
+
 ## Tests
 
 `node --test test/treefarm.test.js test/treefarm.clear.test.js test/treefarm.canopy.test.js test/treefarm.schedule.test.js` (61 tests, ~85 s, helpers in `test/treefarm.helpers.js`: mock bot with jump/fall physics, trees, items that fall, the real `brain/los.js`). Covers tree recognition (houses, stripped, small, persistent leaves), short and 16-tall trees, 2x2 dark oak, no dirt / dirt from a chest, line of sight, replant (timeouts, no sapling, from chest), deposit rules and full chests, danger, abort and crash on the pillar, only-own-blocks descent, lava in hand, idle site rules/quiet/night/due, grove, work-site chest (far, near, recovery), chat phrases, and loading through the real `brain/index.js`.
