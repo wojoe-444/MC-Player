@@ -65,7 +65,7 @@ first tries restock and finds no chest. The rows below start after that miss.
 | --- | --- | --- |
 | Stone only | iron, tool-kit | Four cuts bring cobble to six. Two fresh picks, two deepslate left. |
 | Deepslate only | iron, tool-kit | Four cuts bring deepslate to six. Two fresh picks, two cobble left. |
-| Two of each | iron, tool-kit, tool-kit | Four of each after mining. One usable pick per craft step, one of each material left. |
+| Two of each | iron, tool-kit | Four of each after mining. Two separate recipes leave two usable picks and one of each material. |
 | First approach blocked, then stone | iron, iron, tool-kit | Zero cuts on the first attempt, four on the second, two fresh picks. |
 | No drops collected | iron, tool-kit | Both picks break. The kit crafts a wooden pick and the picker selects stone next. |
 | Approaches blocked throughout | iron four times | Zero cuts, both worn picks and both partial stacks unchanged. |
@@ -80,9 +80,28 @@ The probe runs `G.step`, the iron plan, `M.tunnel`, cell clearing, tool
 selection, the craft planner and Mineflayer recipe lookup. It simulates
 movement, approach success, damage, pickup and recipe inventory deltas.
 The clock advances 16 seconds between decisions. There is no exposed ore.
-The probe stops at two usable stone picks, a wooden pick or five decisions.
+The probe checks the next picker decision after two usable stone picks
+or a wooden pick and caps the run at five dispatches.
 It does not establish live drop rates, successful gathering after the
 wooden craft, indefinite stalling, or expedition delivery.
+
+### Mixed drops compared with #712
+
+With the table in reach, the mixed run at f66d2d3 dispatched tool-kit
+twice. The first craft used three deepslate and the second used three
+cobblestone. The revised run dispatches tool-kit once. Both runs make two
+craft calls and two recipe transfers, walk zero times, retain two sticks
+and all 16 logs, and select iron next. Calls to ensureTable fall from two
+to one. Each successful kit dispatch sets a 1,000 ms cooldown. The second
+dispatch no longer has to wait for the first cooldown. The fixture's
+16-second advance is synthetic and gives no wall-clock speed estimate.
+
+The extra recipe needs a verified first pick, an intact second material,
+two sticks already in the bag and a nearby table. It cannot walk, place a
+table, make ingredients or retry. If the first craft reclaimed a portable
+table, the spare can still take another turn. A failed second transfer
+leaves the first pick and triggers the ordinary 60-second failure cooldown.
+The test checks the next iron decision only, without running another trip.
 
 ## Other risks noted, not verified
 
