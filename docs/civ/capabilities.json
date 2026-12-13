@@ -126,7 +126,21 @@
     "A bounded played run on observed, unsupplied cobblestone (from the bot's own mining) with the net output read from the chest."
    ]
   },
-  { "id": "civ-23", "issue": 738, "title": "Provision expeditions and replace lost kits", "status": "planned", "unlocks": ["civ-32"] },
+  {
+   "id": "civ-23", "issue": 738, "title": "Provision expeditions and replace lost kits", "status": "provisional",
+   "requires": ["civ-13"], "unlocks": ["civ-32"],
+   "assumptions": [
+    "A human names the kit chest and the loadout and stocks the warehouse (a stocked fixture, not renewable supply); food, tools, light and blocks are exact item names.",
+    "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts).",
+    "A remote loss is simulated by emptying the kit chest between runs; the readiness clock is a fake that moves a fixed step per action."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/kits.test.js", "at": "2026-12-13", "result": "pass", "summary": "a kit packed above the warehouse reserve, verified by reading the kit chest, lost and replaced with only the gap fetched; readiness measured; repeated empty tries block until retry; own food and restart charcoal never delivered; other consumers' and the other job's reservations kept; interrupted run resumed; irreplaceable items refused; chat module over real fetch and store skills" }],
+   "remaining": [
+    "A played run that packs a kit from observed, unsupplied warehouse stock with real chest reads and walking.",
+    "A real remote loss (the human dies with the kit far away) and a replacement whose readiness is measured in play.",
+    "Tool durability: a worn pickaxe in the kit chest counts as present today."
+   ]
+  },
   { "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "planned", "unlocks": [] },
   { "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "planned", "unlocks": [] },
   { "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "planned", "unlocks": ["civ-32"] },
