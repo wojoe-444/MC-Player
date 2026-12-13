@@ -102,3 +102,19 @@ test('control: a goal 5 blocks up is walked to from where the bot stands, with n
   assert.ok(walk, 'the walk to the goal was made')
   assert.equal(walk.y, 40, 'the walk started where the bot stood: no ride for a goal under 7 blocks up')
 })
+
+test('a safety takeover during ascent prevents the fallback walk', async () => {
+  const r = rig(40)
+  const vc = climbClock(r)
+  try {
+    r.bot.lookAt = async () => {
+      r.bot.emit('goal_updated', {})
+      r.bot.emit('goal_updated', null)
+      r.bot.controlState.forward = true
+    }
+    const result = await r.S.goto(new GoalNear(5, 52, 5, 2)).catch(e => e)
+    assert.deepEqual(r.calls, [])
+    assert.equal(result.name, 'AbortError')
+    assert.equal(r.bot.controlState.forward, true)
+  } finally { vc.restore(); r.dispose() }
+})
