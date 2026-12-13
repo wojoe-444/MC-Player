@@ -722,12 +722,13 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (!spawned.size || ctx !== S.ctx || generation !== api.nav?.nav?.generation) return
       ctx?.checkpoint()
       const entity = [...spawned].find(raw)
-      if (!entity || stopWhen?.() || S.hazardNear(p, 1).lava) return
+      if (!entity) return
       const ms = Math.min(1250, Math.min(end, S.stepDeadline || Infinity) - now())
       if (ms <= 0) return
       const allowed = () => entity.position && flo(entity.position).equals(p) && raw(entity) &&
         S.count('raw_iron') === iron && S.freeSlots() > 1 && !S.inProjectField?.() &&
-        AIR.test(S.block(p)?.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b, true) && !S.zoneRefuses(p)
+        AIR.test(S.block(p)?.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b, true) && !S.zoneRefuses(p) &&
+        !stopWhen?.() && !S.hazardNear(p, 1).lava
       await S.pickup(6, ms, { entity, allowed })
     }
     return { close, finish }

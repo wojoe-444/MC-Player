@@ -108,6 +108,7 @@ async function trial(t, kind, delay, retry, gather = false) {
         if (kind === 'shortStep') S.stepDeadline = Date.now() + 650
       }
       if (gather && ms === 600 && kind === 'handoff') S.ctx = { ...S.ctx }
+      if (gather && ms === 600 && kind === 'lateLava') sim.set(3, 64, 1, 'lava')
       if (gather && ms === 600 && kind === 'changed') bot.entities[10].getDroppedItem = () => ({ name: 'coal' })
       if (gather && ms === 300 && kind === 'cancelSync') cancelled = true
       if (gather && ms === 300 && kind === 'missing') delete bot.entities[10]
@@ -138,7 +139,7 @@ async function trial(t, kind, delay, retry, gather = false) {
     const before = listeners()
     const work = gather ? S.gather(/^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, kind === 'quota' ? 1 : 6, {
       radius: 7, ms: kind === 'expired' ? 5100 : kind === 'short' ? 5250 : 45000,
-      stopWhen: () => (kind === 'stop' && dugAt != null) || (kind === 'stopSync' && sim.now() - dugAt >= 300)
+      stopWhen: () => (kind === 'lateStop' && dugAt != null && sim.now() - dugAt >= 600) || (kind === 'stop' && dugAt != null) || (kind === 'stopSync' && sim.now() - dugAt >= 300)
     }) : mineLast(S, S.block(ore), retry)
     work.then(v => { result = v }, e => { error = e })
       .finally(() => { elapsed = sim.now() - dugAt })
@@ -197,7 +198,7 @@ for (const [kind, delay] of [
 // Withhold only entitySpawn in the control. Both arms see the same entity map,
 // metadata, itemDrop, physics and gather's existing setImmediate.
 for (const kind of ['late', 'quota', 'mixed', 'visible', 'later', 'none', 'unrelated',
-  'sync150', 'sync250', 'sync300', 'sync550', 'cancelSync', 'changed', 'missing',
+  'sync150', 'sync250', 'sync300', 'sync550', 'cancelSync', 'changed', 'missing', 'lateStop', 'lateLava',
   'lava', 'field', 'fullAfter', 'banned', 'combat', 'established', 'shortStep', 'stopSync', 'noSync', 'nextFailed',
   'remote', 'unknown', 'other', 'gain', 'space', 'cancel', 'owner', 'goal', 'handoff',
   'hazard', 'zone', 'protected', 'step', 'expired', 'short', 'stop', 'unchanged']) {
@@ -214,7 +215,7 @@ for (const kind of ['late', 'quota', 'mixed', 'visible', 'later', 'none', 'unrel
       assert.equal(observed.walks, 1)
       assert.equal(base.elapsed, 550)
       assert.equal(observed.elapsed, 1050)
-    } else if (['handoff', 'changed'].includes(kind)) {
+    } else if (['handoff', 'changed', 'lateStop', 'lateLava'].includes(kind)) {
       assert.deepEqual(observed, { ...base, elapsed: 600 })
     } else if (kind === 'short' || kind === 'shortStep') {
       assert.equal(observed.walks, 1)

@@ -64,3 +64,7 @@ The following serial offline run passed all 182 tests with NODE_PATH as above.
 ```powershell
 node --test --test-concurrency=1 test/iron-final-drop.test.js test/offline-iron-387c632-pickup.test.js test/pickup-navigation.test.js test/skillcontract.test.js test/skillcontract.skills.test.js test/skillcontract.trace.test.js test/audit-iron-injured-no-food.test.js test/review-iron-retreat-liveness.test.js test/skilllearn.skills.test.js test/fix-flag-no-tool-stone.test.js
 ```
+
+## Integration checks
+
+A stop condition or adjacent lava appearing at 600 ms, during the yield before navigation starts, initially allowed the pickup walk in both cases. The focused pickup now rechecks both conditions during navigation as well as before it. Both cases start zero walks. The combined serial run passed 216 tests, including the two new cases, automatic lighting and navigation handoffs.
