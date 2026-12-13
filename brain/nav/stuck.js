@@ -130,6 +130,7 @@ class StuckMonitor extends require('events') {
   // ---- escalation ----
   stuck(why) {
     const bot = this.bot, p = bot.entity.position
+    const goal = this.goal
     if (this.t - this.lastTrouble > this.cfg.calmTicks) this.level = 0
     this.level++
     this.lastTrouble = this.t
@@ -138,6 +139,7 @@ class StuckMonitor extends require('events') {
     const next = this.livePath[0]
     this.log(`stuck (${why}) level ${this.level} at ${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}${next ? ' heading for ' + Math.floor(next.x) + ',' + Math.floor(next.y) + ',' + Math.floor(next.z) : ''}`)
     this.emit('stuck', { level: this.level, why, pos: p.clone() })
+    if (this.goal !== goal) return
     const penalize = (r, w) => { if (next) this.pen.addArea(next.x, Math.floor(next.y + 1e-3), next.z, r, w, 1800) }
     switch (this.level) {
       case 1: return this.begin('jump', 6, { jump: true, forward: this.safe(0, 2.4) })
@@ -150,7 +152,7 @@ class StuckMonitor extends require('events') {
         this.level = 0
         this.emit('stuck-fail', { pos: p.clone(), next: next ? next.clone() : null })
         // giving up means nothing keeps pushing at the obstacle (a go-to that listens has already cleared its goal; a bare goal would be pushed at again)
-        bot.pathfinder.setGoal(null); bot.clearControlStates()
+        if (goal && this.goal === goal) { bot.pathfinder.setGoal(null); bot.clearControlStates() }
     }
   }
 
@@ -187,8 +189,9 @@ class StuckMonitor extends require('events') {
     const bot = this.bot
     const goal = this.goal, dynamic = this.dynamic
     this.action = { name, left: ticks, controls, goal, dynamic }
-    bot.pathfinder.setGoal(null)                       // pause the pathfinder (this also clears its control states)
-    this.applyControls(controls)
+    this.pausing = true
+    try { bot.pathfinder.setGoal(null) } finally { this.pausing = false }
+    if (this.action) this.applyControls(controls)
   }
   applyControls(c) {
     for (const k of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) this.bot.setControlState(k, !!c[k])

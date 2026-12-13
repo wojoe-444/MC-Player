@@ -153,36 +153,27 @@ class Reach {
       ? new Set(bot.registry.blocksArray.filter(b => ATTACHED.test(b.name)).map(b => b.id))
       : null
     this._tick = () => { this.t++ }
-    this._goal = (g) => this.onGoalUpdated(g)
     bot.on('physicsTick', this._tick)
-    bot.on('goal_updated', this._goal)
   }
-  detach() { this.bot.removeListener('physicsTick', this._tick); this.bot.removeListener('goal_updated', this._goal); for (const b of this.open) b.end(); this.open.clear() }
+  detach() { this.bot.removeListener('physicsTick', this._tick); for (const b of this.open) b.end(); this.open.clear() }
 
   // ---------- run bookkeeping ----------
   stopped(run) { return !run || run.cancelled || (run.isAborted && run.isAborted()) || this.run !== run }
   // setMovements resets controls. Release dig mode at handoff, never in a stale continuation.
   releaseDig(run) {
+    run.restoreThink?.()
     if (!run.digMode) return
     run.digMode = false
     this.nav.leaveDigMode()
   }
-  cancel(why = 'stopped') {
+  cancel(why = 'stopped', clearControls = true) {
     const run = this.run
     if (!run || run.cancelled) return
     run.cancelled = why
     this.releaseDig(run)
-    try { this.bot.clearControlStates() } catch { /* ignore */ }
+    if (clearControls) { try { this.bot.clearControlStates() } catch { /* ignore */ } }
   }
   internal(fn) { this.internalSet++; try { return fn() } finally { this.internalSet-- } }
-  // Somebody (stop, a routine, the chat) changed the pathfinder goal while we steer by hand: that is a stop or a new job.
-  onGoalUpdated(goal) {
-    const run = this.run
-    if (!run || this.internalSet || (this.phase !== 'manual' && this.phase !== 'placing')) return
-    if (goal) run.cancelled = 'replaced'
-    else if (!run.cancelled) run.cancelled = 'goal changed'
-    this.releaseDig(run)
-  }
   async ticks(n, run) {
     if (run && this.stopped(run)) return
     await new Promise((res) => { let k = 0; const f = () => { if (++k >= n || (run && this.stopped(run))) { this.bot.removeListener('physicsTick', f); res() } }; this.bot.on('physicsTick', f) })
@@ -313,8 +304,12 @@ class Reach {
         const think = Math.min(this.cfg.thinkMax, this.cfg.thinkBase + round * 3000)
         const old = bot.pathfinder.thinkTimeout
         bot.pathfinder.thinkTimeout = think
+        run.restoreThink = () => {
+          run.restoreThink = null
+          if (bot.pathfinder.thinkTimeout === think) bot.pathfinder.thinkTimeout = old
+        }
         let r
-        try { r = await nav.gotoOnce(goal, { label: opts.label, ms: Math.min(this.cfg.planMsMax, this.cfg.planMsBase + this.dist(target) * this.cfg.planMsPerBlock), isAborted: () => this.stopped(run), netherOk: opts.netherOk }) } finally { bot.pathfinder.thinkTimeout = old }
+        try { r = await nav.gotoOnce(goal, { label: opts.label, ms: Math.min(this.cfg.planMsMax, this.cfg.planMsBase + this.dist(target) * this.cfg.planMsPerBlock), isAborted: () => this.stopped(run), netherOk: opts.netherOk }) } finally { run.restoreThink?.() }
         if (r.ok) return { ok: true, via: 'plan' }
         if (this.stopped(run)) break
         if (!RETRY.has(r.err)) return { ok: false, err: r.err }

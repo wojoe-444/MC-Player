@@ -364,3 +364,28 @@ test('goto: a goal_reached event that does not match the bot\'s position is igno
   assert.ok(m.handle.nav.falseArrivals >= 1)
   m.close()
 })
+
+for (const stage of ['leg', 'preparation', 'late abort']) test('waypoint handoff during ' + stage + ' keeps the safety goal', async t => {
+  const m = await setup({ build: FLAT, waypoints: { farm: { x: 180, y: 64, z: 0 } } })
+  t.after(() => m.close())
+  const { bot } = m.sim
+  let release
+  if (stage === 'preparation') m.safehand.ensureSafeForMove = () => new Promise(resolve => { release = resolve })
+  m.route('OGWO', 'go to farm')
+  const turn = () => new Promise(resolve => setImmediate(resolve))
+  await turn()
+  if (stage !== 'preparation') assert.equal(m.handle.nav.current.label, 'route leg')
+  const other = new goals.GoalBlock(-5, 64, 0)
+  bot.pathfinder.setGoal(other)
+  bot.setControlState('left', true)
+  if (release) {
+    m.safehand.ensureSafeForMove = async () => {}
+    release()
+  }
+  if (stage === 'late abort') m.scheduler.cancel(m.scheduler.running.key)
+  await turn()
+  await turn()
+  assert.strictEqual(bot.pathfinder.goal, other)
+  assert.ok(bot.controlState.left)
+  assert.equal(m.handle.nav.current, null)
+})

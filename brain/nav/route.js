@@ -250,6 +250,7 @@ function reachableFrontier(bot, target, { radius = 56, visited = [], maxCells = 
 // ---------------------------------------------------------------- executor
 // deps: { nav, bot, goals, say, log, map (may be null), isAborted }
 // target: { x, z, y? }  opts: { legLen, arriveRadius, maxLegs, maxMs, finalGoal }
+const interrupted = err => ['aborted', 'replaced', 'goal changed', 'stopped', 'nav stopped'].includes(err)
 async function travel(deps, target, opts = {}) {
   const { nav, bot, goals, log = () => {}, isAborted = () => false, map = null } = deps
   const cfg = { gotoOpts: {}, legLen: 72, minLeg: 12, arriveRadius: 6, maxLegs: 160, maxMs: 25 * 60000, legMs: 60000, maxFailures: 7, ...opts }
@@ -270,6 +271,7 @@ async function travel(deps, target, opts = {}) {
     visited.push({ x: f.x, z: f.z })
     log(`frontier: heading for ${Math.round(f.x)}, ${Math.round(f.z)} (${Math.round(f.d)} from the target, ${f.cells} cells searched)`)
     const fr = await nav.goto(new goals.GoalNear(f.x, f.y, f.z, 1), { label: 'route frontier', ms: 45000, isAborted, escalate: false, ...cfg.gotoOpts })
+    if (interrupted(fr.err)) result.err = fr.err
     log(`frontier leg ${fr.ok ? 'ok' : 'failed: ' + fr.err} at ${Math.round(pos().x)}, ${Math.round(pos().z)}`)
     return true
   }
@@ -280,7 +282,9 @@ async function travel(deps, target, opts = {}) {
     if (Date.now() - t0 > cfg.maxMs) { result.err = 'route took too long'; return result }
     if (result.legs >= cfg.maxLegs) { result.err = 'too many legs'; return result }
     if (frontierMode) {
-      if (!(await frontierStep()) || visited.length > 40) { result.err = `blocked near ${Math.round(pos().x)}, ${Math.round(pos().z)} (nowhere left to explore)`; return result }
+      const attempted = await frontierStep()
+      if (result.err) return result
+      if (!attempted || visited.length > 40) { result.err = `blocked near ${Math.round(pos().x)}, ${Math.round(pos().z)} (nowhere left to explore)`; return result }
       if (hdist(pos(), target) < modeBest - 10) { frontierMode = false; consecutiveFail = 0; len = cfg.legLen }
       continue
     }
@@ -294,7 +298,7 @@ async function travel(deps, target, opts = {}) {
     result.legs++
     const before = hdist(p, target)
     const r = await nav.goto(goal, { label: 'route leg', ms: cfg.legMs, isAborted, escalate: false, ...cfg.gotoOpts })
-    if (r.err === 'aborted') { result.err = 'aborted'; return result }
+    if (interrupted(r.err)) { result.err = r.err; return result }
     const gained = before - hdist(pos(), target)
     if (r.ok || gained >= Math.min(len * 0.5, 20)) { consecutiveFail = 0; len = Math.min(cfg.legLen, len * 1.5); continue }
     // ---- recovery ----
@@ -305,6 +309,7 @@ async function travel(deps, target, opts = {}) {
     if (consecutiveFail % 3 === 2) {                                                                          // look for a real way on in the loaded world
       if (!map) { frontierMode = true; modeBest = hdist(pos(), target); continue }
       await frontierStep()
+      if (result.err) return result
       continue
     }
     avoid.push({ x: tgt.x, z: tgt.z, r: 40, w: 400 })                                                         // plan around the trouble spot
@@ -351,4 +356,4 @@ function planTravel({ from, to, portals = [], shortcutMin = 900, netherCost = 2.
   return { kind: 'unsupported', steps: [], err: `no route from dimension ${from.dim} to ${to.dim}` }
 }
 
-module.exports = { classify, planRoute, nextTarget, probeStandable, reachableFrontier, loadedReach, travel, planTravel, simplify, Heap }
+module.exports = { classify, planRoute, nextTarget, probeStandable, reachableFrontier, loadedReach, travel, interrupted, planTravel, simplify, Heap }
