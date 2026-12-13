@@ -270,6 +270,7 @@ module.exports = function plan(G, S, M, api, log) {
       const h = home()
       const shipment = route.trip(), owner = S.ctx, deadline = S.stepDeadline
       const cargo = shipment?.stage === 'return' ? shipment.cargo : 0
+      const baseline = shipment?.baseline
       // with a shelter round the bed: to the cell outside its door first, then in through the door to a floor cell beside the bed.
       // A plain go-to near the bed ended on the shelter roof twice (13:01, 14:48: 'cannot sleep: the bed is too far').
       let r
@@ -295,7 +296,7 @@ module.exports = function plan(G, S, M, api, log) {
       if (cargo && r?.ok && asleep && !bot.isSleeping && !S.isNight() && shipment === route.trip() &&
           shipment.stage === 'return' && shipment.cargo === cargo && owner === S.ctx && !S.aborted() &&
           deadline === S.stepDeadline && Date.now() < deadline && home()?.equals(h) && route.atHome() &&
-          cnt('raw_iron') >= shipment.baseline + cargo) {
+          shipment.baseline === baseline && cnt('raw_iron') >= baseline + cargo) {
         S.check()
         route.mark(shipment, 'deliver', 'home with loaded iron after sleep')
       }

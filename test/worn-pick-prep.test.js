@@ -567,7 +567,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
       if (G.lastStep !== 'night-home') return walk(goal, opts)
       costs.walksHome.push([goal.x, opts.dig, opts.escalate])
       bot.entity.position = home.offset(goal.x, 0, 0)
-      return { ok: true }
+      return { ok: night !== 'failed walk' }
     }
     bot.findBlock = ({ matching }) => matching.includes?.(registry.blocksByName.red_bed.id) ? bot.blockAt(home.floored()) : null
     bot.sleep = async () => {
@@ -587,6 +587,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
         if (night === 'hungry') bot.food = 14
         if (night === 'lost') consume(registry.itemsByName.raw_iron.id, null, 1)
         if (night === 'changed') trip.cargo--
+        if (night === 'baseline') { trip.baseline++; add('raw_iron', 1) }
       }
       advance(ms)
     }
@@ -661,13 +662,13 @@ test('iron night cycles across two sleeps with only the first loaded walk blocke
   assert.equal(S.count('iron_pickaxe'), 1)
 })
 
-for (const night of ['denied', 'early', 'owner', 'cancel', 'abort', 'deadline', 'away', 'airborne', 'lost', 'changed']) {
+for (const night of ['denied', 'early', 'owner', 'cancel', 'abort', 'deadline', 'away', 'airborne', 'lost', 'changed', 'failed walk', 'baseline']) {
   test('iron night keeps return pending: ' + night, async t => {
     const { steps, trip, S, G } = await overnight(t, night, 3)
     assert.deepEqual(steps, ['wood-stock', 'iron', 'night-home'])
     assert.equal(trip.stage, 'return')
     assert.equal(trip.delivered, 0)
-    assert.equal(S.count('raw_iron'), night === 'lost' ? 1 : 2)
+    assert.equal(S.count('raw_iron'), night === 'lost' ? 1 : night === 'baseline' ? 3 : 2)
     assert.equal(S.count('coal'), 8)
     if (night === 'abort') assert.ok(!G.ironRoute.trip())
   })
