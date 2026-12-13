@@ -761,10 +761,15 @@ module.exports = function ladder(bot, S, goals, v, log) {
     if (!L.inColumn(sh)) await L.enterColumn(sh)
     const exits = L.exits(sh)
     if (L.inColumn(sh)) {
-      await L.rideTo(sh, Math.max(e.y, exits.length ? exits[0].y : e.y) + 0.4, 45000)
+      const reached = await L.rideTo(sh, Math.max(e.y, exits.length ? exits[0].y : e.y) + 0.4, 45000)
+      // Jumping toward surface exits under a solid ceiling can push us
+      // back into the branch. Keep the normal no-dig walk below.
+      const ceiling = bot.entity.position.floored().offset(0, 2, 0)
+      const capped = sh.expedition && !reached && L.inColumn(sh) && ceiling.y < e.y &&
+        S.block(ceiling)?.shapes?.some(([x, y, z, X, Y, Z]) => x === 0 && y === 0 && z === 0 && X === 1 && Y === 1 && Z === 1)
       // step off: face an exit and walk onto it, jumping (the last rung tops out a little under the floor level)
       for (const x of exits) {
-        if (outAt(sh)) break
+        if (capped || outAt(sh)) break
         const t0 = Date.now()
         bot.on?.('goal_updated', guard.onGoal)
         try {

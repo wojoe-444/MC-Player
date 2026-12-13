@@ -124,3 +124,31 @@ per placement and 750 ms per ore pickup attempt. Stone drops enter the
 bag immediately. Movement, placement, inventory updates and furnace
 transfers are simulated. This does not measure server timing, drop delay
 frequency, pathfinding, or a sustained increase in ingots per hour.
+
+## Loaded returns with offline physics
+
+Run the command above with `--test-name-pattern='physical shaft'`.
+The bot starts on the top rung at y64, descends to y40, cuts the branch,
+and receives one late raw iron on the walk back. Before the first ascent
+the fixture leaves the shaft intact, removes the y42 rung, or replaces
+it with bedrock. Production descent, repair, climb and exit controls drive
+prismarine-physics at 50 ms per tick. The open branch remains in the
+collision world. The fallback walk to the surface always fails.
+
+With the ladder module from bb12c39 and with the guard, both passable
+cases took 223 forward ticks up, delivered one ingot on turn three and
+left one raw iron. Repair spent one ladder. All cases cut 49 blocks.
+
+With bedrock overhead the old exit loop aimed at four surface cells for
+up to 2.5 seconds each. Every attempt ended in the branch at x=-1.
+Across three failed returns the bot held forward for 402 + 409 + 409
+ticks. Skipping exit jumps after a failed expedition climb under a full
+cube below entry kept it in the column at x=0 for 202 ticks per attempt.
+That saves 614 forward ticks (30.7 simulated seconds). The no-dig exit
+walk still runs. Both versions exhaust three failures with zero score
+and two raw iron in inventory.
+
+The fixture resets velocity between rides and advances physics only for
+ladder movement. Branch travel, visibility, placement receipts, inventory
+and smelting remain synthetic. Bedrock models an impassable obstruction.
+This measures wasted controls, not server time or delivery throughput.

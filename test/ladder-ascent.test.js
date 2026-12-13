@@ -228,3 +228,27 @@ for (const phase of ['initial repair', 'exit aim', 'exit walk']) {
     if (phase !== 'exit walk') assert.deepEqual(writes, [])
   })
 }
+
+for (const condition of ['cap', 'partial', 'unknown', 'near surface', 'ordinary shaft']) {
+  test('failed ascent exit controls under ' + condition, async t => {
+    const { bot, L, S, writes, walks } = fixture(t)
+    L.repair = async () => 0
+    L.exits = () => [v(1, 64, 0)]
+    L.rideTo = async () => {
+      if (condition === 'near surface') bot.entity.position.y = 62
+      return false
+    }
+    S.block = () => condition === 'unknown' ? null : {
+      shapes: [[0, 0, 0, 1, condition === 'partial' ? 0.5 : 1, 1]]
+    }
+    S.goto = async (goal, opts) => {
+      walks.push(goal)
+      assert.deepEqual(opts, { dig: false, ms: 20000, escalate: false })
+      bot.entity.position = goal.offset(0.5, 0, 0.5)
+      bot.entity.onGround = true
+    }
+    assert.equal(await L.up({ ...shaft, expedition: condition !== 'ordinary shaft' }), true)
+    assert.equal(writes.some(w => w[0] === 'jump'), condition !== 'cap')
+    assert.deepEqual(walks, [v(1, 64, 0)])
+  })
+}
