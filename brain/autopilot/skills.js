@@ -229,8 +229,9 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null, noLadders, _pickup } = {}) => {
     S.check()
     const ctx = S.ctx, deadline = S.stepDeadline
+    const generation = api.nav?.nav?.generation
     const checkWalk = () => {
-      if (ctx !== S.ctx) throw Object.assign(new Error('movement owner changed'), { name: 'AbortError' })
+      if (ctx !== S.ctx || generation !== api.nav?.nav?.generation) throw Object.assign(new Error('movement owner changed'), { name: 'AbortError' })
       S.check()
     }
     // always give timers a turn: a caller looping on goals that are already satisfied (nav returns without awaiting a tick) starved the
@@ -250,34 +251,51 @@ module.exports = function makeSkills({ bot, api, log }) {
       let offAbort = null
       const isAborted = () => !!(ctx?.aborted || (deadline && Date.now() > deadline))
       try {
-        const walk = nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted })
-        const run = nav.reach.run?.goal === goal ? nav.reach.run : null
+        const request = { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted }
+        const walk = nav.goto(goal, request)
+        // A synchronous goal_updated listener can already have started another walk.
+        const owner = nav.nav?.owner?.request === request ? nav.nav.owner : null
         if (ctx?.onAbort) offAbort = ctx.onAbort(() => {
-          if (run ? nav.reach.run !== run || run.cancelled === 'replaced' : nav.nav?.current && nav.nav.current.goal !== goal) return
+          if (!owner || nav.nav.owner !== owner) return
           try { nav.nav.stop('aborted') } catch {}
         })
         const res = await walk
         // A displaced walk must bypass stopMoving and the caller's fallback walks.
-        if (res.err === 'replaced' || run?.cancelled === 'replaced') throw Object.assign(new Error('navigation replaced'), { name: 'AbortError' })
+        // The walk has already been stopped. Preserve timeout accounting without
+        // calling stopMoving again on a possible successor.
+        if (owner?.err && ctx === S.ctx && deadline && deadline === S.stepDeadline && Date.now() > deadline && !ctx?.aborted) {
+          S.stepDeadline = 0
+          throw Object.assign(new Error('step time budget used up'), { name: 'StepTimeout' })
+        }
+        if (owner?.err || res.err === 'replaced' || res.err === 'goal changed') throw Object.assign(new Error('navigation interrupted'), { name: 'AbortError' })
         r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
       } finally { if (offAbort) try { offAbort() } catch {} }
     } else {
       S.setMoves(dig)
-      let timer, offAbort = null
-      const guard = new Promise((res) => {
-        timer = setTimeout(() => { S.stopMoving(); res({ ok: false, err: 'timeout' }) }, ms)
-        if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { S.stopMoving(); res({ ok: false, err: 'aborted' }) })
-      })
-      const run = bot.pathfinder.goto(goal).then(() => ({ ok: true }), (e) => ({ ok: false, err: e && e.name || String(e) }))
-      r = await Promise.race([run, guard])
-      clearTimeout(timer); if (offAbort) try { offAbort() } catch {}
+      let timer, offAbort = null, displaced = false
+      const changed = g => { if (g !== goal) displaced = true }
+      bot.on('goal_updated', changed)
+      try {
+        const run = bot.pathfinder.goto(goal).then(() => ({ ok: true }), (e) => ({ ok: false, err: e && e.name || String(e) }))
+        const guard = new Promise(resolve => {
+          const interrupt = err => resolve({ ok: false, err })
+          timer = setTimeout(() => interrupt('timeout'), ms)
+          if (ctx?.onAbort) offAbort = ctx.onAbort(() => interrupt('aborted'))
+        })
+        r = await Promise.race([run, guard])
+        if (displaced || r.err === 'GoalChanged') throw Object.assign(new Error('navigation interrupted'), { name: 'AbortError' })
+      } finally {
+        bot.off('goal_updated', changed)
+        clearTimeout(timer)
+        if (offAbort) try { offAbort() } catch {}
+      }
     }
     if (r.ok) { // the library resolves on an empty path (noPath/timeout) too: check that we really arrived
       let end = true
       try { end = !goal.isEnd ? true : nav && nav.nav && nav.nav.satisfied ? nav.nav.satisfied(goal) : !!goal.isEnd(S.flo(bot.entity.position)) } catch {}     // one definition of "arrived": the navigator's
       if (!end) { r.ok = false; r.err = 'nopath' }
     }
-    if (!r.ok) { S.stats.gotoFail++; S.stopMoving() }
+    if (!r.ok) { S.stats.gotoFail++; if (!nav && bot.pathfinder.goal === goal) S.stopMoving() }
     S.check()
     return r
   }
@@ -416,6 +434,13 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (refusal === 'ZONE') { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
     if (refusal === 'KNOWN') { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
     if (refusal) return false
+    // Mineflayer sets targetDigBlock only after equip and aim. Count overlapping
+    // attempts so an unwinding owner cannot reopen automatic lighting too early.
+    bot._skillDigs = (bot._skillDigs || 0) + 1
+    try { return await digWithTool(b, beforeDig) } finally { bot._skillDigs-- }
+  }
+
+  async function digWithTool(b, beforeDig) {
     // S.withCtx can replace S.ctx while the original ore task is suspended.
     const checkHand = needsOreTool(b)
     const owner = checkHand ? S.ctx : null

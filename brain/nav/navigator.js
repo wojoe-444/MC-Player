@@ -20,6 +20,7 @@ const { JumpGuard } = require('./jump-guard')
 const { LadderWork } = require('./ladders')
 const B = require('./blocks')
 const { dimOf } = require('./waypoints')
+const { interrupted } = require('./route')
 const { Reach, PROTECTED, SCAFFOLD } = require('./reach')
 
 const TICK_MS = 50
@@ -42,6 +43,8 @@ class Navigator extends EventEmitter {
     this.mvHandle = null
     this.mv = null
     this.current = null           // the goto in flight
+    this.owner = null
+    this.generation = 0
     this.attached = false
     this.lastGoto = null
     this.travel = null            // the learned travel network (brain/nav/travel), set by brain/nav/index.js; null = no recording, no verified-route decision
@@ -52,7 +55,7 @@ class Navigator extends EventEmitter {
     this.ladders = new LadderWork({ bot, goals, log })
     this.ladderOwner = null
     this._onTick = () => this.tick()
-    this._onGoalUpdated = () => { if (this.current) this.rescanDoors() }
+    this._onGoalUpdated = goal => this.onGoalUpdated(goal)
   }
 
   // ---------- life cycle ----------
@@ -110,11 +113,9 @@ class Navigator extends EventEmitter {
   detach() {
     if (!this.attached) return
     const bot = this.bot
-    this.ladderOwner = null
-    this.reach.cancel('nav stopped')
+    this.retire('nav stopped')
     this.digDepth = 0; this.leaveDigMode(true)
     this.reach.detach()
-    if (this.current) this.finish(this.current, { ok: false, err: 'nav stopped' })
     bot.removeListener('physicsTick', this._onTick)
     bot.removeListener('goal_updated', this._onGoalUpdated)
     if (this._patchedEmit && bot.emit === this._patchedEmit) bot.emit = this._origEmit
@@ -211,17 +212,47 @@ class Navigator extends EventEmitter {
     }
   }
 
-  setGoal(c) { c.settingGoal = true; try { this.bot.pathfinder.setGoal(c.goal, c.dynamic) } finally { c.settingGoal = false } }
+  setGoal(c) { this.bot.pathfinder.setGoal(c.goal, c.dynamic) }
+
+  // Ownership spans safehand, travel legs and the deferred result.
+  retire(reason, clearControls = true) {
+    this.ladderOwner = null
+    this.generation++
+    if (this.owner) this.owner.err = reason
+    this.owner = null
+    this.reach.cancel(reason, clearControls)
+    if (this.current) this.finish(this.current, { ok: false, err: reason })
+  }
+
+  // goal_updated runs synchronously before pathfinder resets controls. Restore
+  // dig movements here so delayed cleanup cannot reset the successor's keys.
+  onGoalUpdated(goal) {
+    if (goal && goal === this.current?.goal) return this.rescanDoors() // install, replan or stuck resume
+    if (!goal && (this.reach.internalSet || this.stuck.pausing)) return
+    if (!goal && this.guard.pausing && !['manual', 'placing'].includes(this.reach.phase)) return
+    this.retire(goal ? 'replaced' : 'goal changed', false)
+  }
 
   // ---------- goto ----------
   // opts: { label, ms (default 45000), isAborted(): bool, dynamic, escalate (false = one plain attempt only), maxMs (budget for the escalation) }
   // The public go-to never answers "I can't get there": when the plain attempt fails it escalates (brain/nav/reach.js): digging planner,
   // hand-driven tunnel / bridge / pillar, sidesteps, and it puts back what it broke. It ends only on arrival, an abort, or after maxMs.
   async goto(goal, opts = {}) {
+    if (opts.isAborted?.() || (opts.pickupSignal && (this.owner || this.current || this.reach.run || this.bot.pathfinder.goal || opts.pickupSignal.aborted))) {
+      return { label: opts.label || 'there', ok: false, secs: 0, err: 'aborted' }
+    }
+    this.retire('replaced')
+    const owner = this.owner = { request: opts }
     // the travel network (brain/nav/travel) learns from the journeys that end well: it samples the bot's own position while this go-to runs and keeps the trip if it arrived
     const rec = this.travel && this.travel.begin ? this.travel.begin(goal, opts) : null
     let res = null
-    try { res = await this._goto(goal, opts) } finally { if (rec) { try { rec.end(res) } catch { /* bookkeeping never breaks a go-to */ } } }
+    try {
+      res = await this._goto(goal, opts)
+      if (owner.err && !(owner.err === 'stopped' && res.err === 'aborted')) res = { label: res.label, ok: false, secs: res.secs, err: owner.err }
+    } finally {
+      if (this.owner === owner) this.owner = null
+      if (rec) { try { rec.end(res) } catch { /* bookkeeping never breaks a go-to */ } }
+    }
     return res
   }
   async _goto(goal, opts = {}) {
@@ -234,10 +265,12 @@ class Navigator extends EventEmitter {
   // a goal up a ladder that does not reach - the ladder is climbed or finished by hand (ladders.js: it places ladders, nothing else unless a backing
   // block is needed). opts.noLadders switches that off (ladders.js itself walks with it).
   async gotoOnce(goal, opts = {}) {
+    const requestOwner = this.owner
     // Keep identity across finish()'s deferred resolution and the hand climb, when current is null.
     const owner = this.ladderOwner = {}
     const run = this.reach.run
     const res = await this._gotoPlain(goal, opts)
+    if (requestOwner?.err) return { ...res, ok: false, err: requestOwner.err }
     if (res.ok || opts.noLadders || this.cfg.ladders === false || opts.dynamic) return res
     if (res.err !== 'ladder-loop' && res.err !== 'no path') return res
     const p = this.bot.entity.position
@@ -284,8 +317,8 @@ class Navigator extends EventEmitter {
     const label = opts.label || 'there'
     // A short-lived pickup must never displace a newer walk during async preparation.
     const signal = opts.pickupSignal
-    const cancelled = () => opts.ladderWalk ? opts.isAborted()
-      : signal && (signal.aborted || this.current || opts.isAborted() || this.guard.escaping || this.guard.inDanger() || this.stuck.maneuvering)
+    const owner = this.owner
+    const cancelled = () => owner?.err || opts.isAborted?.() || (signal && (signal.aborted || this.current || this.guard.escaping || this.guard.inDanger() || this.stuck.maneuvering))
     if (cancelled()) return { label, ok: false, secs: 0, err: 'aborted' }
     if (this.current) this.finish(this.current, { ok: false, err: 'replaced' })
     if (this.safehand && this.safehand.ensureSafeForMove) {
@@ -304,13 +337,14 @@ class Navigator extends EventEmitter {
     // standing in lava/fire right now: let the hazard guard get us out first (planning from inside lava finds no path)
     for (let i = 0; i < 100 && (this.guard.escaping || this.guard.inDanger()); i++) {
       await new Promise(res => this.bot.once('physicsTick', res))
-      if (opts.ladderWalk && cancelled()) return { label, ok: false, secs: 0, err: 'aborted' }
+      if (cancelled()) return { label, ok: false, secs: 0, err: 'aborted' }
     }
+    if (this.guard.escaping || this.guard.inDanger()) return { label, ok: false, secs: 0, err: 'hazard' }
     return new Promise((resolve) => {
       const bot = this.bot
       const c = this.current = {
-        goal, label, resolve, ladderWalk: opts.ladderWalk, dynamic: !!opts.dynamic, isAborted: opts.isAborted, startTick: this.t, maxTicks: Math.ceil((opts.ms || 45000) / TICK_MS),
-        replansLeft: this.cfg.replans, awaitingReplan: false, lastH: goal.heuristic ? goal.heuristic(bot.entity.position.floored()) : 0, settingGoal: false
+        goal, label, resolve, dynamic: !!opts.dynamic, isAborted: opts.isAborted, startTick: this.t, maxTicks: Math.ceil((opts.ms || 45000) / TICK_MS),
+        replansLeft: this.cfg.replans, awaitingReplan: false, lastH: goal.heuristic ? goal.heuristic(bot.entity.position.floored()) : 0
       }
       // "reached" is believed only when the bot's real position satisfies the goal (live bug: "Arrived" 77 blocks short of the waypoint)
       c.falseArrivals = 0
@@ -331,13 +365,11 @@ class Navigator extends EventEmitter {
           c.awaitingReplan = true                                              // follow the part we do have, then try again from there
         } else if (r.status === 'success') c.awaitingReplan = false
       }
-      c.onGoal = (g) => { if (c.settingGoal || this.stuck.maneuvering || g === goal) return; if (g === null && this.guard.escaping) return; this.finish(c, { ok: false, err: 'goal changed' }) }
       c.onStuck = () => this.finish(c, { ok: false, err: 'stuck' })
       c.onLoop = () => this.finish(c, { ok: false, err: 'ladder-loop' })
       this.stuck.on('ladder-loop', c.onLoop)
       bot.on('goal_reached', c.onReached)
       bot.on('path_update', c.onPath)
-      bot.on('goal_updated', c.onGoal)
       this.stuck.on('stuck-fail', c.onStuck)
       this.stuck.dynamic = c.dynamic
       this.stuck.reset()
@@ -366,20 +398,15 @@ class Navigator extends EventEmitter {
     const bot = this.bot
     bot.removeListener('goal_reached', c.onReached)
     bot.removeListener('path_update', c.onPath)
-    bot.removeListener('goal_updated', c.onGoal)
     this.stuck.removeListener('stuck-fail', c.onStuck)
     if (c.onLoop) this.stuck.removeListener('ladder-loop', c.onLoop)
     if (this.current === c) this.current = null
-    if (c.offPickup || c.ladderWalk) {
-      c.offPickup?.()
-      // A stuck recovery can temporarily own the controls with a null goal.
-      // Retire our maneuver too, without clearing a replacement owner's keys.
-      if (this.stuck.action?.goal === c.goal) {
-        this.stuck.reset()
-        if (!bot.pathfinder.goal && !this.guard.escaping) bot.clearControlStates()
-      }
-      if (bot.pathfinder.goal === c.goal && !this.guard.escaping) bot.pathfinder.setGoal(null)
-    } else if (!res.ok || bot.pathfinder.goal === c.goal) { if (!this.guard.escaping) { if (this.stuck.maneuvering) this.stuck.dropResume(); else bot.pathfinder.setGoal(null) } }
+    c.offPickup?.()
+    if (this.stuck.action?.goal === c.goal) {
+      this.stuck.reset()
+      if (!bot.pathfinder.goal && !this.guard.escaping) bot.clearControlStates()
+    }
+    if (bot.pathfinder.goal === c.goal && !this.guard.escaping) this.reach.internal(() => bot.pathfinder.setGoal(null))
     const out = { label: c.label, ok: !!res.ok, secs: +(((this.t - c.startTick) * TICK_MS) / 1000).toFixed(1) }
     if (!res.ok) out.err = res.err
     this.lastGoto = { ...out, at: Date.now() }
@@ -388,10 +415,9 @@ class Navigator extends EventEmitter {
   }
 
   stop(reason = 'stopped') {
-    this.ladderOwner = null
-    this.reach.cancel(reason)
-    if (this.current) this.finish(this.current, { ok: false, err: reason })
-    else if (this.bot.pathfinder) this.bot.pathfinder.setGoal(null)
+    const active = this.current
+    this.retire(reason)
+    if (!active && this.bot.pathfinder && !this.guard?.escaping) this.bot.pathfinder.setGoal(null)
   }
 
   // A goal that sits inside lava/fire/etc. is refused up front.
@@ -507,10 +533,12 @@ class Navigator extends EventEmitter {
   // Walk back to doors we left open (missed the closing window) and close them. Returns how many were left open.
   async tidy({ radius = 12, isAborted = () => false } = {}) {
     let left = 0
-    for (const e of this.doors.pendingNear(radius)) {
+    const pending = this.doors.pendingNear(radius)
+    for (const [i, e] of pending.entries()) {
       if (isAborted()) break
       const g = new this.goals.GoalNear(e.pos.x, e.pos.y, e.pos.z, 3)
       const r = await this.goto(g, { label: 'to close a door', ms: 15000, isAborted, escalate: false })
+      if (interrupted(r.err)) return left + pending.length - i
       if (!r.ok) { left++; continue }
       const blk = this.bot.blockAt(e.pos)
       if (this.los && this.los.ensure && blk && !(await this.los.ensure({ target: blk, label: 'a spot where I can see the door' }))) { left++; continue }
