@@ -155,6 +155,7 @@ async function runScenario(o) {
   const pre = resumed ? { ok: true, problems: [] } : Fx.preCheck(plan)
   if (!pre.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid before the server started: ${pre.problems.join('; ')}`); return fixtureFail(pre.problems, { stage: 'plan', ok: false, problems: pre.problems }) }
   const samplesBy = Object.fromEntries(A.map(a => [a.id, []])), lifecycle = []
+  let launched = false, playStart = null
   const stopCanary = o.hostCanary && require('./host-canary').start(o, runDir)
   try {
     // a resumed world's terrain as the checkpoint left it, read from the files before any server touches them (the proof later that nothing was rebuilt)
@@ -163,6 +164,7 @@ async function runScenario(o) {
     srv = await S.start({ jar: o.jar, java: o.java, dir: serverDir, port: ports.game, rconPort: ports.rcon, serverIp: '127.0.0.1', levelType: 'minecraft\\:flat', generatorSettings, structures: false,
       difficulty: sc.difficulty || 'normal', motd: 'mc-player offline bed', minutes: minutes + 12, jarInPlace: true, bundlerDir: path.join(bedDir, 'bundler'), xmx: '1G', ...(camp || trial ? { seed: wspec.seed } : {}),
       ...(trial ? { onChild: child => { base.serverPid = child.pid } } : {}) })
+    launched = true
     const rc = srv.rcon
     const c = async (cmd) => { const r = await rc.cmd(cmd); if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not/i.test(r)) log(`  ${sc.name}: "${cmd}" -> ${r.slice(0, 120)}`); return r }
     const [sx, sy, sz, syaw] = sc.start
@@ -311,6 +313,7 @@ async function runScenario(o) {
     }
     if (settlement) Settlement.ready(A)
     const t0 = Date.now(), end = t0 + minutes * 60000, after = resumed ? [] : [...(sc.after || [])]
+    playStart = t0
     for (const [aid, rr] of Object.entries(sup.report())) for (const e of rr.events) lifecycle.push({ id: aid, ...e, t: +((e.at - t0) / 1000).toFixed(1) })      // how each bot began (its pid), so a restart of one can be read against the other's
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
     const since = field && field.now()
@@ -475,6 +478,7 @@ async function runScenario(o) {
     cleanup()
     return finishFail(e)
   } finally {
+    if (many && launched) require('./server-lifecycle').save(serverDir, runDir, A.map(a => a.username), playStart)
     if (stopCanary) await stopCanary()
   }
   function cleanup() {

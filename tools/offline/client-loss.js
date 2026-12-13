@@ -25,11 +25,18 @@ function load(runDir) {
   const read = (...p) => fs.readFileSync(path.join(runDir, ...p), 'utf8')
   const result = JSON.parse(read('result.json'))
   const life = (result.campaign && result.campaign.lifecycle) || result.lifecycle || []
-  const ids = Object.keys(result.players || {}).length ? Object.keys(result.players) : fs.readdirSync(path.join(runDir, 'players'))
-  const players = ids.map(id => ({ id, lag: result.clientLag?.[id], username: (result.players && result.players[id] && result.players[id].username) || id, lives: L.parseJoinTail(read('players', id, 'join-tail.log')) }))
+  const agents = result.agents || []
+  const ids = Object.keys(result.players || {})
+  if (!ids.length) ids.push(...(agents.length ? agents.map(a => a.id) : fs.readdirSync(path.join(runDir, 'players'))))
+  const optional = (...p) => { try { return read(...p) } catch { return '' } }
+  const players = ids.map(id => ({ id, lag: result.clientLag?.[id],
+    username: result.players?.[id]?.username || agents.find(a => a.id === id)?.username || id,
+    lives: L.parseJoinTail(optional('players', id, 'join-tail.log')) }))
   const anchor = life.find(e => Number.isFinite(e.at) && Number.isFinite(e.t))
-  const t0 = anchor ? anchor.at - anchor.t * 1000 : Math.min(...players.flatMap(p => p.lives.map(l => l.start)))
-  return { host: readHost(path.join(runDir, 'host-canary.jsonl')), t0, seconds: result.seconds, server: L.parseServerLog(read('server.log'), t0), players, samples: L.parseSamples(read('players', ids[0], 'samples.jsonl')) }
+  const clock = anchor ? anchor.at - anchor.t * 1000 : null
+  const evidence = require('./lib/server-lifecycle').load(runDir, players.map(p => p.username), clock, result.id)
+  return { ...evidence, host: readHost(path.join(runDir, 'host-canary.jsonl')), seconds: result.seconds,
+    players, samples: L.parseSamples(optional('players', ids[0], 'samples.jsonl')) }
 }
 
 if (require.main === module) {
@@ -37,10 +44,10 @@ if (require.main === module) {
   if (!dir) { console.error('usage: node tools/offline/client-loss.js <run folder> [--json]'); process.exit(2) }
   const { rows, summary } = L.analyze(load(dir))
   if (process.argv.includes('--json')) { console.log(JSON.stringify({ rows, summary }, null, 1)); process.exit(0) }
-  const hhmmss = (ms) => new Date(ms).toISOString().slice(11, 19)
+  const hhmmss = (ms) => Number.isFinite(ms) ? new Date(ms).toISOString().slice(11, 19) : '       -'
   console.log('player  kind        UTC       life_s  noticed_s  late6s  next_startup_s  overload_after  pre:max_loop_s tick_loss bed_proxy_s host_gap_ms')
   for (const r of rows) console.log([r.id.padEnd(7), r.kind.padEnd(10), hhmmss(r.at), String(r.lifeS ?? '-').padStart(7), String(r.noticedS ?? '-').padStart(9), (r.lateTimer ? 'yes' : '-').padStart(6),
-    String(r.nextStartupS ?? '-').padStart(15), (r.overloadAfter ? `+${r.overloadAfter.afterS}s ${r.overloadAfter.lagMs}ms` : '-').padStart(15), String(r.pre.maxLoopS ?? '-').padStart(14), String(r.pre.tickLoss ?? '-').padStart(9), String(r.pre.canaryS).padStart(11), String(r.host?.maxGapMs ?? '-').padStart(11)].join(' '))
+    String(r.nextStartupS ?? '-').padStart(15), (r.overloadAfter ? `+${r.overloadAfter.afterS}s ${r.overloadAfter.lagMs}ms` : '-').padStart(15), String(r.pre.maxLoopS ?? '-').padStart(14), String(r.pre.tickLoss ?? '-').padStart(9), String(r.pre.canaryS ?? '-').padStart(11), String(r.host?.maxGapMs ?? '-').padStart(11)].join(' '))
   console.log(JSON.stringify(summary, null, 1))
 }
 

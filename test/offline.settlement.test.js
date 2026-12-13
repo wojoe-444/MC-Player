@@ -87,8 +87,16 @@ test('runner stages only the fresh world, saves and scores missing evidence on b
   const calls = [], launches = []
   let stops = 0, saves = 0
   t.mock.method(global, 'setTimeout', fn => setImmediate(fn))
-  t.mock.method(server, 'start', async () => ({
-    stop: async () => { stops++ },
+  t.mock.method(server, 'start', async ({ dir }) => ({
+    stop: async () => {
+      stops++
+      fs.mkdirSync(path.join(dir, 'logs'), { recursive: true })
+      const prefix = '[' + new Date().toISOString().slice(11, 19) + '] [Server thread/INFO]: '
+      const lines = ['Done (1s)!', ...agents.map(a => a.username + '[/localhost] logged in with entity id 1'),
+        ...agents.map(a => a.username + ' lost connection: Disconnected'), 'Stopping server']
+      fs.writeFileSync(path.join(dir, 'server.log'), lines.map(msg => prefix + msg + '\n').join(''))
+      fs.writeFileSync(path.join(dir, 'logs', 'latest.log'), prefix + 'Stopping server\n')
+    },
     rcon: { async cmd(line) {
       calls.push(line)
       if (line.startsWith('execute')) return 'Test passed'
@@ -128,6 +136,11 @@ test('runner stages only the fresh world, saves and scores missing evidence on b
     const r = await runner.runScenario({ bedDir, campaign, approval: fixture.id, sc: S.scenario, world, bots: ['ozo', 'smeo'],
       minutesScale: .001, worldUp: () => ({ up: false }) })
     assert.equal(r.error, undefined, r.error)
+    const runDir = path.join(bedDir, 'runs', r.id)
+    assert.match(fs.readFileSync(path.join(runDir, 'server.log'), 'utf8'), /Stopping server/)
+    const evidence = require('../tools/offline/client-loss').load(runDir)
+    assert.equal(evidence.coverage.complete, true)
+    assert.equal(evidence.server.length, 4)
     assert.equal(r.campaign.saved.seq, index)
     assert.equal(r.pass, false)
     assert.equal(r.campaign.resumed, index === 2)
@@ -151,6 +164,7 @@ test('runner stages only the fresh world, saves and scores missing evidence on b
     sc: S.scenario, world, bots: ['ozo', 'smeo'], hostCanary: true, guardEveryMs: -1,
     worldUp: () => ({ up: true, reasons: ['simulation'] }) })
   assert.equal(aborted.outcome, 'aborted')
+  assert.equal(require('../tools/offline/client-loss').load(path.join(root, 'abort', 'runs', aborted.id)).server.length, 4)
   assert.equal(stopped, true)
   assert.equal(saves, 2)
 
