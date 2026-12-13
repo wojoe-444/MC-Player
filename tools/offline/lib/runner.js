@@ -82,6 +82,11 @@ async function waitLoaded(rc, pts, ms = 60000) {
 //    worldUp / guardEveryMs (tests: the "is Walter's game up" probe and how often it runs; default guard.worldUp every 30 s) }
 async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
+  const field = o.field
+  if (field && (o.ignoreWorld || o.worldUp || o.guardEveryMs || o.ports || sc !== field.sc ||
+      !o.campaign?.fresh || !o.campaign.config.board || o.campaign.config.negotiate ||
+      o.bots?.join(',') !== 'ozo,smeo' || o.minutesScale !== 1 || sc.minutes !== 3 ||
+      !require('util').isDeepStrictEqual(o.world, field.world))) throw Error('invalid coal field run')
   const trial = sc.projectTrial, PT = trial && require('./project-trial')
   if (trial) PT.validate(o)
   if (trial && o.manifest.profile?.flags?.OFFLINE_PROJECT_ARM) require('./project-comparison').validate(o)
@@ -97,7 +102,7 @@ async function runScenario(o) {
   const settlement = sc.settlement && Settlement.approved(camp, A, o.world, o.approval)
   const minutes = sc.minutes * (o.minutesScale || 1)
   const checkpoint = () => readJson(path.join(A[0].stateDir, 'autopilot-projects.json'), null)
-  if (trial && fs.existsSync(runDir)) throw Error('project trial needs a fresh run directory')
+  if ((trial || field) && fs.existsSync(runDir)) throw Error('trial needs a fresh run directory')
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
   const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
@@ -155,6 +160,10 @@ async function runScenario(o) {
     await c('save-all flush')
     before = T.blockCounts(world, ...box)
     fx = Fx.verify(plan, before)
+    if (field) {
+      const stage = W.blocks(world)
+      try { field.verifyStage(stage.at) } finally { stage.close() }
+    }
     if (trial) {
       const stage = W.blocks(world)
       try { fx.problems.push(...PT.verifyStage(trial, stage.at)) } finally { stage.close() }
@@ -165,7 +174,7 @@ async function runScenario(o) {
     wb = W.blocks(world); pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     }
 
-    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id, omitJudge: !!trial })
+    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id, omitJudge: !!trial || !!field })
     // no account, token or key file in any bot folder, whatever the checkout held (prepareBot leaves them out; this is the proof, before a bot starts)
     for (const a of A) { const s = Ag.findSecrets(a.botDir); if (s.length) throw new Error(`secret-looking file in the bot folder of ${a.id}: ${s.slice(0, 3).join(', ')}`) }
     // each bot's world memory (#448) is named by (world, player): the world is the campaign's, the player is the bot's profile name. What a resumed bot starts with is read here, before it runs.
@@ -185,6 +194,8 @@ async function runScenario(o) {
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
     const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
+    const survey = field && field.monitor(field.arm, boardDir)
+    if (field) field.prepare(field.arm, A, envs, worldId)
     if (settlement) Settlement.prepare(settlement, A, envs, resumed)
     const prior = camp?.restored?.provenance?.settlement
     const restart = settlement && Settlement.restartOnce(boardDir, settlement, prior?.interventions)
@@ -229,6 +240,11 @@ async function runScenario(o) {
     } else {
     for (const a of A) {
       await c(`clear ${a.username}`); await c(`effect clear ${a.username}`)
+      if (field) {
+        const initial = await field.stage(a, c, who => sampleOnce(rc, who))
+        samplesBy[a.id].push({ t: 0, ...initial })
+        continue
+      }
       if (settlement) {
         const initial = await Settlement.stage(settlement.clients[a.id], c, who => sampleOnce(rc, who))
         samplesBy[a.id].push({ t: 0, ...initial })
@@ -254,9 +270,15 @@ async function runScenario(o) {
     const t0 = Date.now(), end = t0 + minutes * 60000, after = resumed ? [] : [...(sc.after || [])]
     for (const [aid, rr] of Object.entries(sup.report())) for (const e of rr.events) lifecycle.push({ id: aid, ...e, t: +((e.at - t0) / 1000).toFixed(1) })      // how each bot began (its pid), so a restart of one can be read against the other's
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
+    const since = field && field.now()
     let lastGuard = Date.now()
     while (Date.now() < end) {
-      await sleep(trial ? 750 : 3000)
+      if (field?.arm === 'changed' && !survey.changes.length) {
+        for (let i = 0; i < 6 && Date.now() < end; i++) {
+          await sleep(500)
+          await survey.tick(c)
+        }
+      } else await sleep(trial ? 750 : 3000)
       const t = (Date.now() - t0) / 1000
       for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
       for (const a of A) {
@@ -364,6 +386,13 @@ async function runScenario(o) {
         agents: Object.fromEntries(A.map(a => [a.id, { username: a.username, player: a.player, ...lifeOf(a.id), worldMemory: { atResume: a.memoryAtResume || null, atStop: a.memoryAtStop || null } }])),
         ...(boardOn ? { board: { folder: boardDir, atResume: boardAtResume, atStop: boardAtStop } } : {}),
         ...(many || lifecycle.some(e => e.event === 'restart-requested') ? { lifecycle: lifecycle.map(e => ({ ...e })), restartEvidence: Ag.restartEvidence(lifecycle, samplesBy, t0) } : {}) }
+    }
+    if (field) {
+      r.field = require('./coal-verdict').collect({ arm: field.arm, boardDir, worldId, world, agents: A, since,
+        changes: survey.changes, complete: !!saved?.ok && !stopReason && !r.restarts && seconds >= minutes * 60 })
+      r.outcome = 'coal-field-' + r.field.verdict.status
+      r.pass = r.field.verdict.status === 'inconclusive' ? null : r.field.verdict.status === 'pass'
+      for (const p of Object.values(r.players)) { p.pass = null; p.outcome = 'field-observation' }
     }
     // a solo project trial (#456): keep bounded, redacted field diagnostics from the files cleanup is about to remove. They explain a failure; they never change a check or the outcome, and the bots are already gone.
     if (trial) {

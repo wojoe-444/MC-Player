@@ -52,7 +52,17 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
   const flush = () => { if (dirty) { dirty = false; try { persist(S) } catch (e) { log('could not save the trade state: ' + e.message) } } }
   const nameOf = (w) => (typeof names === 'function' ? names(w) : names && names[w]) || Lines.cap(w)
   const never = (item) => NEVER.some(re => re.test(item)) || (C.never || []).some(x => (x instanceof RegExp ? x.test(item) : x === item))
-  const keepOf = (item) => Math.max(0, Number.isFinite(C.keep[item]) ? C.keep[item] : 0)
+  // Development only. Each planned pane recipe consumes six glass, in addition to
+  // the normal reserve. Use the same floor for offers, rechecks and handover.
+  const panes = Number.isInteger(C.devPaneBatches) && C.devPaneBatches >= 1 && C.devPaneBatches <= 10 ? C.devPaneBatches * 6 : 0
+  const keepOf = (item) => Math.max(0, Number.isFinite(C.keep[item]) ? C.keep[item] : 0) + (item === 'glass' ? panes : 0)
+
+  // One opportunity per fresh glass history. Never replace an explicit want,
+  // re-open a refusal or ask to replenish a precautionary reserve.
+  function paneShortage() {
+    if (!panes || !C.enabled || never('glass') || Object.keys(S.wants).length || Object.values(S.asks).some(a => a.item === 'glass')) return 0
+    return Math.max(0, Math.min(C.maxPerTrade, panes - (bag().glass || 0)))
+  }
 
   // ---- speaking: a template about my own act, through the budget, through the bot's own rate-limited mouth. A held-back line changes nothing on the board.
   function speak(kind, args) {
@@ -357,7 +367,9 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
     if (!ctx.mates.length) return { ok: false, why: 'no-teammate' }
     const openAsks = Object.values(S.asks).filter(a => a.status === 'open')
     if (openAsks.length >= C.maxOpenAsks) return { ok: false, why: 'too-many-asks' }
-    const w = (o.item ? [S.wants[o.item]] : Object.values(S.wants)).find(x => x && (o.force || (ctx.clock >= (x.nextAt || 0) && (x.attempts || 0) < C.maxAsks)) && !openAsks.some(a => a.item === x.item) && takenOf(x.item) < x.n)
+    const shortage = o.pilot && paneShortage()
+    const w = shortage ? { item: 'glass', n: shortage, min: 1 } :
+      (o.item ? [S.wants[o.item]] : Object.values(S.wants)).find(x => x && (o.force || (ctx.clock >= (x.nextAt || 0) && (x.attempts || 0) < C.maxAsks)) && !openAsks.some(a => a.item === x.item) && takenOf(x.item) < x.n)
     if (!w) return { ok: false, why: 'nothing-to-ask' }
     const left = w.n - takenOf(w.item)
     const r = withLid('rq', (lid) => board.request({ lid, item: w.item, quantity: left, topic: TOPIC, body: { v: 1, min: Math.min(w.min, left), ...(w.why ? { why: w.why } : {}) }, ttl: C.askTtl, op: 'rq-' + lid }))
@@ -446,7 +458,7 @@ function createNegotiator({ me, board, memory, bag, now = Date.now, say = () => 
     return out.length ? out : ['no trades open']
   }
 
-  return { tick, want, ask, offerTo, cancel, handover, status, summaryLines, hasHandover, nextHandover, hasWantToAsk, state: S, budget, never, spare: (item) => { const m = typeof memory === 'function' ? memory() : memory; if (!m) return 0; const ctx = snapshot(m); return ctx.ok ? spare(ctx, item) : 0 }, TOPICS: { TOPIC, T_NO, T_GAVE, T_GOT, T_DISPUTE } }
+  return { tick, want, ask, offerTo, cancel, handover, status, summaryLines, hasHandover, nextHandover, hasWantToAsk, paneShortage, state: S, budget, never, spare: (item) => { const m = typeof memory === 'function' ? memory() : memory; if (!m) return 0; const ctx = snapshot(m); return ctx.ok ? spare(ctx, item) : 0 }, TOPICS: { TOPIC, T_NO, T_GAVE, T_GOT, T_DISPUTE } }
 }
 
 module.exports = { createNegotiator, DEFAULTS, NEVER, FOOD, TOPIC, T_NO, T_GAVE, T_GOT, T_DISPUTE }

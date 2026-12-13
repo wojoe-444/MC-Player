@@ -1,0 +1,121 @@
+'use strict'
+
+// Preloaded only in the field clients. No fixture, target, arm or judge.
+// Each wrapper calls through once. Observer errors can only spoil the evidence.
+const path = require('path')
+const fs = require('fs')
+const xyz = p => p && [p.x, p.y, p.z]
+function observe(api, emit, los) {
+  const { bot, scheduler: s, nav } = api
+  const board = bot._board
+  const survey = 'board.teaching'
+  let walking = false
+  const record = (type, more = {}) => {
+    try {
+      const items = bot.inventory.items()
+      emit({ type, us: Number(process.hrtime.bigint() / 1000n), tick: bot.time.age, day: bot.time.timeOfDay,
+        task: s.running?.name || null, pos: xyz(bot.entity?.position),
+        fuel: items.reduce((n, i) => n + (/^(coal|charcoal)$/.test(i.name) ? i.count : 0), 0),
+        pick: items.some(i => i.name.endsWith('_pickaxe')), ...more })
+    } catch { emit({ type: 'error' }) }
+  }
+  function snapshot(type, more) {
+    try {
+      const mem = bot._memory.world
+      const b = board.summary()
+      record(type, { seq: b.seq, granted: board.permission().granted, active: !!bot._ap.active(), observer: !!bot._memory.status().world.observer?.running,
+        world: mem.world.id, player: mem.player, nav: !!nav?.goto,
+        known: mem.recall({ resource: 'coal', dim: 'overworld' }).sites.some(x => x.status === 'available'),
+        ...more })
+    } catch { record('error') }
+  }
+  // Observe the actual daytime fallback read, even when the hook is absent.
+  const offer = api.offerTeaching
+  Object.defineProperty(api, 'offerTeaching', { configurable: true, get() {
+    if (s.running?.name === 'autopilot' && s.tasks.length === 1 && !s.focuses.length &&
+        s.now() - Math.max(s.lastTalkAt, s.lastChatAt) >= s.idleAfterMs) snapshot('gap', { installed: !!offer })
+    return offer
+  } })
+  s.on('start', t => {
+    if (t.name === survey) snapshot('dispatch', { priority: t.priority, idle: t.idleOnly, outdoor: t.def.outdoor })
+    else record('start', { name: t.name })
+  })
+  for (const event of ['ended', 'done']) s.on(event, t => { if (t.name === survey) record(event) })
+  const fact = board.fact
+  board.fact = function (o) {
+    record('submit', { lid: o.lid, seq: board.summary().seq })
+    const r = fact.apply(this, arguments)
+    if (r.ok) record('published', { seq: r.seq, lid: o.lid, granted: board.permission().granted })
+    return r
+  }
+  const go = nav.goto
+  nav.goto = function (goal, opts) {
+    if (s.running?.name !== survey && opts?.label !== 'check coal sighting') return go.apply(this, arguments)
+    walking = true
+    let prior
+    try { prior = !!bot._memory.world.cellsNear('overworld', goal, 0, 1).length } catch { record('error') }
+    snapshot('goal', { prior, goal: xyz(goal), rangeSq: goal.rangeSq, ms: opts.ms, escalate: opts.escalate, noLadders: opts.noLadders })
+    const result = go.apply(this, arguments)
+    Promise.resolve(result).then(r => { record('arrival', { ok: !!r?.ok }); walking = false },
+      () => { record('arrival', { ok: false }); walking = false })
+    return result
+  }
+  let lastMove = 0
+  bot.on('move', () => {
+    if (walking && Date.now() - lastMove >= 100) { record('move'); lastMove = Date.now() }
+  })
+  const write = bot._client.write
+  bot._client.write = function (name, data) {
+    if ((walking || s.running?.name === survey) &&
+        /^(block_dig|block_place|use_item|use_entity|window_click|creative_inventory_action|trade_select|select_trade)$/.test(name)) {
+      record('interaction', { name, location: xyz(data?.location) })
+    }
+    return write.apply(this, arguments)
+  }
+  return mem => {
+    try {
+      record('initial', { world: mem.world.id, player: mem.player, seq: board.summary().seq,
+        known: mem.recall({ resource: 'coal', dim: 'overworld' }).sites.some(x => x.status === 'available') })
+    } catch { record('error') }
+    const original = mem.observeBlock
+    mem.observeBlock = function (o) {
+      const r = original.apply(this, arguments)
+      if (o.via === 'sight' && /^(coal_ore|copper_ore)$/.test(o.name) && r.ok && !r.rejected) {
+        try {
+          const eye = los.eyeOf(bot)
+          const rec = mem.cellsNear('overworld', o.pos, 0, 1)[0]?.rec
+          record('sight', { cell: xyz(o.pos), block: o.name, dim: o.dim, eye: xyz(eye),
+            ray: los.blockVisibleFrom(bot, eye, o.pos), loaded: bot.blockAt(eye.clone().set(...xyz(o.pos)))?.name,
+            memory: rec?.s === 'sight' && rec.k === o.name && rec.st === 'p', private: !!(rec?.a || (rec?.o && rec.o !== 'world')) })
+        } catch { record('error') }
+      }
+      return r
+    }
+  }
+}
+function preload() {
+  const local = require('module').createRequire(process.argv[1])
+  const file = local.resolve('./brain/board')
+  const register = local(file), wm = local('./brain/memory/world'), attach = wm.attach
+  let bind, count = 0
+  const log = path.join(process.cwd(), 'coal-events.jsonl')
+  function emit(row) {
+    if (++count > 4096) return
+    try { fs.appendFileSync(log, JSON.stringify(count === 4096 ? { type: 'overflow' } : row) + '\n') } catch {}
+  }
+  wm.attach = function () {
+    const r = attach.apply(this, arguments)
+    if (r.mem && bind) bind(r.mem)
+    return r
+  }
+  require.cache[file].exports = Object.assign(function (api) {
+    const handle = register(api)
+    try {
+      bind = observe(api, emit, local('./brain/los'))
+      if (api.bot._memory.world) bind(api.bot._memory.world)
+    } catch { emit({ type: 'error' }) }
+    return handle
+  }, register)
+}
+if (path.basename(process.argv[1] || '') === 'join.js' && process.env.BENCH_PORT) preload()
+module.exports = { observe }
