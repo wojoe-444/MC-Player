@@ -33,19 +33,20 @@ function rig(t, { mission = false, picks = [2, 2], cobble = 12, sticks = 6, logs
   const api = { statePath: f => path.join(dir, f), now: () => now, profile: { get: () => ({ role: 'hillclimber', steps: null }) }, log() {} }
   const S = require('../brain/autopilot/skills')({ bot, api, log() {} })
   clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer)
-  const G = require('../brain/autopilot/goals')(S, {}, api, () => {})
+  const M = require('../brain/autopilot/mining')(S, api, () => {})
+  const G = require('../brain/autopilot/goals')(S, M, api, (tag, msg) => { if (tag === 'GOAL_ERR') throw Error(msg) })
   t.after(() => { G.dispose(); fs.rmSync(dir, { recursive: true, force: true }) })
   G.cool.storage = G.cool.seeds = Infinity // unrelated base chores already attempted
   G.state.home = [0, 64, 0]
   G.state.mine = { ladder: true, entry: [0, 65, 0], bottom: [0, 40, 0] }
-  require('../brain/autopilot/plan')(G, S, {}, api, () => {})
+  require('../brain/autopilot/plan')(G, S, M, api, () => {})
   const kit = G.steps.find(s => s.id === 'tool-kit')
   if (mission) {
     G.mission.optIn(true); now += 3000
     assert.ok(G.mission.enabled())
     assert.ok(G.mission.begin('iron-expedition').ok)
   }
-  return { S, G, kit, add }
+  return { S, G, M, kit, add, clock: api.now, advance: ms => { now += ms } }
 }
 
 for (const mission of [false, true]) test('worn pair before iron, mission=' + mission, async t => {
@@ -129,4 +130,104 @@ test('loaded mission returns from below with worn picks', t => {
 test('one log can supply sticks for replacements with a table in the bag', t => {
   const { kit } = rig(t, { logs: 1, sticks: 0 })
   assert.equal(kit.need(), true)
+})
+
+// Run the picker, iron branch, tunnel and craft planner. Simulate the server's
+// dig, movement and recipe inventory updates, including broken tool removal.
+async function splitMine(t, source, { blocked = 0, collect = true } = {}) {
+  const { S, G, M, add, clock, advance } = rig(t, { cobble: 2 })
+  add('cobbled_deepslate', 2)
+  const bot = S.bot
+  t.mock.method(Date, 'now', clock)
+
+  bot.world = { getBlockStateId: () => null }
+  M.LD.clearPlug = async () => 0
+  M.LD.down = async () => { bot.entity.position = new Vec3(0.5, 40, 0.5); return true }
+  bot.entities = {}
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  bot.setControlState = () => {}
+  bot.lookAt = async p => { bot.entity.position = new Vec3(p.x, 40, p.z) }
+  S.wait = async ms => advance(ms)
+  S.skyVisible = () => bot.entity.position.y >= 64
+  M.goSurface = async () => { bot.entity.position = new Vec3(0, 64, 0); return 'via ladder' }
+  S.gather = async () => 0
+  S.pickup = async () => {}
+  const cut = new Set()
+  const Block = require('prismarine-block')(version)
+  S.block = p => {
+    if (p.y >= 60) return bot.blockAt(p)
+    const rock = source === 'mixed' ? (p.y === 41 ? 'deepslate' : 'stone') : source
+    const name = cut.has(p.toString()) ? 'air' : rock
+    const b = Block.fromStateId(registry.blocksByName[name].defaultState, 0)
+    b.position = p
+    return b
+  }
+  let cycle = 0 // restock at 0, iron starts at 1
+  S.approach = async () => cycle > blocked
+  S.digBlock = async b => {
+    const pick = S.toolFor(b).best
+    if (!pick) return false
+    if (++pick.durabilityUsed >= pick.maxDurability) bot.inventory.updateSlot(pick.slot, null)
+    cut.add(b.position.toString())
+    if (collect) add(b.name === 'stone' ? 'cobblestone' : 'cobbled_deepslate')
+    return true
+  }
+  require('mineflayer/lib/plugins/craft')(bot)
+  S.tableNear = S.ensureTable = () => ({ position: bot.entity.position.offset(1, 0, 0) })
+  S.resyncInventory = async () => {}
+  bot.craft = async (recipe, times) => {
+    for (const d of recipe.delta) {
+      if (d.count > 0) {
+        for (let i = 0; i < times * d.count; i++) add(registry.items[d.id].name)
+        continue
+      }
+      let left = -d.count * times
+      for (const item of S.items().filter(it => it.type === d.id)) {
+        const n = Math.min(left, item.count)
+        left -= n
+        item.count -= n
+        if (!item.count) bot.inventory.updateSlot(item.slot, null)
+      }
+      assert.equal(left, 0)
+    }
+  }
+  // Each row records the step, cumulative cuts, cobble, deepslate and usable stone picks.
+  const trace = []
+  for (; cycle < 5; cycle++) {
+    await G.step()
+    const usable = S.items().filter(it => it.name === stone && it.maxDurability - it.durabilityUsed >= 3).length
+    trace.push([G.lastStep, cut.size, S.count('cobblestone'), S.count('cobbled_deepslate'), usable])
+    if (usable === 2 || S.count('wooden_pickaxe')) break
+    advance(16000)
+  }
+  return { trace, G, S }
+}
+
+const emptyRestock = ['restock', 0, 2, 2, 0]
+for (const source of ['stone', 'deepslate', 'mixed']) test('split stock recovers from ' + source + ' tunnel drops', async t => {
+  const { trace, S } = await splitMine(t, source)
+  const pickups = source === 'stone' ? [6, 2] : source === 'deepslate' ? [2, 6] : [4, 4]
+  const crafts = source === 'mixed'
+    ? [['tool-kit', 4, 4, 1, 1], ['tool-kit', 4, 1, 1, 2]]
+    : [['tool-kit', 4, pickups[0] % 3, pickups[1] % 3, 2]]
+  assert.deepEqual(trace, [emptyRestock, ['iron', 4, ...pickups, 0], ...crafts])
+  assert.equal(S.count('stick'), 2)
+})
+
+test('a blocked first heading still allows the next iron attempt to supply the kit', async t => {
+  const { trace } = await splitMine(t, 'stone', { blocked: 1 })
+  assert.deepEqual(trace, [emptyRestock, ['iron', 0, 2, 2, 0], ['iron', 4, 6, 2, 0], ['tool-kit', 4, 0, 2, 2]])
+})
+
+test('lost drops leave a wooden pick and the gathering fallback', async t => {
+  const { trace, S, G } = await splitMine(t, 'stone', { collect: false })
+  assert.deepEqual(trace, [emptyRestock, ['iron', 4, 2, 2, 0], ['tool-kit', 4, 2, 2, 0]])
+  assert.equal(S.toolTier('pickaxe'), 1)
+  assert.equal(G.pick()?.id, 'stone')
+})
+
+test('blocked approaches leave the split stock and worn tools unchanged over four iron attempts', async t => {
+  const { trace, S } = await splitMine(t, 'stone', { blocked: 4 })
+  assert.deepEqual(trace, [emptyRestock, ...Array(4).fill(['iron', 0, 2, 2, 0])])
+  assert.deepEqual(S.items().filter(it => it.name === stone).map(it => it.maxDurability - it.durabilityUsed), [2, 2])
 })

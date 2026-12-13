@@ -53,14 +53,39 @@ completion. Smaller batches can require another wood refill before the
 bot reaches 12 torches. The reserve applies to this charcoal batch.
 Other consumers and inventory changes during transfers remain separate.
 
-## Risks noted, not verified
+## Split stone and worn picks through #711
 
-- `spareTools()` (iron gate, plan.js) counts pickaxes by name, including worn
-  ones, and pools cobblestone and cobbled deepslate. `tool-kit` uses usable picks
-  and one material. `test/worn-pick-prep.test.js` asserts that iron is still due
-  with two 2-use picks and 2 + 2 mixed stone. Blocking iron there alone would
-  deadlock: `stone` is not due with stone tools and a furnace in the bag, so no
-  step gathers a matching third block. A fix needs both changes together.
+Run `node --test --test-concurrency=1 test/worn-pick-prep.test.js` with the
+same NODE_PATH as above. Each ordinary run starts at home with two stone
+picks at two uses each, two cobblestone, two cobbled deepslate, six sticks,
+16 logs, a table, a furnace and an established ladder mine. The real picker
+first tries restock and finds no chest. The rows below start after that miss.
+
+| Tunnel condition | Next steps | Inventory result |
+| --- | --- | --- |
+| Stone only | iron, tool-kit | Four cuts bring cobble to six. Two fresh picks, two deepslate left. |
+| Deepslate only | iron, tool-kit | Four cuts bring deepslate to six. Two fresh picks, two cobble left. |
+| Two of each | iron, tool-kit, tool-kit | Four of each after mining. One usable pick per craft step, one of each material left. |
+| First approach blocked, then stone | iron, iron, tool-kit | Zero cuts on the first attempt, four on the second, two fresh picks. |
+| No drops collected | iron, tool-kit | Both picks break. The kit crafts a wooden pick and the picker selects stone next. |
+| Approaches blocked throughout | iron four times | Zero cuts, both worn picks and both partial stacks unchanged. |
+
+`spareTools()` counts names and pools materials. Neither partial stack
+funds a pick by itself, but `S.toolFor` still selects the worn picks for
+stone and deepslate. Those last four uses supplied the replacements.
+Keep iron eligible. A stricter gate would remove the observed recovery
+path, and the blocked case established no reachable alternative.
+
+The probe runs `G.step`, the iron plan, `M.tunnel`, cell clearing, tool
+selection, the craft planner and Mineflayer recipe lookup. It simulates
+movement, approach success, damage, pickup and recipe inventory deltas.
+The clock advances 16 seconds between decisions. There is no exposed ore.
+The probe stops at two usable stone picks, a wooden pick or five decisions.
+It does not establish live drop rates, successful gathering after the
+wooden craft, indefinite stalling, or expedition delivery.
+
+## Other risks noted, not verified
+
 - `plan.js` stone counts omit blackstone; `goals.js` includes it. This is rare in
   the overworld.
 - `stone-tools` admitted by the sword path still tries the pickaxe and axe
