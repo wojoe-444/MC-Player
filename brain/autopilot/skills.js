@@ -360,11 +360,13 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
   // the pathfinder's own digging picks its tool here too
   try { if (bot.pathfinder && !bot.pathfinder._minTier) { bot.pathfinder._minTier = true; bot.pathfinder.bestHarvestTool = (b) => { try { return S.toolFor(b).best } catch { return null } } } } catch {}
+  const needsOreTool = b => b.harvestTools && ORE_RE.test(b.name)
   S.equipFor = async (block) => {
     const { best, bt, hand } = S.toolFor(block)
     if (block.harvestTools && !best) return false
-    if (best && bt < hand) { if (!bot.heldItem || bot.heldItem.type !== best.type) await bot.equip(best, 'hand').catch(() => {}) }
-    else if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
+    if (best && bt < hand) {
+      if (bot.heldItem?.type !== best.type) await bot.equip(best, 'hand', needsOreTool(block) ? S.ctx : null).catch(() => {})
+    } else if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
     return true
   }
   const reachOk = (b) => S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) <= 4.6
@@ -398,12 +400,24 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (refusal === 'ZONE') { log('ZONE', 'refused dig in a no-dig area at ' + b.position); return false }
     if (refusal === 'KNOWN') { log('KNOWN', `refused to dig established ${b.name} at ${b.position}`); return false }
     if (refusal) return false
+    // S.withCtx can replace S.ctx while the original ore task is suspended.
+    const checkHand = needsOreTool(b)
+    const owner = checkHand ? S.ctx : null
     if (!(await S.equipFor(b))) return false
+    owner?.checkpoint()
     try { await bot.lookAt(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5), true) } catch {}
+    owner?.checkpoint()
     if (!S.canSee(b) || S.inProjectField?.()) return false
     if (beforeDig && !beforeDig()) return false
+    owner?.checkpoint()
+    // Equip can fail silently or the hand can change during lookAt. Any harvesting alternative is safe.
+    if (checkHand) {
+      const type = bot.heldItem?.type
+      if (type == null || !b.harvestTools?.[type]) return false
+    }
     let timer = setTimeout(() => { try { bot.stopDigging() } catch {} }, 25000)
     try { await bot.dig(b, true); S.stats.dug++ } catch (e) { return false } finally { clearTimeout(timer) }
+    owner?.checkpoint()
     S.check()
     const after = S.block(b.position)
     return S.isAir(after) || (after && after.type !== b.type)
@@ -600,10 +614,13 @@ module.exports = function makeSkills({ bot, api, log }) {
     // no tool in the bag drops this block (S.equipFor refuses it below): no walk to it either. An approach with dig on runs the navigator's dig mode,
     // which breaks the stone and snow on the route by hand before that refusal (flag-no-tool: stone and snow dug bare-handed with no pickaxe in the bag)
     if (b.harvestTools && !S.toolFor(b).best) return false
+    const owner = needsOreTool(b) ? S.ctx : null
     if (!(await S.approach(b, { dig, escalate, digTerrain }))) return false
+    owner?.checkpoint()
     const h = S.hazardNear(b.position, 1)
     if (h.lava) { S.ban('b' + key(b.position), 30 * 60000); return false }
     const ok = await S.digBlock(b, { force, beforeDig })
+    owner?.checkpoint()
     if (!ok) { S.ban('b' + key(b.position), 2 * 60000); return false }
     if (pick) await S.pickup(6, 4000)
     return true
@@ -1172,14 +1189,15 @@ module.exports = function makeSkills({ bot, api, log }) {
   const surveying = () => api.scheduler?.running?.name === 'board.teaching'
   const light = () => { try { (typeof bot._syncWindow === 'function' ? bot._syncWindow(bot.inventory).catch(() => {}) : null); bot._lastResyncAt = Date.now() } catch {} }
   S.resyncLight = light
-  if (!bot._resyncTimer || bot._equipWrapped !== 3) {
+  if (!bot._resyncTimer || bot._equipWrapped !== 4) {
     bot._lastClickAt = 0
     if (!bot._clickStamped) { const oc = bot.clickWindow.bind(bot); bot.clickWindow = (...a) => { bot._lastClickAt = Date.now(); return oc(...a) }; bot._clickStamped = true }
-    if (bot._equipWrapped !== 3) {
+    if (bot._equipWrapped !== 4) {
       const oe = (bot._equipOrig = bot._equipOrig || bot.equip.bind(bot))
-      bot.equip = async (item, dest) => {
+      bot.equip = async (item, dest, oreOwner = null) => {
         if (Date.now() - (bot._lastResyncAt || 0) > 4000 && !bot.currentWindow) {
           light(); await new Promise(r => setTimeout(r, 350))
+          oreOwner?.checkpoint()
           if (item && item.type != null) {
             const fresh = bot.inventory.items().find(i => i.type === item.type)
             // gone once the server's view is in: the bot was about to pillar with dirt it no longer had and jumped in place holding a
@@ -1189,15 +1207,28 @@ module.exports = function makeSkills({ bot, api, log }) {
           }
         }
         if ((dest === 'hand' || dest == null) && item && typeof item.slot === 'number' && (item.slot < 36 || item.slot > 44) && typeof bot.clickWindow === 'function' && !bot.currentWindow) {
-          try { await bot.clickWindow(item.slot, 8, 2); if (bot.quickBarSlot !== 8) bot.setQuickBarSlot(8); await new Promise(r => setTimeout(r, 60)) } catch {}
+          try {
+            await bot.clickWindow(item.slot, 8, 2)
+            oreOwner?.checkpoint()
+            if (bot.quickBarSlot !== 8) bot.setQuickBarSlot(8)
+            await new Promise(r => setTimeout(r, 60))
+          } catch {}
+          oreOwner?.checkpoint()
           if (!bot.heldItem || bot.heldItem.type !== item.type) await oe(bot.inventory.items().find(i => i.type === item.type) || item, dest)
         } else await oe(item, dest)
         // the hand: check it took (one more resync and one retry when it did not)
         if (dest === 'hand' || dest == null) {
-          if (!bot.heldItem || bot.heldItem.type !== item.type) { light(); await new Promise(r => setTimeout(r, 350)); const f2 = bot.inventory.items().find(i => i.type === item.type); if (!f2) throw new Error('no ' + (item.name || 'item') + ' in the bag'); if (!bot.heldItem || bot.heldItem.type !== item.type) await oe(f2, dest) }
+          if (!bot.heldItem || bot.heldItem.type !== item.type) {
+            oreOwner?.checkpoint()
+            light(); await new Promise(r => setTimeout(r, 350))
+            oreOwner?.checkpoint()
+            const f2 = bot.inventory.items().find(i => i.type === item.type)
+            if (!f2) throw new Error('no ' + (item.name || 'item') + ' in the bag')
+            if (!bot.heldItem || bot.heldItem.type !== item.type) await oe(f2, dest)
+          }
         }
       }
-      bot._equipWrapped = 3
+      bot._equipWrapped = 4
     }
   }
   if (bot._resyncTimer) clearInterval(bot._resyncTimer)
