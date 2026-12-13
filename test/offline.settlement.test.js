@@ -141,6 +141,25 @@ test('runner stages only the fresh world, saves and scores missing evidence on b
   assert.equal(stops, 2)
   assert.equal(launches.length, 4)
   for (const { env, cfg } of launches) assert.deepEqual(cfg, fixture.clients[env.BOT_BOARD_WRITER].config)
+
+  let stopped = false
+  t.mock.method(require('../tools/offline/lib/host-canary'), 'start', () => async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    stopped = true
+  })
+  const aborted = await runner.runScenario({ bedDir: path.join(root, 'abort'), campaign, approval: fixture.id,
+    sc: S.scenario, world, bots: ['ozo', 'smeo'], hostCanary: true, guardEveryMs: -1,
+    worldUp: () => ({ up: true, reasons: ['simulation'] }) })
+  assert.equal(aborted.outcome, 'aborted')
+  assert.equal(stopped, true)
+  assert.equal(saves, 2)
+
+  stopped = false
+  server.start.mock.mockImplementation(async () => { throw Error('simulated startup failure') })
+  const failed = await runner.runScenario({ bedDir: path.join(root, 'failure'), campaign, approval: fixture.id,
+    sc: S.scenario, world, bots: ['ozo', 'smeo'], hostCanary: true })
+  assert.equal(failed.error, 'simulated startup failure')
+  assert.equal(stopped, true)
 })
 
 test('two scheduled volunteers negotiate, play, restart and leave independently falsifiable evidence', async t => {
