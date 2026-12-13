@@ -226,3 +226,115 @@ test('static: lighting and mining place nothing but torches, run no timers and n
   assert.ok(/viewOk/.test(torchSrc) && /canSee/.test(torchSrc), 'placement checks the line of sight first')
   assert.ok((torchSrc.match(/placeAgainst\(/g) || []).length <= 5, 'one generic placer: torch, chest, ladder and cobblestone support only')
 })
+
+const turn = () => new Promise(resolve => setImmediate(resolve))
+const readState = l => JSON.parse(fs.readFileSync(l.api.statePath('lighting-state.json'), 'utf8'))
+
+// Hold only the async write. Use real files for publication and restart reads.
+function holdWrites(t) {
+  const writes = []
+  t.mock.method(fs.promises, 'writeFile', (file, json) => new Promise((resolve, reject) => {
+    writes.push({ finish() { fs.writeFileSync(file, json); resolve() }, reject })
+  }))
+  return writes
+}
+
+test('lighting saves coalesce during a delayed write and include craft, speech and run timestamps', async t => {
+  const bot = world(), l = lapi(bot)
+  const writes = holdWrites(t)
+  bot.emit('move')
+  assert.strictEqual(writes.length, 0)
+  assert.deepStrictEqual(fs.readdirSync(l.dir), [])
+  assert.deepStrictEqual(l.handle.state.routes, [], 'snapshot construction is deferred')
+  assert.strictEqual(l.handle.darkSpots()[0].n, 1)
+  await turn()
+  assert.strictEqual(writes.length, 1)
+  for (let i = 0; i < 20; i++) { l.clock.t += 61000; bot.emit('move') }
+  await runIdle(l)
+  await turn()
+  assert.strictEqual(writes.length, 1)
+  assert.strictEqual(l.handle.darkSpots()[0].n, 21)
+  writes[0].finish()
+  await turn()
+  assert.strictEqual(readState(l).routes[0][3], 1)
+  await turn()
+  assert.strictEqual(writes.length, 2)
+  writes[1].finish()
+  await turn()
+  const saved = readState(l)
+  assert.deepStrictEqual(saved.routes, [[X0, BASE_Y + 1, Z0, 21, l.clock.t]])
+  for (const field of ['lastCraftAskAt', 'lastNoTorchSayAt', 'lastRunAt']) assert.strictEqual(saved[field], l.clock.t)
+  l.handle.stop()
+})
+
+test('failed write and rename preserve the last file and retry on the next sample', async t => {
+  const bot = world(), l = lapi(bot)
+  const writes = holdWrites(t)
+  const file = l.api.statePath('lighting-state.json')
+  fs.writeFileSync(file, '{}')
+  const unlink = t.mock.method(fs.promises, 'unlink', async p => fs.unlinkSync(p))
+  bot.emit('move')
+  await turn()
+  writes[0].reject(new Error('disk full'))
+  await turn()
+  assert.deepStrictEqual(readState(l), {})
+  assert.strictEqual(writes.length, 1)
+  l.clock.t += 2000; bot.emit('move')
+  await turn()
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('busy') })
+  writes[1].finish()
+  await turn()
+  rename.mock.restore()
+  assert.deepStrictEqual(readState(l), {})
+  assert.strictEqual(unlink.mock.callCount(), 2)
+  assert.strictEqual(l.logs.filter(s => s.includes('state save failed')).length, 2)
+  l.clock.t += 2000; bot.emit('move')
+  await turn()
+  writes[2].finish()
+  await turn()
+  assert.strictEqual(readState(l).routes[0][3], 3)
+  l.handle.stop()
+})
+
+test('lighting reload publishes the latest state before re-registering and fences late writes and runs', async t => {
+  const bot = world(), l = lapi(bot)
+  const writes = holdWrites(t)
+  bot.emit('move')
+  await turn()
+  l.clock.t += 2000; bot.emit('move')
+  const oldRun = runIdle(l)
+  l.handle.stop()
+  const folder = path.dirname(require.resolve('../brain/lighting')) + path.sep
+  for (const k of Object.keys(require.cache)) if (k.startsWith(folder)) delete require.cache[k]
+  const next = require('../brain/lighting')(l.api)
+  assert.strictEqual(next.darkSpots()[0].n, 2)
+  await oldRun
+  bot.emit('move')
+  await turn()
+  assert.strictEqual(writes.length, 2)
+  writes[1].finish()
+  await turn()
+  writes[0].finish()
+  await turn()
+  l.handle.stop()
+  assert.strictEqual(readState(l).routes[0][3], 3)
+  assert.strictEqual(readState(l).lastRunAt, 0)
+  next.stop()
+})
+
+test('full route map preserves least-used oldest eviction, stable dark ranking and exact torch choices', async () => {
+  const bot = world(), l = lapi(bot)
+  bot.give('torch', 8)
+  const y = BASE_Y + 1
+  for (let i = 0; i < 2998; i++) l.handle.routes.set(i + ',1,0', { n: i === 0 ? 2 : 1, last: i < 3 ? 0 : 1 })
+  route(l.handle, [[X0 + 18, y, Z0], [X0 + 36, y, Z0]], 2)
+  for (let i = 0; i < 3; i++) { bot.emit('move'); l.clock.t += 2000 }
+  assert.strictEqual(l.handle.routes.size, 3000)
+  assert.deepStrictEqual([...l.handle.routes.keys()].slice(0, 2), ['0,1,0', '2,1,0'])
+  const cells = [X0, X0 + 18, X0 + 36].map(x => [x, y, Z0])
+  assert.deepStrictEqual(l.handle.darkSpots().map(s => [s.k, s.n, s.light]), cells.map((p, i) => [p.join(','), i ? 2 : 3, 0]))
+  await runIdle(l)
+  assert.deepStrictEqual(bot.placed, cells.map(p => [...p, 'torch']))
+  l.handle.stop()
+  assert.deepStrictEqual(readState(l).placed.map(p => [p.x, p.y, p.z]), cells)
+})
