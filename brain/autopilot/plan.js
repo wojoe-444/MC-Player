@@ -445,9 +445,16 @@ module.exports = function plan(G, S, M, api, log) {
         // up to four walks, and none to a trunk that an earlier walk in this run failed to reach: the logs of one trunk are the nearest to home
         // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
         candidates = trees.length
-        for (const t of trees) {
+        // When every candidate was refused, one approach can reveal new
+        // timber beyond the first scan. The chopper checks rights again.
+        const refused = p => protectedLogs.size && protectedLogs.has(S.key(p))
+        const scout = trees.length && trees.every(refused)
+          ? trees.reduce((a, b) => S.dist(a) <= S.dist(b) ? a : b)
+          : null
+        if (scout) why.push(`all ${trees.length} log candidates protected`)
+        for (const t of scout ? [scout] : trees) {
           if (tried >= 4 || homeNotReached) break
-          if (bad(t) || (protectedLogs.size && protectedLogs.has(S.key(t)))) continue
+          if (bad(t) || (!scout && refused(t))) continue
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
           const before = got
