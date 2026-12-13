@@ -167,19 +167,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
     if (L.inColumn(sh)) return true
     const y = Math.floor(bot.entity.position.y), col = v(sh.entry[0], y, sh.entry[2]), w = sh.wall || [1, 0]
     if (y >= sh.entry[1] || y < sh.bottom[1]) return false
-    const ctx = movementContext()
-    let replaced = false
-    const onGoal = goal => { if (goal) replaced = true }
-    const displaced = () => replaced || movementContext() !== ctx || bot.pathfinder?.goal || bot._ap?.api?.nav?.nav?.current
-    const checkpoint = () => {
-      // A successor may already own the keys. Don't run its deadline check or let
-      // the caller mistake preemption for an ordinary failed side and retry.
-      if (displaced()) throw Object.assign(new Error('ladder entry interrupted'), { name: 'AbortError' })
-      S.check?.()
-    }
-    const rethrowCancellation = e => {
-      if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || S.isAbort?.(e)) throw e
-    }
+    const { onGoal, displaced, checkpoint } = movementGuard()
     checkpoint()
     const me = bot.entity.position
     const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => dx !== w[0] || dz !== w[1]).map(([dx, dz]) => col.offset(dx, 0, dz))
@@ -241,6 +229,22 @@ module.exports = function ladder(bot, S, goals, v, log) {
     return L.inColumn(sh)
   }
   const movementContext = () => 'ctx' in S ? S.ctx : null
+  const rethrowCancellation = e => {
+    if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || e?.name === 'Interrupt' || S.isAbort?.(e)) throw e
+  }
+  function movementGuard() {
+    const ctx = movementContext()
+    let replaced = false
+    const onGoal = goal => { if (goal) replaced = true }
+    const displaced = () => replaced || movementContext() !== ctx || bot.pathfinder?.goal || bot._ap?.api?.nav?.nav?.current
+    const checkpoint = () => {
+      // A successor may already own the keys. Don't run its deadline check or let
+      // the caller mistake preemption for an ordinary failed side and retry.
+      if (displaced()) throw Object.assign(new Error('ladder movement interrupted'), { name: 'AbortError' })
+      S.check?.()
+    }
+    return { onGoal, displaced, checkpoint }
+  }
   function freeToMove(ctx) {
     S.check()
     const api = bot._ap?.api, nav = api?.nav?.nav, safety = api?.safety?.status?.()
@@ -349,18 +353,29 @@ module.exports = function ladder(bot, S, goals, v, log) {
   }
   // To the middle of the column cell (within 0.2): a bot pressed to the east edge of the shaft cell climbed nowhere ('climb not rising ... feet air,
   // collidedH true' at y39, 11:47-11:48, the mob farm's ride to y59 failed three times from the same spot)
-  L.centre = async (sh) => {
+  L.centre = async (sh, guard) => {
     const cx = sh.entry[0] + 0.5, cz = sh.entry[2] + 0.5, t0 = Date.now()
     try {
       while (Date.now() - t0 < 2500) {
         const e = bot.entity.position, d = Math.hypot(cx - e.x, cz - e.z)
         if (d < 0.2) break
         await bot.lookAt(v(cx, e.y + 1.6, cz), true)
+        guard?.checkpoint()
         bot.setControlState('forward', d > 0.3); bot.setControlState('sprint', false); bot.setControlState('sneak', d <= 0.45)
         await sleep(50)
-        if (d <= 0.45) { bot.setControlState('forward', true); await sleep(40); bot.setControlState('forward', false) }
+        guard?.checkpoint()
+        if (d <= 0.45) {
+          bot.setControlState('forward', true)
+          await sleep(40)
+          guard?.checkpoint()
+          bot.setControlState('forward', false)
+        }
       }
-    } catch {} finally { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
+    } catch (e) {
+      if (guard) rethrowCancellation(e)
+    } finally {
+      if (!guard?.displaced()) { bot.setControlState('forward', false); bot.setControlState('sneak', false) }
+    }
     return L.inColumn(sh)
   }
   const safeLanding = c => {
@@ -419,20 +434,34 @@ module.exports = function ladder(bot, S, goals, v, log) {
       await slide(sh, y, ms)
       return L.inColumn(sh) && Math.floor(bot.entity.position.y) === y
     }
-    await L.centre(sh)
-    const w = sh.wall || [1, 0], t0 = Date.now(), at = () => bot.entity.position.y
+    const guard = movementGuard()
+    const { checkpoint, displaced, onGoal } = guard
+    checkpoint()
+    let riding = true
+    bot.on?.('goal_updated', onGoal)
+    const w = sh.wall || [1, 0], at = () => bot.entity.position.y
     try {
+      await L.centre(sh, guard)
+      checkpoint()
+      const t0 = Date.now()
       if (at() < y - 0.2) {
-        if (!existingOnly) await L.repair(sh).catch(() => 0)
+        if (!existingOnly) {
+          await L.repair(sh).catch(rethrowCancellation)
+          checkpoint()
+          if (Date.now() - t0 >= ms) return false
+        }
         await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true)
+        checkpoint()
+        if (Date.now() - t0 >= ms) return false
         bot.setControlState('jump', true); bot.setControlState('forward', true)
         let lastLog = Date.now(), y0 = at(), idle = 0
         while (Date.now() - t0 < ms && at() < y + 0.05) {
           await sleep(50)
+          checkpoint()
           if (existingOnly) {
-            S.check()
             if (!L.inColumn(sh) || S.block(S.flo(bot.entity.position))?.name !== 'ladder') return false
           }
+          if (Date.now() - t0 >= ms || at() >= y + 0.05) break
           // the keys are held again every tick: another layer clears the controls mid-climb (logged 05:23-05:24: 'keys ' empty, collided with
           // the wall, feet in the ladder, not rising for 25 s at the shaft bottom)
           const cs = bot.controlState || {}
@@ -448,19 +477,48 @@ module.exports = function ladder(bot, S, goals, v, log) {
               log('LADDER', 'climb not rising at y' + at().toFixed(2) + ': feet ' + (fb && fb.name) + ', collidedH ' + !!bot.entity.isCollidedHorizontally + ', ground ' + bot.entity.onGround + ', keys ' + Object.keys(cs).filter(k => cs[k]).join('+') + ', yaw ' + bot.entity.yaw.toFixed(2))
               if (existingOnly) break
               try {
-                if (!L.inColumn(sh) || Math.hypot(bot.entity.position.x - sh.entry[0] - 0.5, bot.entity.position.z - sh.entry[2] - 0.5) > 0.35) { bot.clearControlStates(); if (!(await L.enterColumn(sh))) break; await L.centre(sh) }
-                await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true); bot.setControlState('sneak', false); bot.setControlState('jump', true); bot.setControlState('forward', true)
-              } catch {}
+                if (!L.inColumn(sh) || Math.hypot(bot.entity.position.x - sh.entry[0] - 0.5, bot.entity.position.z - sh.entry[2] - 0.5) > 0.35) {
+                  bot.clearControlStates()
+                  // Entry owns its walks and cleanup. Its pathfinder goals
+                  // are expected, so resume watching only on normal return.
+                  riding = false
+                  bot.off?.('goal_updated', onGoal)
+                  const entered = await L.enterColumn(sh)
+                  bot.on?.('goal_updated', onGoal)
+                  riding = true
+                  checkpoint()
+                  if (!entered || Date.now() - t0 >= ms) break
+                  await L.centre(sh, guard)
+                  checkpoint()
+                  if (Date.now() - t0 >= ms) break
+                }
+                await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true)
+                checkpoint()
+                if (Date.now() - t0 >= ms) break
+                bot.setControlState('sneak', false); bot.setControlState('jump', true); bot.setControlState('forward', true)
+              } catch (e) {
+                rethrowCancellation(e)
+                if (!riding) return false
+                checkpoint()
+              }
             } else idle = 0
             y0 = at()
           }
         }
       } else if (at() > y + 0.2) {
         bot.clearControlStates()
-        while (Date.now() - t0 < ms && at() > y + 0.1) await sleep(50)
+        while (Date.now() - t0 < ms && at() > y + 0.1) { await sleep(50); checkpoint() }
       }
       bot.clearControlStates(); bot.setControlState('sneak', true); await sleep(300)
-    } catch (e) { if (existingOnly) throw e } finally { bot.clearControlStates() }
+      checkpoint()
+    } catch (e) {
+      rethrowCancellation(e)
+      if (existingOnly) throw e
+      checkpoint()
+    } finally {
+      bot.off?.('goal_updated', onGoal)
+      if (riding && !displaced()) bot.clearControlStates()
+    }
     return Math.abs(at() - y) < 0.8
   }
 
