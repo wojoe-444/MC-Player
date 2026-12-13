@@ -36,3 +36,9 @@ It does not measure mining, missed drops, walking, server timing, cooldowns
 or the alternative work a broader profile might choose. A partially
 affordable tool set can still trigger unsuccessful individual crafts.
 Gathering thresholds, dispatch, permissions and outcome accounting are unchanged.
+
+The test also checks all 512 mixtures with zero to seven blocks of each
+material and no furnace. Stone gathering remains eligible in every case.
+At 22 blocks total, at least one of the three materials must supply eight.
+This checks eligibility only. A profile must allow gathering and the bot
+still needs a reachable source.

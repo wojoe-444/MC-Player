@@ -88,6 +88,16 @@ test('mixed stone stock through the first tools and furnace', async t => {
         add('blackstone', 1)
         assert.equal(step('stone-tools').need(), true)
         add('furnace', -1)
+        // Exercise the gathering predicate too, even though this profile
+        // deliberately omits gathering from its dispatch list.
+        for (let c = 0; c <= 7; c++) for (let d = 0; d <= 7; d++) for (let b = 0; b <= 7; b++) {
+          bot.inventory.items = () => [
+            { name: 'cobblestone', count: c }, { name: 'cobbled_deepslate', count: d },
+            { name: 'blackstone', count: b }
+          ].filter(i => i.count)
+          assert.equal(step('furnace').need(), false)
+          assert.equal(step('stone').need(), true, 'mixed stock must still allow gathering')
+        }
         for (const name of ['blackstone', 'cobbled_deepslate', 'cobblestone']) {
           bot.inventory.items = () => [{ name, count: 3 }, { name, count: 5 }]
           assert.equal(step('furnace').need(), true, name)
