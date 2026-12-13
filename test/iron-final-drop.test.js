@@ -23,7 +23,7 @@ async function mineLast(S, block, retry) {
   return ok
 }
 
-async function trial(t, kind, delay, retry) {
+async function trial(t, kind, delay, retry, gather = false) {
   const r = await rig({}, s => {
     s.floor(-6, -6, 10, 6, 63)
     s.set(3, 64, 0, 'iron_ore')
@@ -35,9 +35,10 @@ async function trial(t, kind, delay, retry) {
     bot.clickWindow = async () => {}
     bot.inventory.emptySlotCount = () => kind === 'full' ? 0 : 15
     bot.heldItem = sim.give('stone_pickaxe')
-    let walks = 0, distance = 0, last = sim.at().clone()
+    let walks = 0, walkBudget, distance = 0, last = sim.at().clone()
     const api = { nav: { nav, reach: nav.reach, goto(g, opts) {
       walks++
+      walkBudget = opts.ms
       return nav.goto(g, opts)
     } }, say() {}, log() {} }
     const S = makeSkills({ bot, api, log() {} })
@@ -60,6 +61,13 @@ async function trial(t, kind, delay, retry) {
       }
     }
     const scans = [], items = S.itemEntities
+    // Bridge the existing real-time inventory sync to the rig's clock.
+    if (gather) S.resyncInventory = () => S.wait(500)
+    if (kind === 'noSync') S.contract.off = true
+    if (kind === 'nextFailed') {
+      const mine = S.mine
+      S.mine = async (b, opts) => b.position.equals(ore) ? mine(b, opts) : false
+    }
     S.itemEntities = radius => {
       scans.push(sim.now() - dugAt)
       return items(radius)
@@ -67,6 +75,7 @@ async function trial(t, kind, delay, retry) {
     function spawn(id, name, position) {
       const e = { id, name: 'item', position, isValid: true, getDroppedItem: () => ({ name }) }
       bot.entities[id] = e
+      if (gather && retry) bot.emit('entitySpawn', e)
       bot.emit('itemDrop', e)
     }
     function collect(e, player) {
@@ -77,9 +86,33 @@ async function trial(t, kind, delay, retry) {
     }
     function events(ms) {
       if (ms === delay) spawn(10, 'raw_iron', ore.offset(0.5, 0, 0.5))
-      if (ms === 100 && ['unrelated', 'mixed'].includes(kind)) spawn(11, 'cobblestone', new Vec3(0.5, 64, 3.5))
-      if (ms === 150) {
-        if (kind === 'other') collect(bot.entities[10], { id: 2 })
+      if (ms === (gather ? 50 : 100) && ['unrelated', 'mixed'].includes(kind)) spawn(11, 'cobblestone', new Vec3(0.5, 64, 3.5))
+      if (gather && ms === 50) {
+        const e = bot.entities[10]
+        if (kind === 'remote') e.position.z += 2
+        if (kind === 'unknown') e.getDroppedItem = () => null
+        if (kind === 'other') bot.emit('playerCollect', { id: 2 }, e)
+        if (kind === 'gain') sim.give('raw_iron')
+        if (kind === 'space') bot.inventory.emptySlotCount = () => 1
+        if (kind === 'owner') S.ctx = { ...S.ctx }
+        if (kind === 'goal') bot.emit('goal_updated', new S.goals.GoalNear(-5, 64, 0, 1))
+        if (kind === 'combat') bot._combat = { engaged: () => true }
+        if (kind === 'nextFailed') sim.set(0, 64, 3, 'iron_ore')
+        if (kind === 'lava') sim.set(3, 64, 1, 'lava')
+        if (kind === 'field') S.inProjectField = () => true
+        if (kind === 'fullAfter') bot.inventory.emptySlotCount = () => 0
+        if (kind === 'banned') S.ban('i10', 60000)
+        if (kind === 'protected') S.noDigAt = () => true
+        if (kind === 'established') S.isEstablished = () => true
+        if (kind === 'step') S.stepDeadline = Date.now()
+        if (kind === 'shortStep') S.stepDeadline = Date.now() + 650
+      }
+      if (gather && ms === 600 && kind === 'handoff') S.ctx = { ...S.ctx }
+      if (gather && ms === 600 && kind === 'changed') bot.entities[10].getDroppedItem = () => ({ name: 'coal' })
+      if (gather && ms === 300 && kind === 'cancelSync') cancelled = true
+      if (gather && ms === 300 && kind === 'missing') delete bot.entities[10]
+      if (ms === (gather ? 50 : 150)) {
+        if (!gather && kind === 'other') collect(bot.entities[10], { id: 2 })
         if (kind === 'hazard') sim.set(3, 64, 0, 'fire')
         if (kind === 'zone') S.zoneRefuses = p => p.x === ore.x && p.z === ore.z
         if (kind === 'cancel') cancelled = true
@@ -101,13 +134,28 @@ async function trial(t, kind, delay, retry) {
       events(0)
     }
     const start = sim.now()
-    mineLast(S, S.block(ore), retry).then(v => { result = v }, e => { error = e })
+    const listeners = () => ['entitySpawn', 'playerCollect', 'goal_updated'].map(name => bot.listenerCount(name))
+    const before = listeners()
+    const work = gather ? S.gather(/^(deepslate_)?(iron|gold|diamond|redstone|lapis)_ore$/, kind === 'quota' ? 1 : 6, {
+      radius: 7, ms: kind === 'expired' ? 5100 : kind === 'short' ? 5250 : 45000,
+      stopWhen: () => (kind === 'stop' && dugAt != null) || (kind === 'stopSync' && sim.now() - dugAt >= 300)
+    }) : mineLast(S, S.block(ore), retry)
+    work.then(v => { result = v }, e => { error = e })
       .finally(() => { elapsed = sim.now() - dugAt })
     await new Promise(resolve => setImmediate(resolve))
     await sim.run(() => dugAt != null && sim.now() - dugAt >= 2000, 140)
     if (error && error !== abort) throw error
     assert.equal(dugAt - start, 4550)
     assert.ok(elapsed <= 1500)
+    if (gather) {
+      assert.deepEqual(listeners(), before)
+      if (kind === 'cancel' || (retry && kind === 'cancelSync')) assert.equal(error, abort)
+      else assert.equal(result, kind === 'unchanged' ? 0 : 1)
+      assert.equal(bot.pathfinder.goal, null)
+      assert.equal(nav.current, null)
+      assert.equal(S.count('cobblestone'), 0)
+      return { elapsed, iron: S.count('raw_iron'), walks, distance: +distance.toFixed(2), walkBudget }
+    }
     if (retry && kind === 'cancel') assert.equal(error, abort)
     else assert.equal(result, kind !== 'unchanged')
     assert.equal(S.count('cobblestone'), 0)
@@ -143,5 +191,36 @@ for (const [kind, delay] of [
       // A refused goal still incurs pickup's 120 ms wait, rounded to three ticks.
       if (!recovered) assert.equal(retry.elapsed, kind === 'zone' ? 400 : 250)
     }
+  })
+}
+
+// Withhold only entitySpawn in the control. Both arms see the same entity map,
+// metadata, itemDrop, physics and gather's existing setImmediate.
+for (const kind of ['late', 'quota', 'mixed', 'visible', 'later', 'none', 'unrelated',
+  'sync150', 'sync250', 'sync300', 'sync550', 'cancelSync', 'changed', 'missing',
+  'lava', 'field', 'fullAfter', 'banned', 'combat', 'established', 'shortStep', 'stopSync', 'noSync', 'nextFailed',
+  'remote', 'unknown', 'other', 'gain', 'space', 'cancel', 'owner', 'goal', 'handoff',
+  'hazard', 'zone', 'protected', 'step', 'expired', 'short', 'stop', 'unchanged']) {
+  test('gather final iron: ' + kind, async t => {
+    const delay = kind === 'noSync' ? 150 : kind.startsWith('sync') ? Number(kind.slice(4)) :
+      ['none', 'unrelated', 'unchanged'].includes(kind) ? null : kind === 'visible' ? 0 : kind === 'later' ? 600 : 50
+    const base = await trial(t, kind, delay, false, true)
+    const observed = await trial(t, kind, delay, true, true)
+    t.diagnostic(JSON.stringify({ base, observed }))
+    assert.equal(base.walks, Number(kind === 'visible'))
+    assert.equal(base.iron, Number(['visible', 'gain'].includes(kind)))
+    if (kind.startsWith('sync') || ['late', 'quota', 'mixed'].includes(kind)) {
+      assert.equal(observed.iron, 1)
+      assert.equal(observed.walks, 1)
+      assert.equal(base.elapsed, 550)
+      assert.equal(observed.elapsed, 1050)
+    } else if (['handoff', 'changed'].includes(kind)) {
+      assert.deepEqual(observed, { ...base, elapsed: 600 })
+    } else if (kind === 'short' || kind === 'shortStep') {
+      assert.equal(observed.walks, 1)
+      assert.ok(observed.walkBudget <= 100)
+      assert.ok(observed.elapsed <= 750)
+      assert.equal(observed.iron, 0)
+    } else assert.deepEqual(observed, base)
   })
 }

@@ -575,13 +575,13 @@ module.exports = function makeSkills({ bot, api, log }) {
     return sides.sort((a, b) => dist(a) - dist(b))[0] || (cell.blocked ? null : p)
   }
 
-  S.pickup = async (radius = 10, ms = 9000) => {
+  S.pickup = async (radius = 10, ms = 9000, focus = null) => {
     const end = Math.min(now() + ms, S.stepDeadline || Infinity), ctx = S.ctx
     const gone = new Set(), tried = new Map(), falling = new Map()
     let n = 0, interrupted = false, active
     const collect = (_, e) => gone.add(e)
     const changed = g => { if (g && g !== active?.goal) interrupted = true }
-    const busy = () => interrupted || ctx !== S.ctx || bot._combat?.engaged?.() ||
+    const busy = () => interrupted || ctx !== S.ctx || (focus && !focus.allowed()) || bot._combat?.engaged?.() ||
       (bot._reflexes ? holderOf(bot, 'body') === 'breath' : bot._breathBusyUntil > now())
     const live = e => !gone.has(e) && e.isValid !== false && bot.entities[e.id] === e && e.position
     if (bot.pathfinder?.goal || api.nav?.nav?.current || api.nav?.nav?.digDepth) return 0
@@ -594,6 +594,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         if (!S.freeSlots()) break
         let pending = false, target
         for (const e of S.itemEntities(radius)) {
+          if (focus && e !== focus.entity) continue
           if (!live(e) || S.banned('i' + e.id)) continue
           const p = flo(e.position), cell = pickupCell(p)
           if (!cell || tried.get(e) === key(p)) continue
@@ -617,7 +618,7 @@ module.exports = function makeSkills({ bot, api, log }) {
             const current = pickupCell(p)
             if (!current || current.airborne !== cell.airborne) return true
             const destination = stand.equals(p) ? current : pickupCell(stand)
-            return !destination || destination.blocked
+            return !destination || destination.blocked || (focus && S.zoneRefuses(stand))
           }
           const isAborted = () => busy() || S.aborted() || now() >= deadline || stale()
           if (deadline <= now()) break
@@ -634,6 +635,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         }
         const remaining = end - now()
         if (remaining > 0) await S.wait(Math.min(target ? 120 : 50, remaining))
+        if (focus && target) break
       }
       return n
     } finally {
@@ -662,7 +664,7 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // Mine up to `count` of the visible blocks matching `what` (regex or name list). Returns how many were mined.
   // escalate (default on, as before): a visible block no plain walk reaches may be walked to by nav's digging go-to. The coal step passes false (goals.js coal)
-  S.gather = async (what, count, { radius = 40, dig = true, filter = null, needSight = true, ms = 240000, stopWhen = null, escalate = true } = {}) => {
+  S.gather = async (what, count, { radius = 40, dig = true, filter = null, needSight = true, ms = 240000, stopWhen = null, escalate = true } = {}, recovery) => {
     let got = 0, fails = 0
     const t0 = now(), re = what, skip = new Set()
     while (got < count && now() - t0 < ms) {
@@ -674,11 +676,54 @@ module.exports = function makeSkills({ bot, api, log }) {
       let cands = S.seen(re, { radius, needSight }).filter(b => !skip.has(key(b.position)) && !(S.isEstablished && S.isEstablished(b)))
       if (filter) cands = cands.filter(filter)
       if (!cands.length) break
-      const ok = await S.mine(cands[0], { dig, escalate })
+      if (recovery?.watch) {
+        recovery.watch.close()
+        recovery.watch = null
+      }
+      const b = cands[0]
+      const iron = recovery && /^(deepslate_)?iron_ore$/.test(b.name) ? S.count('raw_iron') : null
+      const ok = await S.mine(b, { dig, escalate })
+      if (ok && iron != null && S.count('raw_iron') === iron && recovery.ctx === S.ctx) {
+        recovery.watch = watchIron(b, iron, t0 + ms, stopWhen)
+      }
       if (ok) { got++; fails = 0 } else { skip.add(key(cands[0].position)); if (++fails >= 8) break }
       await new Promise(r => setImmediate(r))
     }
     return got
+  }
+
+  // Observe only new entities between the last mine's pickup and gather's return
+  // (including any inventory resync). Never initiate movement from an event.
+  function watchIron(b, iron, end, stopWhen) {
+    const p = b.position, ctx = S.ctx, generation = api.nav?.nav?.generation
+    const spawned = new Set()
+    const spawn = e => { if (e.name === 'item' && e.position && flo(e.position).equals(p)) spawned.add(e) }
+    const collect = (_, e) => spawned.delete(e)
+    const close = () => {
+      bot.off('entitySpawn', spawn)
+      bot.off('playerCollect', collect)
+      bot.off('goal_updated', changed)
+    }
+    const changed = goal => { if (goal) { spawned.clear(); close() } }
+    bot.on('entitySpawn', spawn)
+    bot.on('playerCollect', collect)
+    bot.on('goal_updated', changed)
+    function raw(e) {
+      try { return e.getDroppedItem?.()?.name === 'raw_iron' } catch { return false }
+    }
+    async function finish() {
+      if (!spawned.size || ctx !== S.ctx || generation !== api.nav?.nav?.generation) return
+      ctx?.checkpoint()
+      const entity = [...spawned].find(raw)
+      if (!entity || stopWhen?.() || S.hazardNear(p, 1).lava) return
+      const ms = Math.min(1250, Math.min(end, S.stepDeadline || Infinity) - now())
+      if (ms <= 0) return
+      const allowed = () => entity.position && flo(entity.position).equals(p) && raw(entity) &&
+        S.count('raw_iron') === iron && S.freeSlots() > 1 && !S.inProjectField?.() &&
+        AIR.test(S.block(p)?.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b, true) && !S.zoneRefuses(p)
+      await S.pickup(6, ms, { entity, allowed })
+    }
+    return { close, finish }
   }
 
   // Chop whole trees: nearest visible log, then every log connected to it (bottom first).
@@ -1424,7 +1469,17 @@ module.exports = function makeSkills({ bot, api, log }) {
 
     const orig = { goto: S.goto, gather: S.gather, craft: S.craft, smelt: S.smelt }
     S.goto = (goal, o = {}) => via('goto', { goal, opts: o }, () => orig.goto(goal, o))
-    S.gather = (what, count, o = {}) => via('gather', { what, count, opts: o }, () => orig.gather(what, count, o))
+    S.gather = async (what, count, o = {}) => {
+      const recovery = { ctx: S.ctx }
+      let got
+      try {
+        got = await via('gather', { what, count, opts: o }, () => orig.gather(what, count, o, recovery))
+      } finally { recovery.watch?.close() }
+      // The contract has already recorded its own inventory evidence. Keep
+      // recovery outside verification and retain gather's mined-block count.
+      if (recovery.watch) await recovery.watch.finish()
+      return got
+    }
     S.craft = (name, count = 1, o = {}) => (o.depth > 0 ? orig.craft(name, count, o) : via('craft', { name, count, opts: o }, () => orig.craft(name, count, o)))     // depth > 0: an ingredient of an outer craft, already planned
     S.smelt = (input, n, o = {}) => via('smelt', { input, n, opts: o }, () => orig.smelt(input, n, o))
 
