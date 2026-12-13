@@ -23,19 +23,41 @@ function jobs() {
   return list
 }
 const duration = n => Number.isFinite(n) && n >= 0
+const tick = n => Number.isSafeInteger(n) && n >= 0
+function point(p) {
+  return Array.isArray(p?.pos) && p.pos.length === 3 && [...p.pos].every(Number.isFinite) &&
+    duration(p.hp) && tick(p.food)
+}
+const kit = new Map(require('./scenarios').scenarios.find(s => s.name === 'settled-base').items)
 function evidence(row, result, saved) {
   const { job, timing, issues } = row
-  const { clock, live, ticks, status } = result
-  Object.assign(row, { status, clock: clock ?? null, live: live ?? null, ticks: ticks ?? null })
+  const { clock, live, ticks, status, trace } = result
+  row.status = ['completed', 'suspended'].includes(status) ? status : 'failed'
+  if (clock && [clock.zero, clock.day, clock.daytime, clock.frozen, clock.end].every(tick) &&
+      clock.daytime < 24000 && (job.from ? tick(clock.saved) : clock.saved === null)) {
+    const { saved, zero, day, daytime, frozen, end } = clock
+    row.clock = { saved, zero, day, daytime, frozen, end }
+  } else issues.push('missing clock')
+  row.ticks = tick(ticks) ? ticks : null
+  if (point(live) && live.inventory && typeof live.inventory === 'object' && !Array.isArray(live.inventory) &&
+      Object.keys(live.inventory).length === kit.size &&
+      Object.entries(live.inventory).every(([id, count]) => kit.has(id) && kit.get(id) === count)) {
+    const { pos, hp, food, inventory } = live
+    row.live = { pos, hp, food, inventory }
+    if (job.from) row.liveHash = K.sha(JSON.stringify(row.live))
+  } else issues.push('missing live record')
+  if (job.from && (!Array.isArray(trace) || !trace.length || ![...trace].every((p, i) =>
+    point(p) && tick(p.ticks) && p.ticks >= (trace[i - 1]?.ticks ?? 0) && p.ticks <= ticks) ||
+    trace.at(-1).ticks < job.ticks)) issues.push('missing active sample')
+  if (timing.diagnostic.failure) issues.push('recorded failure')
   if (status !== 'completed') issues.push('session did not complete')
-  if (!duration(timing.preflightMs) || !timing.scansMs.length || !timing.scansMs.every(duration)) issues.push('missing guard timing')
+  if (!duration(timing.preflightMs) || !timing.scansMs.length || ![...timing.scansMs].every(duration)) issues.push('missing guard timing')
   if (!Number.isSafeInteger(clock?.end) || clock.end < 0) issues.push('missing saved end')
-  if (!job.from) return
+  if (!job.from) {
+    if (ticks !== 0 || clock?.zero !== clock?.frozen || clock?.end < clock?.frozen) issues.push('invalid origin')
+    return
+  }
   if (!duration(timing.doneObservedToFreezeMs)) issues.push('missing Done observation to freeze timing')
-  if (live?.pos?.length === 3 && Array.isArray(live.pos) && live.pos.every(Number.isFinite) &&
-      Number.isFinite(live.hp) && Number.isFinite(live.food) && live.inventory && typeof live.inventory === 'object' &&
-      !Array.isArray(live.inventory)) row.liveHash = K.sha(JSON.stringify(live))
-  else issues.push('missing live record')
   row.drift = Number.isSafeInteger(clock?.zero) && Number.isSafeInteger(clock.saved) ? clock.zero - clock.saved : null
   row.overshoot = Number.isSafeInteger(ticks) ? ticks - job.ticks : null
   if (clock?.saved !== saved || row.drift == null || row.drift < 0 || row.drift > 10) issues.push('invalid start or drift exceeds 10')
@@ -45,7 +67,7 @@ function evidence(row, result, saved) {
 
 async function series(root, freshHash, execute) {
   const rows = jobs().map(job => ({ job, status: 'missing', issues: [], liveHash: null,
-    timing: { preflightMs: null, scansMs: [], doneObservedToFreezeMs: null } }))
+    timing: { diagnostic: { phase: 'source' }, preflightMs: null, scansMs: [], doneObservedToFreezeMs: null } }))
   const fresh = join(root, 'fresh'), origin = join(root, 'origin')
   let world, retained
   function source(job) {
@@ -66,8 +88,9 @@ async function series(root, freshHash, execute) {
       const base = join(root, job.id)
       fs.mkdirSync(base)
       const input = source(job)
-      row.start = input.start
+      row.start = { world: input.start.world, state: input.start.state, memoryFileCount: input.start.memoryFiles.length }
       const result = await execute(base, job, input, row.timing)
+      row.timing.diagnostic.phase = 'evidence'
       evidence(row, result, rows[0].clock?.end)
       assert.deepEqual(source(job).start, input.start)
       if (row.status !== 'completed') break
@@ -77,21 +100,55 @@ async function series(root, freshHash, execute) {
         row.worldHash = T.tree(world).hash
         retained = T.tree(join(origin, 'state')).hash
       }
-    } catch (e) {
+    } catch {
       row.status = 'failed'
-      row.issues.push(e.message)
+      const d = row.timing.diagnostic
+      d.failure ||= 'session'
+      row.issues.push('session failed')
       break
     }
   }
   const pairs = []
   for (let pair = 1; pair <= 4; pair++) {
     const [a, b] = rows.filter(r => r.job.pair === pair)
-    const clocksMatch = T.clocksMatch(a.clock, b.clock)
-    const liveMatch = !!a.liveHash && a.liveHash === b.liveHash
+    const complete = [a, b].every(r => r.status === 'completed' && !r.issues.length)
+    const clocksMatch = complete && T.clocksMatch(a.clock, b.clock)
+    const liveMatch = complete && !!a.liveHash && a.liveHash === b.liveHash
     pairs.push({ pair, clocksMatch, liveMatch })
   }
   const pass = rows.every(r => r.status === 'completed' && !r.issues.length) && pairs.every(p => p.clocksMatch && p.liveMatch)
   return { verdict: pass ? 'GO' : 'NO-GO', rows, pairs }
+}
+
+function resourceGuard(root, record) {
+  const stop = join(root, 'STOP')
+  let last = 0
+  function disk(dir) {
+    if (record.refusal) throw Error('guard refused')
+    const requiredMiB = Math.max(T.policy.reserveMB, G.MIN_DISK_MB)
+    let free
+    try { free = G.freeDiskMb(dir) } catch { free = null }
+    record.disk = { freeMiB: tick(free) ? free : null, requiredMiB }
+    if (!duration(requiredMiB) || !tick(free) || free < requiredMiB) {
+      record.refusal = 'disk'
+      throw Error('disk reserve')
+    }
+    return free
+  }
+  function check(force = false) {
+    assert.ok(!fs.existsSync(stop), 'operator stop')
+    if (force || Date.now() - last > 30000) {
+      disk(root)
+      const bytes = F.dirBytes(root)
+      record.workspace = { bytes: tick(bytes) ? bytes : null, maxBytes: T.policy.maxBytes }
+      if (!tick(bytes) || bytes >= T.policy.maxBytes) {
+        record.refusal = 'workspace'
+        throw Error('workspace cap')
+      }
+      last = Date.now()
+    }
+  }
+  return { check, disk }
 }
 
 async function main(args) {
@@ -102,25 +159,19 @@ async function main(args) {
   assert.ok(!F.isLivePath(bedDir))
   const release = St.lock(bedDir)
   assert.ok(release, 'bed busy')
+  const resources = {}
+  const report = { verdict: 'NO-GO', resources }
   try {
     const root = fs.mkdtempSync(join(bedDir, 'rehearsal-'))
     assert.ok(fs.lstatSync(root).isDirectory() && F.isInside(bedDir, fs.realpathSync(root)))
     try {
       const stop = join(root, 'STOP')
       console.error('To stop, create ' + stop)
-      let last = 0
-      function check(force = false) {
-        assert.ok(!fs.existsSync(stop), 'operator stop')
-        if (force || Date.now() - last > 30000) {
-          assert.ok(G.freeDiskMb(root) >= Math.max(T.policy.reserveMB, G.MIN_DISK_MB), 'disk reserve')
-          assert.ok(F.dirBytes(root) < T.policy.maxBytes, 'workspace cap')
-          last = Date.now()
-        }
-      }
+      const { check, disk } = resourceGuard(root, resources)
       check(true)
       const setup = {}
-      const guard = await B.timedPreflight({ bedDir }, setup)
-      const setupScanMs = setup.preflightMs
+      const guard = await B.timedPreflight({ bedDir, disk }, setup)
+      const setupScanMs = report.setupScanMs = setup.preflightMs
       assert.ok(guard.ok && duration(setupScanMs), guard.reason || 'missing setup scan')
       const ctx = { bedDir, modules: fs.realpathSync(process.env.NODE_PATH), jar: join(bedDir, 'server.jar'),
         java: require('./lib/setup').findJava() }
@@ -128,21 +179,31 @@ async function main(args) {
       const plan = freeze(root, ctx, undefined, true)
       ctx.build = plan.versions[0]
       const result = await series(root, plan.fresh, async (base, job, input, timing) => {
+        timing.diagnostic.phase = 'resources'
         check(true)
-        const r = await B.run(ctx, base, job, input, check, timing)
+        const r = await B.run(ctx, base, job, input, check, timing, disk)
         check(true)
         assert.deepEqual(freeze(root, ctx, undefined, false), plan, 'frozen inputs changed')
         return r
       })
-      return { head: plan.head, setupScanMs, ...result }
-    } finally { assert.ok(F.removeInside(bedDir, root), 'rehearsal cleanup failed') }
-  } finally { release() }
+      Object.assign(report, { head: plan.head, ...result })
+    } finally {
+      report.cleaned = F.removeInside(bedDir, root)
+      if (!report.cleaned) report.verdict = 'NO-GO'
+    }
+  } catch {
+    report.verdict = 'NO-GO'
+    report.error = resources.refusal || (report.rows ? 'cleanup' : 'setup')
+  } finally {
+    try { release() } catch { report.verdict = 'NO-GO'; report.error = 'unlock' }
+  }
+  return report
 }
 if (require.main === module) main(process.argv.slice(2)).then(result => {
   console.log(JSON.stringify(result, null, 2))
   if (result.verdict === 'NO-GO') process.exitCode = 1
-}, e => {
-  console.error(JSON.stringify({ verdict: 'NO-GO', error: e.message }))
+}, () => {
+  console.error(JSON.stringify({ verdict: 'NO-GO', error: 'startup' }))
   process.exitCode = 1
 })
-module.exports = { main, series }
+module.exports = { main, series, resourceGuard }
