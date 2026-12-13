@@ -26,9 +26,10 @@ async function exercise(t, arm, onLead) {
     a.stateDir = path.join(root, a.id)
     fs.mkdirSync(a.stateDir)
     fs.copyFileSync(path.resolve('bots', a.id, 'profile.json'), path.join(a.stateDir, 'profile.json'))
-    envs[a.id] = { ...Board.envFor(a, dir), BOT_WORLD_ID: worldId, NODE_OPTIONS: '--require offline', BOT_TEACH_COAL: '1', GATE: 'off', LEASE: 'off', PENDING_CMD: 'stop', BRAIN_DISABLE: 'autopilot' }
+    envs[a.id] = { ...Board.envFor(a, dir), BOT_WORLD_ID: worldId, NODE_OPTIONS: '--require offline', BOT_TEACH_COAL: '1', BOT_TEACH_COAL_FEEDBACK: '1', GATE: 'off', LEASE: 'off', PENDING_CMD: 'stop', BRAIN_DISABLE: 'autopilot' }
   }
   F.prepare(arm, agents, envs, worldId)
+  for (const env of Object.values(envs)) assert.equal(env.BOT_TEACH_COAL_FEEDBACK, undefined)
   for (const env of Object.values(envs)) {
     assert.equal(env.GATE, undefined)
     assert.equal(env.LEASE, undefined)
