@@ -15,8 +15,8 @@ function makeRig(simOpts, build, navOpts) {
   })
 }
 
-async function setup(build, { items = { cobblestone: 16, iron_pickaxe: 1 }, pos = [0.5, 64, 0.5], digTicks = 6, reach = {} } = {}) {
-  const r = await makeRig({ pos }, build, { config: { escalate: true, reach: { thinkBase: 700, thinkMax: 2500, planMsBase: 8000, planMsPerBlock: 300, planMsMax: 30000, ...reach } } })
+async function setup(build, { items = { cobblestone: 16, iron_pickaxe: 1 }, pos = [0.5, 64, 0.5], digTicks = 6, reach = {}, installPathfinder } = {}) {
+  const r = await makeRig({ pos, installPathfinder }, build, { config: { escalate: true, reach: { thinkBase: 700, thinkMax: 2500, planMsBase: 8000, planMsPerBlock: 300, planMsMax: 30000, ...reach } } })
   const { sim, bot } = r
   for (const [n, c] of Object.entries(items)) sim.give(n, c)
   const wait = (n) => new Promise(res => { let k = 0; const f = () => { if (++k >= n) { bot.removeListener('physicsTick', f); res() } }; bot.on('physicsTick', f) })

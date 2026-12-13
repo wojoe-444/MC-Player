@@ -82,7 +82,10 @@ function rig(t, { stock = false } = {}) {
     if (v === undefined) delete process.env[k]; else process.env[k] = v
   }
   const kit = ['furnace', 'stone_sword', 'torch', 'bread', 'cobblestone', 'oak_planks', 'crafting_table', 'stick', 'stone_pickaxe', 'ladder']
-  const bag = stock ? kit.map(name => ({ name, count: name === 'stone_pickaxe' ? 2 : 16 })) : []
+  // The real kit check counts separate serviceable tools, not a stack of two.
+  const bag = stock ? kit.flatMap(name => name === 'stone_pickaxe'
+    ? [0, 1].map(() => ({ name, count: 1, maxDurability: 131, durabilityUsed: 0 }))
+    : [{ name, count: 16 }]) : []
   const bot = makeBot(bag), clock = { t: T0 }
   const api = { statePath: f => path.join(dir, f), now: () => clock.t, worldId: 'wood-review',
     profile: { get: () => ({ role: 'hillclimber', name: bot.username }) } }

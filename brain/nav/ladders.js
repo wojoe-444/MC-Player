@@ -106,10 +106,23 @@ class LadderWork {
 
   // ---- doing it ----
   // Climb and complete the column to `exitY` (the standing level of the top; feet end up in the column cell exitY - 1, then step to `goal`).
-  async completeUp(col, exitY, goal, { baseY = null } = {}) {
+  async completeUp(col, exitY, goal, { baseY = null, goto = this.goto, isAborted = this.isAborted, canControl = () => true } = {}) {
+    // Concurrent attempts share stats, never their cancellation or control ownership.
+    const work = Object.assign(Object.create(this), { goto, isAborted, canControl })
+    if (isAborted()) return { ok: false, why: 'aborted' }
+    return work.completeColumn(col, exitY, goal, baseY)
+  }
+
+  async completeColumn(col, exitY, goal, baseY) {
     this.stats.runs++
     const bot = this.bot
-    const fail = (why, extra = {}) => { this.stats.failures++; this.log(`ladders: ${why}`); this.release(); return { ok: false, why, ...extra } }
+    const fail = (why, extra = {}) => {
+      if (this.isAborted()) why = 'aborted'
+      this.stats.failures++
+      this.log(`ladders: ${why}`)
+      this.release()
+      return { ok: false, why, ...extra }
+    }
     const p = bot.entity.position
     const inColumn = Math.floor(p.x) === col.x && Math.floor(p.z) === col.z
     if (baseY === null) baseY = inColumn ? Math.floor(p.y + 1e-3) : (this.footY(col.x, col.z, col.lowest) ?? col.lowest)
@@ -119,9 +132,11 @@ class LadderWork {
     this.log(`ladders: column ${col.x},${col.z} base y${baseY} exit y${exitY}: ${pl.ladders} ladders + ${pl.blocks} backing blocks needed`)
     if (!pl.ok) return fail(pl.why, { plan: pl })
     // get into the column foot cell facing the wall
+    if (this.isAborted()) return fail('aborted')
     if (!inColumn) {
       if (!this.goto) return fail('not in the column and no way to walk there')
       const r = await this.goto(new this.goals.GoalBlock(col.x, baseY, col.z))
+      if (this.isAborted()) return fail('aborted')
       if (!r.ok) return fail('could not get to the foot of the ladder: ' + r.err)
     }
     try {
@@ -135,10 +150,12 @@ class LadderWork {
       }
       if (!(await this.riseTo(col, exitY - 1, baseY))) return fail(`could not climb to y${exitY - 1}`)
     } catch (e) { return fail('error: ' + (e && e.message || e)) }
+    if (this.isAborted()) return fail('aborted')
     // step off
     this.release()
     if (goal) {
       const r = this.goto ? await this.goto(new this.goals.GoalBlock(goal.x, goal.y, goal.z)) : await this.stepOff(goal)
+      if (this.isAborted()) return fail('aborted')
       if (!r.ok) return fail('stepping off at the top failed: ' + r.err)
     }
     return { ok: true, plan: pl }
@@ -152,14 +169,19 @@ class LadderWork {
     return { ok }
   }
 
-  release() { try { this.bot.clearControlStates() } catch { /* ignore */ } }
+  release() {
+    if (this.canControl && !this.canControl()) return
+    try { this.bot.clearControlStates() } catch { /* ignore */ }
+  }
 
   // Get the feet into column cell `cellY` and hold still there. From the ground: jump + forward into the wall until the rung is grabbed.
   async riseTo(col, cellY, baseY) {
     const bot = this.bot
     const [wx, wz] = this.wallOf(col)
     const cx = col.x + 0.5, cz = col.z + 0.5
+    if (this.isAborted()) return false
     await this.faceWall(col, cellY)
+    if (this.isAborted()) return false
     let stalled = 0, lastY = bot.entity.position.y
     for (let i = 0; i < 700; i++) {
       const p = bot.entity.position
@@ -167,6 +189,7 @@ class LadderWork {
         // drifted out of the column sideways (a jump from the ground, a bump): press back to the middle of the cell, towards the wall
         bot.clearControlStates()
         await this.steerTo(cx + wx * 0.2, cz + wz * 0.2, 12)
+        if (this.isAborted()) return false
         if (Math.floor(bot.entity.position.x) !== col.x || Math.floor(bot.entity.position.z) !== col.z) return false
         continue
       }
@@ -174,7 +197,7 @@ class LadderWork {
         // in the cell: hold still on the rung (sneak), no other key
         bot.clearControlStates(); bot.setControlState('sneak', true)
         await waitTicks(bot, 2)
-        return Math.floor(bot.entity.position.y + 1e-3) >= cellY
+        return !this.isAborted() && Math.floor(bot.entity.position.y + 1e-3) >= cellY
       }
       const here = this.at(col.x, Math.floor(p.y + 1e-3), col.z)
       const onRung = here && here.name === 'ladder'
@@ -183,6 +206,7 @@ class LadderWork {
       bot.setControlState('sprint', false)
       bot.setControlState('jump', true)                 // from the ground this is the jump onto the first rung; on a rung it is the climb key
       await tick(bot)
+      if (this.isAborted()) return false
       const y = bot.entity.position.y
       if (y > lastY + 0.02 || onRung) { stalled = 0; lastY = Math.max(lastY, y) } else if (++stalled > 40) { bot.clearControlStates(); return false }
     }
@@ -205,6 +229,7 @@ class LadderWork {
       bot.entity.yaw = Math.atan2(-dx, -dz)
       bot.setControlState('forward', true)
       await tick(bot)
+      if (this.isAborted()) return
     }
     bot.clearControlStates()
   }
@@ -222,10 +247,10 @@ class LadderWork {
     const [wx, wz] = this.wallOf(col)
     const wall = this.at(col.x + wx, y, col.z + wz)
     if (!wall) return { ok: false, why: 'wall not loaded' }
+    if (this.isAborted()) return { ok: false, why: 'aborted' }
     if (!(await this.equipItem('ladder'))) return { ok: false, why: 'no ladders' }
-    await this.faceWallAt(wall, new Vec3(-wx, 0, -wz))
-    try { await this.bot.placeBlock(wall, new Vec3(-wx, 0, -wz)) } catch (e) { return { ok: false, why: e.message } }
-    await waitTicks(this.bot, 2)
+    const placed = await this.placeEquipped(wall, new Vec3(-wx, 0, -wz))
+    if (!placed.ok) return placed
     const b = this.at(col.x, y, col.z)
     if (!b || b.name !== 'ladder') return { ok: false, why: 'the server did not keep the ladder' }
     this.stats.ladders++
@@ -241,19 +266,31 @@ class LadderWork {
     if (!item) return { ok: false, why: 'no backing block' }
     for (const [ref, face] of refs) {
       if (!ref || !fullSolid(ref)) continue
+      if (this.isAborted()) return { ok: false, why: 'aborted' }
       await this.bot.equip(item, 'hand')
-      await this.faceWallAt(ref, face)
-      try { await this.bot.placeBlock(ref, face) } catch (e) { this.log(`ladders: backing refused (${e.message})`); continue }
-      await waitTicks(this.bot, 2)
+      const placed = await this.placeEquipped(ref, face)
+      if (this.isAborted()) return { ok: false, why: 'aborted' }
+      if (!placed.ok) { this.log(`ladders: backing refused (${placed.why})`); continue }
       this.stats.backing++
       return { ok: true }
     }
     return { ok: false, why: 'nothing to put the backing block against' }
   }
 
+  // Both block types cross the same async boundaries after equipping.
+  async placeEquipped(ref, face) {
+    if (this.isAborted()) return { ok: false, why: 'aborted' }
+    await this.faceWallAt(ref, face)
+    if (this.isAborted()) return { ok: false, why: 'aborted' }
+    try { await this.bot.placeBlock(ref, face) } catch (e) { return { ok: false, why: e.message } }
+    if (this.isAborted()) return { ok: false, why: 'aborted' }
+    await waitTicks(this.bot, 2)
+    return this.isAborted() ? { ok: false, why: 'aborted' } : { ok: true }
+  }
+
   async faceWallAt(ref, face) {
     try { await this.bot.lookAt(ref.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5), true) } catch { /* ignore */ }
-    await waitTicks(this.bot, 1)
+    if (!this.isAborted()) await waitTicks(this.bot, 1)
   }
 
   // no navigator: face the goal and walk/jump onto it
@@ -267,6 +304,7 @@ class LadderWork {
       bot.entity.yaw = Math.atan2(-dx, -dz)
       bot.setControlState('forward', true); bot.setControlState('jump', p.y < goal.y + 0.1)
       await tick(bot)
+      if (this.isAborted()) return { ok: false, err: 'aborted' }
     }
     bot.clearControlStates()
     return { ok: false, err: 'could not step off' }

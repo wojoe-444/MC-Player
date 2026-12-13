@@ -261,6 +261,12 @@ module.exports = function makeSkills({ bot, api, log }) {
         })
         const res = await walk
         // A displaced walk must bypass stopMoving and the caller's fallback walks.
+        // The walk has already been stopped. Preserve timeout accounting without
+        // calling stopMoving again on a possible successor.
+        if (owner?.err && ctx === S.ctx && deadline && deadline === S.stepDeadline && Date.now() > deadline && !ctx?.aborted) {
+          S.stepDeadline = 0
+          throw Object.assign(new Error('step time budget used up'), { name: 'StepTimeout' })
+        }
         if (owner?.err || res.err === 'replaced' || res.err === 'goal changed') throw Object.assign(new Error('navigation interrupted'), { name: 'AbortError' })
         r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
       } finally { if (offAbort) try { offAbort() } catch {} }
