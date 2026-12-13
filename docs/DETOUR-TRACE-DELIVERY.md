@@ -46,3 +46,9 @@ No cadence, deadline, guard, scoring or interpolation changes were made.
 $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node --test --test-concurrency=1 test/offline.experience-route.test.js test/offline.sample-timing.test.js test/offline.proximity-field.test.js test/offline.route-field.test.js test/offline.detour.test.js test/offline.detour-comparison.test.js
 ```
+
+## Command logging after the buffered field trial
+
+The [first buffered probe](NORTH-NARROW-BUFFERED-REPORT.md) had one 3,602.712 ms interval. The saved timing row for sample 260 puts 0.675 ms in RCON and 3,149.099 ms between the reply and the sample stamp. This interval still included a synchronous command append. A suspension anywhere in that interval could produce the same observation.
+
+The probe now submits commands and trace events to the same ordered queue, starting before the first staging command. Both files share the existing byte, line and cleanup bounds. The receipt still checks the command file against memory and matches all position replies against samples. A delayed command write cannot block new observations. A rejected write prevents verification. On overflow or timeout the evidence may be partial and the trial remains invalid. No historical outcome changes.

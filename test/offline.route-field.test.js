@@ -93,14 +93,19 @@ test('private reset receipt binds installed state, session, commands and both tr
   const copy = R.resetCopy(cp, join(root, 'reset'))
   const field = R.recorder(root, 'contrast-reset', cp, ctx)
   assert.throws(() => field.expect('tp'))
-  field.installed({ state: copy, saved: cp.saved, start: { worldKey: cp.worldKey, stateTreeHash: reset } })
+  const writer = require('../tools/offline/lib/detour-trace').createDetourTrace(join(root, 'trace.jsonl'), assert.fail)
+  const log = join(root, 'commands.jsonl')
+  field.installed({ state: copy, saved: cp.saved, start: { worldKey: cp.worldKey, stateTreeHash: reset } }, entry => writer.append(entry, log))
   const { trace, commands } = await probe(false, field, ctx)
   for (const c of commands) {
     if (c === 'probe') field.send(c)
     else field.command(c, c === R.position ? '[-28d, 64d, 0d]' : '[{id: "minecraft:bread", count: 8}]')
   }
   const result = { trace, start: cp.saved }
-  fs.writeFileSync(join(root, 'trace.jsonl'), trace.map(r => JSON.stringify(r) + '\n').join(''))
+  for (const event of trace) writer.append(event)
+  assert.equal(fs.existsSync(log), false, 'command capture never writes synchronously')
+  assert.throws(() => field.collect(result))
+  await writer.close()
   assert.equal(field.collect(result).outcome, 'not-recurring')
   for (const file of ['commands.jsonl', 'trace.jsonl', 'route.jsonl']) {
     const p = join(root, file), bytes = fs.readFileSync(p)

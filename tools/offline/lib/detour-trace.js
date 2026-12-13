@@ -20,7 +20,7 @@ function createDetourTrace(file, abort, { maxLines = 2048, maxBytes = 8 * 1024 *
     if (writeError || overflow) throw writeError || overflow
   }
   return {
-    append(event) {
+    append(event, destination = file) {
       if (closing) throw new Error('detour trace closed')
       if (writeError || overflow) throw writeError || overflow
       const line = JSON.stringify(event) + '\n'
@@ -33,7 +33,7 @@ function createDetourTrace(file, abort, { maxLines = 2048, maxBytes = 8 * 1024 *
       bytes += size
       tail = tail.then(async () => {
         try {
-          if (!writeError) await fs.appendFile(file, line)
+          if (!writeError) await fs.appendFile(destination, line)
         } catch (cause) {
           if (writeError) return // late rejection after drain timeout
           writeError = new Error('detour trace append failed: ' + cause.message, { cause })

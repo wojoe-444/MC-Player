@@ -138,7 +138,7 @@ async function play(rc, installed, ctx, spec, monitor) {
   let zero, ready, done, survey
   const events = [], trace = []
   const traceFile = path.join(path.dirname(bot), 'trace.jsonl')
-  if (detour) monitor.writer = createDetourTrace(traceFile, e => monitor.abort(e))
+  if (detour) monitor.writer ||= createDetourTrace(traceFile, e => monitor.abort(e))
   const elapsed = () => zero == null ? 0 : (performance.now() - zero) / 1000
   const note = m => {
     const t = elapsed()
@@ -328,7 +328,14 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
       monitor.budget = setTimeout(() => monitor.abort(new Error('development budget exhausted')), remaining)
     }
     installed = prepare(dir, build, modules, spec, ctx.course)
-    ctx.field?.installed(installed)
+    if (ctx.field) {
+      // The command receipt starts before the walker. Share the trace queue's
+      // ordering, size bounds and failure path through the final position read.
+      const root = path.dirname(installed.bot)
+      monitor.writer = createDetourTrace(path.join(root, 'trace.jsonl'), e => monitor.abort(e))
+      const log = path.join(root, 'commands.jsonl')
+      ctx.field.installed(installed, entry => monitor.writer.append(entry, log))
+    }
     await poll()
     monitor.check()
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
