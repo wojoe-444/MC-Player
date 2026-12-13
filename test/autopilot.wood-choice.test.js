@@ -25,7 +25,10 @@ function rig(t, stock = false, arm) {
   process.env.AUTOPILOT_WOOD_CHOICE = arm || 'on'
   const origin = new Vec3(0, 64, 0), near = new Vec3(16, 64, 0), far = new Vec3(-20, 64, 0)
   const kit = ['furnace', 'stone_sword', 'torch', 'bread', 'cobblestone', 'oak_planks', 'crafting_table', 'stick', 'stone_pickaxe', 'ladder']
-  const bag = stock ? kit.map(name => ({ name, count: name === 'stone_pickaxe' ? 2 : 16 })) : []
+  // The real kit check counts separate serviceable tools, not a stack of two.
+  const bag = stock ? kit.flatMap(name => name === 'stone_pickaxe'
+    ? [0, 1].map(() => ({ name, count: 1, maxDurability: 131, durabilityUsed: 0 }))
+    : [{ name, count: 16 }]) : []
   const bot = Object.assign(new EventEmitter(), {
     version: '1.21.6', username: 'WoodTester', game: { dimension: 'overworld' },
     time: { day: 2, timeOfDay: 6000 }, health: 20, food: 20, entities: {}, clickWindow() {}, equip() {},
