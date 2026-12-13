@@ -1,5 +1,7 @@
 # Mining & Crafting Efficiency Optimization Handoff
 
+> Historical measurements from the three source commits. See [integration results](mining-crafting-integration.md) for the retained changes, rejected shortcuts and final measurements.
+
 Tracks each independent, measured optimization commit in the mining/crafting inventory, recipe, resource-progression, tool-selection, and supply-check batch (base `d47cf9b`).
 
 Constraints respected throughout:
@@ -58,5 +60,3 @@ Constraints respected throughout:
   - Control (untouched): `minimumTool` **0.381 ms -> 0.388 ms**, `S.toolFor` **0.445 ms -> 0.403 ms** (`sha` unchanged)
 - **Verification**: 85/85 pass across `test/tools-supply-opt.test.js` (4/4 new live-mutation & override adverse-control tests), `test/tooltier.test.js`, `test/skillcontract.skills.test.js` (18/18 now passing), `test/project.pursue.test.js`, `test/autopilot-perception-opt.test.js`, and `test/mining.test.js`.
 - **Honest limits**: `pursue.js` intentionally keeps live `fs.readFileSync('goals.json')` whenever the bot is daytime and kitted (no cross-tick disk cache); `fastDefReader` in `S.skyVisible`/`S.torchCrowded`/`relief` activates only on stock 1.21.6 `WorldSync` with unmodified block readers.
-
-
