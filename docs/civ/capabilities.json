@@ -60,7 +60,19 @@
   { "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"] },
   { "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23"] },
   { "id": "civ-12", "issue": 732, "title": "Automate charcoal production and collection", "status": "planned", "unlocks": [] },
-  { "id": "civ-13", "issue": 733, "title": "Shared warehouse and demand-based restocking", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23", "civ-24"] },
+  {
+   "id": "civ-13", "issue": 733, "title": "Shared warehouse and demand-based restocking", "status": "provisional",
+   "requires": ["civ-02"], "unlocks": ["civ-23", "civ-24"],
+   "assumptions": [
+    "A chest slot holds 64; a fetch moves items from the chest into the bag and a store the other way (fixture world, not a server).",
+    "Both bot processes see one book file on a shared disk; the exclusive lock (brain/board/store.js acquire) holds across them (unverified across two real bots)."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/warehouse.test.js", "at": "2026-12-13", "result": "pass", "summary": "two competing consumers and two bots on one book: no double spending, protected reserve kept, verified withdrawal and delivery, cancellation releases holds, carried items delivered or returned after interruption" }],
+   "remaining": [
+    "A played run with two bots restocking from one warehouse on observed, unsupplied stock: real chest reads, walking and the lock across two processes.",
+    "Check private and reserved chest refusals and the work zone on a server (S.fetch skill contract, charcoal io)."
+   ]
+  },
   { "id": "civ-14", "issue": 734, "title": "Expand underground rooms and corridors", "status": "planned", "unlocks": [] },
   { "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "planned", "unlocks": [] },
   { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
