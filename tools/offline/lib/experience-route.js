@@ -20,6 +20,7 @@ const K = require('./experience-fork')
 const R = require('./experience-run')
 const St = require('./store')
 const M = require('./manifest')
+const { createSampleTiming } = require('./sample-timing')
 const { SINGLE_NAME: name, offlineUuid } = require('./agents')
 const seed = 453001, scenario = 'route-wall-v1', bag = { bread: 8 }
 const uuid = offlineUuid(name)
@@ -107,10 +108,15 @@ async function play(rc, installed, ctx, spec, monitor) {
   const train = !spec && !ctx.pilot, { bot, start, saved } = installed
   const { detour, course = original } = ctx
   if (detour) start.files = K.treeHash(installed.state).files
+  // Diagnostic only: splits each detour sample interval (timing.jsonl), written once after play.
+  const timing = detour ? createSampleTiming({ file: path.join(path.dirname(bot), 'timing.jsonl') }) : null
+  monitor.timing = timing
   const cmd = async c => {
     monitor.check()
     ctx.field?.expect(c)
+    timing?.mark('send')
     const raw = await rc.cmd(c)
+    timing?.mark('reply')
     ctx.field?.command(c, raw)
     if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not|No entity|Found no/i.test(raw)) throw new Error(c + ': ' + raw)
     return raw
@@ -190,6 +196,7 @@ async function play(rc, installed, ctx, spec, monitor) {
   start.player = ready.player
   await cmd('tick unfreeze')
   zero = performance.now()
+  timing?.start(zero)
   const actions = train ? (detour ? ['encounter', 'train', 'return'] : ['train', 'return']) : ['probe']
   for (const action of actions) {
     done = null
@@ -204,17 +211,21 @@ async function play(rc, installed, ctx, spec, monitor) {
         const target = survey?.target
         const pos = await position(cmd)
         note({ kind: 'sample', action, pos, during: !done, target })
+        timing?.sample(trace.at(-1).t)
         if (target) {
           assert.ok(near(pos, target), 'survey endpoint missed')
           survey = null
           child.send('ack')
         }
+        timing?.mark('sleep')
         await S.sleep(450)
+        timing?.mark('wake')
       }
     } else await wait(() => done, (spec?.limitSeconds || 90) * 1000)
     assert.equal(done.action, action)
     const pos = await position(cmd)
     note({ kind: 'sample', action, pos })
+    timing?.sample(trace.at(-1).t)
     const arrived = near(pos, action === 'return' ? A : B)
     if (action === 'encounter') {
       assert.ok(!arrived && D.qualifies(trace), 'training needs a real first hit')
@@ -325,6 +336,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
     result = await run(srv.rcon, installed, ctx, spec, monitor)
     monitor.check()
   } finally {
+    monitor.timing?.flush()
     try {
       await monitor.bot?.dispose()
       if (srv && result) await shutdown(srv, monitor)

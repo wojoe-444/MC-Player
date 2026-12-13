@@ -185,3 +185,60 @@ test('IPC worker success needs RCON arrival, and an inventory mismatch refuses p
   assert.equal(goal.events[0].source, 'RCON Pos')
   await assert.rejects(play('wrong-bag', 7, 28.5), /bread/)
 })
+
+test('detour sampling writes a per-interval timing split after play without changing the trace', async t => {
+  const ctx = fixture(t), { root, build } = ctx
+  const write = (rel, content) => {
+    const f = path.join(build.dir, rel)
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.writeFileSync(f, content)
+  }
+  write('tools/bench/offline-preload.js', '')
+  write('tools/offline/lib/seed-random.js', '')
+  write('tools/offline/lib/experience-walker.js', `
+    process.send({ kind: 'ready', world: process.env.BOT_WORLD_ID, player: 'ozo', segments: [], routes: {}, obstacles: {} })
+    process.on('message', action => setTimeout(() => process.send({ kind: 'done', action, ok: false, err: 'aborted' }), 1500))
+  `)
+  build.digest = K.buildDigest(build.dir).digest
+  const train = E.install(path.join(root, 'training'), build, ctx.modules)
+  const worldDir = savedWorld(root)
+  const spec = { bot: 'ozo', probe: 'route-revisit', arm: 'reset', build, stateDir: train.state, worldDir, limitSeconds: 10,
+    expected: { inventory: { bread: 8 }, stateTreeHash: K.treeHash(train.state).hash, worldKey: 'world:' + K.treeHash(worldDir).hash } }
+  const field = { env: {}, installed() {}, ready() {}, expect() {}, command() {}, send() {}, finish() {} }
+  let positions = 0
+  const dir = path.join(root, 'probe')
+  const result = await E.session({ ...ctx, detour: true, deadline: performance.now() + 60000, field }, dir, spec, {
+    preflight: async () => ({ ok: true }), worldUp: () => ({ up: false }),
+    async launch(o) {
+      const server = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
+      o.onChild(server)
+      const rcon = { close() {}, async cmd(c) {
+        if (c === 'save-all flush') return 'Saved the game'
+        if (c === 'stop') { server.stdin.end(); return 'Stopping the server' }
+        if (c.endsWith(' Inventory')) return '[{id: "minecraft:bread", count: 8}]'
+        if (c.endsWith(' Pos')) {
+          if (++positions === 3) await new Promise(r => setTimeout(r, 300)) // the second probe sample answers late
+          return '[-27.5d, 64.0d, 0.5d]'
+        }
+        return 'Test passed'
+      } }
+      return { rcon, log: () => '[Server thread/INFO]: Stopping server\nSaving players\nSaving worlds\nThreadedAnvilChunkStorage: All dimensions are saved',
+        async stop() { if (server.exitCode == null) { server.stdin.end(); await new Promise(resolve => server.once('exit', resolve)) } } }
+    }
+  })
+  const samples = result.trace.filter(e => e.kind === 'sample')
+  assert.ok(samples.length >= 3)
+  assert.equal(fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8'), result.trace.map(e => JSON.stringify(e) + '\n').join(''))
+  const rows = fs.readFileSync(path.join(dir, 'timing.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  const end = rows.pop()
+  assert.deepEqual(end, { kind: 'end', rows: samples.length, dropped: 0, sleepMs: 450, maxRows: 1500 })
+  rows.forEach((r, i) => {
+    assert.equal(r.t, samples[i].t)
+    const previous = i ? samples[i - 1].t : 0
+    assert.ok(Math.abs(r.intervalMs - (samples[i].t - previous) * 1000) < 0.01)
+    const sum = [r.afterMs, r.sleepMs, r.preMs, r.rttMs, r.postMs].reduce((s, v) => s + (v ?? 0), 0)
+    assert.ok(Math.abs(sum - r.intervalMs) < 0.02, JSON.stringify(r))
+    assert.equal(r.sleepMs == null, i === 0)
+  })
+  assert.ok(rows[1].rttMs >= 280 && rows[1].loopMaxMs < 250, JSON.stringify(rows[1]))
+})
