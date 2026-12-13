@@ -64,13 +64,14 @@ function analyse(dir, { pollMs = 2000, minExcessMs = 8000 } = {}) {
     const m = marks[i] || {}
     const end = l.exitAfterS == null ? null : l.start + l.exitAfterS * 1000
     const phases = {}
-    for (const r of lag) if (r.kind === 'startup' && r.pid === l.pid) phases[r.phase] = { start: r.start, ms: r.ms, status: r.status }
+    // A supervisor may receive the same PID on a later launch.
+    const belongs = r => (r.pid == null || r.pid === l.pid) && r.at >= l.start && r.at < (lives[i + 1]?.start ?? Infinity)
+    for (const r of lag) if (r.kind === 'startup' && r.pid === l.pid && belongs(r)) phases[r.phase] = { start: r.start, ms: r.ms, status: r.status }
     const brainFrom = phases.require ? phases.require.start : null
-    // brain/lag sets its baseline when it is constructed (the first module registration loads), but its
-    // interval starts only after every module started: the first stall row of a life includes the startup.
+    // Only legacy logs include registration in the first stall.
     const reg = phases.register
-    const rows = lag.filter(r => r.kind !== 'startup' && r.at >= l.start && (end == null || r.start <= end + 1000))
-    const startupStall = reg ? rows.find(r => r.kind === 'stall' && Math.abs(r.start - reg.start) <= 1000) : null
+    const rows = lag.filter(r => r.kind !== 'startup' && belongs(r) && (end == null || r.start <= end + 1000))
+    const startupStall = reg && !phases['first-callback'] ? rows.find(r => r.kind === 'stall' && Math.abs(r.start - reg.start) <= 1000) : null
     // the longest client block overlapping the 35 s before the exit (vanilla drops a client 15 to 30 s after a missed keep-alive)
     const tailRows = end == null ? [] : rows.filter(r => r.at >= end - 35000)
     const lastBlock = tailRows.reduce((b, r) => (!b || r.ms > b.ms) ? r : b, null)
@@ -96,9 +97,9 @@ function analyse(dir, { pollMs = 2000, minExcessMs = 8000 } = {}) {
 }
 
 function print(r) {
-  console.log('life pid    start        lifeS end            login brain spawn->brain  require/setup/register/start ms  startup-stall(after)  longest block in last 35 s')
+  console.log('life pid    start        lifeS end            login brain spawn->brain  require/setup/register/start/first-callback ms  startup-stall(after)  longest block in last 35 s')
   for (const l of r.lives) {
-    const p = l.phases, ph = ['require', 'setup', 'register', 'start'].map(k => p[k] == null ? '-' : p[k]).join('/')
+    const p = l.phases, ph = ['require', 'setup', 'register', 'start', 'first-callback'].map(k => p[k] == null ? '-' : p[k]).join('/')
     const ss = l.startupStall ? `${sec(l.startupStall.ms)} s "${l.startupStall.step}" (+${sec(l.startupStall.afterStartupMs)})` : '-'
     const lb = l.longestNearExit ? `${l.longestNearExit.kind} ${sec(l.longestNearExit.ms)} s ${l.longestNearExit.source || ''} (ends ${sec(l.longestNearExit.endsBeforeExitMs)} s before exit)` : '-'
     console.log([l.life, l.pid, iso(l.start), l.lifeS ?? '-', l.endClass, l.login ? 'y' : 'n', l.brainLoaded ? 'y' : 'n', sec(l.spawnToBrainMs), ph, ss, lb].join('  '))

@@ -75,33 +75,65 @@ function compare(host, probe, from, to) {
   return { signal, hostGapMs, hostLate, probeGapMs, timerLateMs, slow }
 }
 
+function clientWindows({ clientLag, agents }) {
+  check(clientLag && typeof clientLag === 'object' && !Array.isArray(clientLag))
+  const clients = Object.values(clientLag)
+  check(clients.length >= 1 && clients.length <= 2)
+  if (agents !== undefined) check(Array.isArray(agents) && agents.length === clients.length &&
+    agents.every(a => Object.hasOwn(clientLag, a.id)))
+  const windows = []
+  for (const [client, lag] of clients.entries()) {
+    check(lag.truncated === false && Array.isArray(lag.rows) && lag.rows.length > 0 && lag.rows.length <= 512)
+    for (const { at, ms, kind } of lag.rows) {
+      check(timestamp(at) && Number.isSafeInteger(ms) && ms >= 0 && typeof kind === 'string' &&
+        /^(startup|timer|stall|event '[\w:.-]+'|'[\w:.-]+' handler)$/.test(kind))
+      if (kind === 'startup' || ms < 1000) continue
+      windows.push({ client, at, ms })
+    }
+  }
+  check(windows.length)
+  return windows
+}
+
+function compareWindows(dir, windows, partial) {
+  let host, probe
+  try {
+    host = series(dir, false)
+    probe = series(dir, true)
+  } catch (e) {
+    if (!partial) throw e
+    return windows.map(w => ({ ...w, signal: 'unknown' }))
+  }
+  return windows.map(w => {
+    const from = w.at - w.ms
+    if (partial && [host, probe].some(rows => rows[0].atMs > from || rows.at(-1).atMs < w.at)) {
+      return { ...w, signal: 'unknown' }
+    }
+    return { ...w, ...compare(host, probe, from, w.at) }
+  })
+}
+
 function report(dir) {
   try {
-    const host = series(dir, false), probe = series(dir, true)
-    const { clientLag, agents, aborted, error } = JSON.parse(read(dir, 'result.json'))
-    check(!aborted && !error && clientLag && typeof clientLag === 'object' && !Array.isArray(clientLag))
-    const clients = Object.values(clientLag)
-    check(clients.length >= 1 && clients.length <= 2)
-    if (agents !== undefined) check(Array.isArray(agents) && agents.length === clients.length &&
-      agents.every(a => Object.hasOwn(clientLag, a.id)))
-    const windows = []
-    for (const [client, lag] of clients.entries()) {
-      check(lag.truncated === false && Array.isArray(lag.rows) && lag.rows.length > 0 && lag.rows.length <= 512)
-      for (const { at, ms, kind } of lag.rows) {
-        check(timestamp(at) && Number.isSafeInteger(ms) && ms >= 0 && typeof kind === 'string' &&
-          /^(startup|timer|stall|event '[\w:.-]+'|'[\w:.-]+' handler)$/.test(kind))
-        if (kind === 'startup' || ms < 1000) continue
-        windows.push({ client, at, ms, ...compare(host, probe, at - ms, at) })
-      }
-    }
-    check(windows.length)
-    return { windows }
+    const result = JSON.parse(read(dir, 'result.json'))
+    check(!result.aborted && result.outcome !== 'aborted' && !result.error)
+    return { windows: compareWindows(dir, clientWindows(result), false) }
   } catch { return { signal: 'unknown' } }
 }
 
-if (require.main === module) {
-  const result = report(process.argv[2])
-  console.log(JSON.stringify(result))
-  if (!result.windows || result.windows.some(w => w.signal === 'unknown')) process.exitCode = 2
+// A clean worker shutdown can bracket individual stalls even when the guard ended play.
+function partialReport(dir) {
+  try {
+    const result = JSON.parse(read(dir, 'result.json'))
+    check(result.outcome === 'aborted' && typeof result.aborted === 'string' && result.aborted.trim() &&
+      result.pass === false && !result.error && !result.fixtureInvalid)
+    return { incomplete: true, windows: compareWindows(dir, clientWindows(result), true) }
+  } catch { return { incomplete: true, signal: 'unknown' } }
 }
-module.exports = { report }
+
+if (require.main === module) {
+  const result = process.argv[2] === '--partial-abort' ? partialReport(process.argv[3]) : report(process.argv[2])
+  console.log(JSON.stringify(result))
+  if (result.incomplete || !result.windows || result.windows.some(w => w.signal === 'unknown')) process.exitCode = 2
+}
+module.exports = { report, partialReport }

@@ -72,7 +72,8 @@ function record(root) {
 if (!isMainThread && require.main === module) record(workerData)
 
 function start(o, runDir) {
-  if (o.fsCanary !== true || o.hostCanary !== true || !o.campaign || o.ignoreWorld !== false ||
+  if (o.campaign ? o.baselineCanaries : !require('./baseline-canaries').eligible(o)) return null
+  if (o.fsCanary !== true || o.hostCanary !== true || o.ignoreWorld !== false ||
       o.field || o.woodProbe || o.sc?.projectTrial || o.worldUp || o.guardEveryMs != null) return null
   try {
     const worker = new Worker(__filename, { workerData: runDir, env: {}, execArgv: [], trackUnmanagedFds: true })
