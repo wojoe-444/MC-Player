@@ -21,6 +21,7 @@ const Ag = require('./agents')
 const Bd = require('./board')
 const Settlement = require('./settlement')
 const { createSupervisor } = require('./supervisor')
+const { relaunches } = require('./relaunches')
 const { generatorSettings, SURF, R } = require('../scenarios')
 
 const NAME = Ag.SINGLE_NAME             // an offline-mode name: never one of the bots' Microsoft accounts (the name of a single-bot run; two bots each have their own, lib/agents.js)
@@ -50,8 +51,9 @@ function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = n
     BOT_REGISTRY: path.join(shared, 'registry.json'), BOT_PLACED: path.join(shared, 'placed-blocks.json'), BOT_SHARED: shared, BOT_BASES_DIR: shared, BOT_LEDGER_DIR: path.join(shared, 'ledger'),
     BOT_MOBFARM_CLAIM: path.join(shared, 'mobfarm-claim.json'), BOT_MOBFARM_REPAIR_CLAIM: path.join(shared, 'mobfarm-repair-claim.json'), BOT_SCHEMATIC_CLAIM: path.join(shared, 'schematic-claim.json'), ...(board ? Bd.envFor(board.agent, board.dir) : {}), ...(board && negotiate ? { BOT_NEGOTIATE: '1' } : {}) }
 }
-function startBot(botDir, env) {
+function startBot(botDir, env, offsets) {
   const out = fs.openSync(path.join(botDir, 'join.log'), 'a')
+  try { offsets.push(fs.fstatSync(out).size) } catch { offsets.push(null) }
   try { return cp.spawn(process.execPath, [path.join(botDir, 'run.js')], { cwd: botDir, env, stdio: ['ignore', out, out], windowsHide: true }) }
   finally { fs.closeSync(out) }
 }
@@ -114,6 +116,23 @@ async function runScenario(o) {
     ...(camp ? { campaign: { name: camp.name, id: camp.id, epoch: camp.epoch, segment: camp.index, resumesFrom: camp.from } } : {}) }
   if (manifest) fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   let srv = null, sup = null, aborted = null
+  const offsets = Object.fromEntries(A.map(a => [a.id, []]))
+  const planned = Object.fromEntries(A.map(a => [a.id, 0]))
+  const tails = {}
+  function collectRelaunches() {
+    if (!sup || base.relaunches) return
+    const report = sup.report()
+    base.relaunches = {}
+    for (const { id, botDir } of A) {
+      let bytes = null
+      try {
+        bytes = fs.readFileSync(path.join(botDir, 'join.log'))
+        tails[id] = bytes.toString('utf8').slice(-200000)
+      } catch { /* unavailable */ }
+      try { base.relaunches[id] = relaunches(bytes, offsets[id], report[id].events, planned[id]) }
+      catch { base.relaunches[id] = relaunches(null, offsets[id], report[id].events, planned[id]) }
+    }
+  }
   const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; r.outcome = Fx.outcome(r); fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
   // a fixture that cannot measure the bot: recorded as such, and the bot is never started
   const fixtureFail = (why, fx) => { const r = { ...base, error: ('fixture-invalid: ' + why.join('; ')).slice(0, 300), fixtureInvalid: true, fixture: fx, pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0, outcome: 'fixture-invalid' }; fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
@@ -224,11 +243,17 @@ async function runScenario(o) {
       }
     }
     if (boardOn) Bd.assertBoardIsolated(envs, folders, boardDir)
-    sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
+    const plans = new WeakSet()
+    sup = createSupervisor({ agents: A, spawn: (aid) => startBot(folders[aid], envs[aid], offsets[aid]), kill: killTree, maxRestarts: 5, log: (m) => log(`  ${sc.name}: ${m}`),
       requests: () => {
         const manual = camp ? camp.restartRequests() : monitor ? monitor.requests() : []
-        return manual.length || !restart ? manual : restart()
-      }, ack: (r, out) => camp && (!settlement || r.why !== Settlement.reason) && camp.ackRestart(r, out) })
+        const requests = manual.length || !restart ? manual : restart()
+        if (!camp || requests !== manual) for (const request of requests) plans.add(request)
+        return requests
+      }, ack: (r, out) => {
+        if (plans.has(r)) for (const aid of out.restarted) planned[aid]++
+        if (camp && (!settlement || r.why !== Settlement.reason)) camp.ackRestart(r, out)
+      } })
     const traceStart = Date.now()
     sup.startAll()
     const first = {}
@@ -275,7 +300,7 @@ async function runScenario(o) {
       const start = await sampleOnce(rc)
       if (start?.pos?.length !== 3 || start.day !== sc.time || sc.items.some(([item,n]) => start.inv[item] !== n) ||
           Object.keys(start.inv).length !== sc.items.length || start.pos.some((p,i) => p !== sc.start[i])) {
-        sup.stopAll(); await srv.stop(); srv = null; cleanup()
+        sup.stopAll(); await srv.stop(); srv = null; collectRelaunches(); cleanup()
         return fixtureFail(['player setup mismatch'], { stage: 'kit', ok: false, start })
       }
       base.project.start = start
@@ -318,6 +343,7 @@ async function runScenario(o) {
     await sleep(500)
     if (boardOn) { Bd.settle(boardDir); boardAtStop = Bd.summarize(boardDir) }          // a bot killed while it held the board's lock leaves the lock behind: gone with its owner
     await srv.stop(); srv = null
+    collectRelaunches()
     if (wood) {
       base.woodProbe = wood.collect(readJsonl(path.join(A[0].stateDir, 'wood-probe.jsonl')), o.woodProbe.arm)
       if (aborted || stopReason || seconds < minutes * 60 || sup.report().ozo.restarts) base.woodProbe.status = 'incomplete'
@@ -431,7 +457,7 @@ async function runScenario(o) {
       } catch { log('  decision evidence unavailable for ' + a.id) }
       if (settlement && fs.existsSync(path.join(st, 'settlement.jsonl'))) fs.copyFileSync(path.join(st, 'settlement.jsonl'), tag('settlement.jsonl'))
       for (const [f, name] of [[path.join(st, 'telemetry', 'flags.jsonl'), 'flags.jsonl'], [path.join(st, 'runlog', 'steps.jsonl'), 'steps.jsonl'], [path.join(st, 'runlog', 'step-loops.json'), 'step-loops.json']]) { try { fs.copyFileSync(f, tag(name)) } catch { /* none */ } }
-      try { const j = fs.readFileSync(path.join(a.botDir, 'join.log'), 'utf8'); fs.writeFileSync(tag('join-tail.log'), j.slice(-200000)) } catch { /* none */ }
+      try { if (tails[a.id] != null) fs.writeFileSync(tag('join-tail.log'), tails[a.id]) } catch { /* none */ }
       fs.writeFileSync(many ? tag('samples.jsonl') : path.join(runDir, 'samples.jsonl'), samplesBy[a.id].map(x => JSON.stringify(x)).join('\n') + '\n')
     }
     try { fs.copyFileSync(path.join(serverDir, 'logs', 'latest.log'), path.join(runDir, 'server.log')) } catch { /* none */ }
@@ -442,6 +468,7 @@ async function runScenario(o) {
     log(`  ${sc.name}: error: ${e.message}`)
     if (sup) sup.stopAll()
     if (srv) await srv.stop().catch(() => {})
+    collectRelaunches()
     cleanup()
     return finishFail(e)
   }
