@@ -183,3 +183,33 @@ These serial synthetic tests simulate inventory, movement, sleep, furnace
 I/O and time. They cover clean boundaries between steps only. They make
 no claim about a crash during a write or smelt, furnace ownership, live
 timing or disk latency.
+
+## Synchronous mission checkpoints after #719
+
+Counted writes to the temporary mission checkpoint from initialization
+through the last picker turn, including mission start. The real store
+writes a sibling and renames it synchronously. Goal files and journal
+events are outside these counts. Compared consecutive serialized payloads
+byte for byte with the fixture clock.
+
+| Logs | Coal | Shield | Turns | Delivered | 4bce3f4 writes | Revised writes |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 6 | 8 | yes | 20 | 16 | 89 | 88 |
+| 2 | 8 | yes | 25 | 16 | 89 | 88 |
+| 6 | 3 | yes | 20 | 16 | 89 | 88 |
+| 2 | 3 | yes | 32 | 14 | 89 | 88 |
+| 6 | 3 | no | 32 | 12 | 79 | 78 |
+
+Each baseline had one adjacent duplicate. Starting the mission saved
+prepare, logged the start and incremented a runtime counter, then saved
+the same checkpoint again. With a moving clock savedAt could differ.
+A complete successful prepare now covers startup. A failed rename or
+incomplete snapshot still gets the immediate second attempt. The restart
+control reloads prepare with zero charged runs even after one failed rename.
+
+In the first case the remaining 88 writes cover empty initialization (1),
+initial prepare (1), shipment stages (48), phase changes (16), pause and
+activation (6), and run accounting (16). Each pair of return writes has
+different cargo (one then two). The saves following arrival and receipt
+carry the step charges. No adjacent duplicates remained in these replays.
+This saves one write per mission, with no measured latency claim.

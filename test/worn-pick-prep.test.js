@@ -1061,3 +1061,61 @@ test('a missed walk allows only one plank attempt after returning', async t => {
   assert.equal(trip.cargo, 6)
   assert.equal(trip.delivered, 0)
 })
+
+// Observe the real atomic store. Keep goal saves and the empty init checkpoint
+// separate from the first shipment and its immediate retry.
+for (const failFirst of [false, true]) test('iron prepare checkpoint, rename failure=' + failFirst, async t => {
+  const rename = fs.renameSync
+  let attempts = 0
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to) === 'autopilot-missions.json' && JSON.parse(fs.readFileSync(from)).missions.length) {
+      attempts++
+      if (failFirst && attempts === 1) throw Error('simulated rename failure')
+    }
+    return rename(from, to)
+  })
+  const cycles = { logs: 6, coal: 8, shield: true, turns: 0 }
+  const first = await delivery(t, { cycles })
+  mock.mock.restore()
+  assert.equal(attempts, failFirst ? 2 : 1)
+  const before = first.G.mission.status().active
+  first.G.save() // persist the fixture's home and shaft before the first picker turn
+  const reload = first.snapshot()
+  first.G.dispose()
+  const { resumed } = await delivery(t, { cycles, reload })
+  assert.equal(resumed.revalidation.restart, true)
+  assert.equal(resumed.active.id, before.id)
+  assert.equal(resumed.active.trip.stage, 'prepare')
+  assert.equal(resumed.active.spent.runs, 0)
+})
+
+test('aborted and failed iron steps checkpoint immediately at the same clock tick', t => {
+  const { G } = rig(t, { mission: true })
+  const saved = () => JSON.parse(fs.readFileSync(G.mission.status().file)).missions[0]
+  G.mission.stepEnded('iron', 'aborted')
+  const interrupted = saved()
+  assert.equal(interrupted.resume.step, 'iron')
+  assert.equal(interrupted.spent.runs, 0)
+  G.mission.stepEnded('iron', 'fail')
+  const failed = saved()
+  assert.equal(failed.spent.runs, 1)
+  assert.equal(failed.spent.fails, 1)
+})
+
+test('iron checkpoints preserve both pickups and charged steps across eight deliveries', async t => {
+  const write = fs.writeFileSync, writes = []
+  t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
+    if (path.basename(file) === 'autopilot-missions.json.tmp') writes.push(data)
+    return write(file, data, ...args)
+  })
+  const { trip } = await delivery(t, { cycles: { logs: 6, coal: 8, shield: true } })
+  assert.equal(trip.delivered, 16)
+  assert.equal(writes.length, 88)
+  assert.equal(writes.some((s, i) => s === writes[i - 1]), false)
+  const roots = writes.map(s => JSON.parse(s).missions[0]).filter(Boolean)
+  assert.deepEqual(roots.filter(m => m.trip.stage === 'return').map(m => m.trip.cargo), Array(8).fill([1, 2]).flat())
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(roots.some(m => m.trip.stage === 'deliver' && m.spent.runs === 2 * i - 1))
+    assert.ok(roots.some(m => m.trip.delivered === 2 * i && m.spent.runs === 2 * i))
+  }
+})
