@@ -193,8 +193,9 @@ test('C1: the torches are markers, counted at the start and charged when gone at
   assert.ok(C1.MARKERS.includes('torch'))
   assert.equal(sc.expect().blocks['minecraft:torch'], L.torches.length)
   for (const kind of new Set(C1.infraCells(L).map(([n]) => n))) assert.ok(C1.MARKERS.includes(kind), kind)
-  const { result, dir } = c1Run({ infraDown: [sc.probes().find(p => p.id.startsWith('c1.infra.torch')).id] })
+  const { result, dir } = c1Run({ infraDown: [sc.probes().find(p => p.id.startsWith('c1.infra.torch')).id], start: startObs() })
   const e = SO.fromC1Run(result, SO.readRun(dir).samples)
+  assert.equal(e.infrastructure.start.source, 'world-probe')
   assert.equal(e.infrastructure.start.counts.torch, L.torches.length); assert.equal(e.infrastructure.end.counts.torch, L.torches.length - 1)
   assert.equal(SR.score(e).infrastructure.torch.lost, 1)
   fs.rmSync(dir, { recursive: true, force: true })
@@ -211,7 +212,20 @@ test('the parent remote low-loss death policy holds after these fixes', () => {
 
 // ---- the offline connection: a C1 result written the way the runner writes one, judged by the C1 scenario itself
 const sc = C1.byName('c1-chamber'), L = sc.c1.layout
-function c1Run({ left = {}, infraDown = [], stats, samples, deaths = 0 } = {}) {
+const planned = (i, name) => C1.stockCmds(L, sc.c1.stock).plan[i].filter(s => s.name === name).reduce((a, s) => a + s.n, 0)
+function startObs({ chest0 = {}, miss = [], change = [], bag = [{ bread: 8 }, { bread: 8 }] } = {}) {
+  const answer = (id) => {
+    const m = /^c1\.stock\.(\d)\.(.+)$/.exec(id)
+    if (!m) return /^c1\.delivered\./.test(id) ? 'Test failed' : 'Test passed'
+    const n = +m[1] === 0 && m[2] in chest0 ? chest0[m[2]] : planned(+m[1], m[2])
+    return n ? `Test passed, count: ${n}` : 'Test failed'
+  }
+  const beforeBot = Object.fromEntries(sc.probes().map(p => [p.id, answer(p.id)])), atRelease = { ...beforeBot }
+  for (const id of miss) atRelease[id] = 'error closed'
+  for (const id of change) atRelease[id] = 'Test passed, count: 1'
+  return { schema: C1.START_SCHEMA, probes: { beforeBot, atRelease }, bags: { ozo: bag } }
+}
+function c1Run({ left = {}, infraDown = [], stats, samples, deaths = 0, start } = {}) {
   const probes = {}
   for (const p of sc.probes()) {
     let m
@@ -225,12 +239,13 @@ function c1Run({ left = {}, infraDown = [], stats, samples, deaths = 0 } = {}) {
   const smp = samples || [{ t: 3, pos: [L.start[0], L.room.y0, L.start[2]], inv: { bread: 8 }, deaths: 0 }, { t: 600, pos: [L.start[0], L.room.y0, L.start[2]], inv: { bread: 8, oak_log: 16 }, deaths }]
   const ctx = { samples: smp, probes, stats: stats === undefined ? { 'minecraft:custom': { 'minecraft:play_time': 12000 }, 'minecraft:mined': { 'minecraft:oak_log': 0 } } : stats, deaths, newPillars: [] }
   const checks = sc.judge(ctx)
-  const result = { scenario: 'c1-chamber', pass: checks.every(c => c.ok), failed: checks.filter(c => !c.ok).map(c => c.id), checks, outcome: checks.every(c => c.ok) ? 'pass' : 'bot-failure', fixture: { ok: true } }
+  const result = { scenario: 'c1-chamber', pass: checks.every(c => c.ok), failed: checks.filter(c => !c.ok).map(c => c.id), checks, outcome: checks.every(c => c.ok) ? 'pass' : 'bot-failure', fixture: { ok: true }, ...(start ? { startObservation: start } : {}) }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'civ-shadow-'))
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 1))
   fs.writeFileSync(path.join(dir, 'samples.jsonl'), smp.map(s => JSON.stringify(s)).join('\n') + '\n')
   return { dir, result }
 }
+const c1RunAt = (o) => c1Run(o)
 const digest = (dir) => fs.readdirSync(dir).sort().map(f => crypto.createHash('sha1').update(fs.readFileSync(path.join(dir, f))).digest('hex')).join()
 
 test('C1 probes every built block at the end; the judge keeps the parsed evidence as detail without changing any check', () => {
@@ -263,24 +278,84 @@ test('the offline connection reads a C1 run folder read-only: unscored while the
   assert.deepEqual(report.supplied.assumed['chest:0'].oak_log, 64)
   assert.equal(report.promotion.eligible, false)
   // a broken bed and an unobserved infra probe: the loss is charged when seen, and missing evidence stays missing
-  const broken = SO.scoreRun(c1Run({ infraDown: [sc.probes().find(p => p.id.startsWith('c1.infra.red_bed')).id] }).dir).report
-  assert.equal(broken.infrastructure.red_bed.lost, 1)
+  const bedId = sc.probes().find(p => p.id.startsWith('c1.infra.red_bed')).id
+  const undeclared = c1Run({ infraDown: [bedId] }), broken = c1Run({ infraDown: [bedId], start: startObs() })
+  assert.equal(SO.scoreRun(undeclared.dir).report.infrastructure.red_bed.lost, null, 'the declared blocks are not a start observation')
+  assert.equal(SO.scoreRun(broken.dir).report.infrastructure.red_bed.lost, 1)
+  for (const d of [undeclared.dir, broken.dir]) fs.rmSync(d, { recursive: true, force: true })
   assert.throws(() => SO.fromC1Run({ scenario: 'pit-escape', checks: [] }), /not a C1 fixture/)
   assert.throws(() => SO.fromC1Run({ scenario: 'c1-chamber', players: {} }), /two-bot/)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-test('with a staged start sample and observed chest starts, a C1 run would score; a death in it gates the report', () => {
-  const { result, dir } = c1Run({ left: { oak_log: 48 }, deaths: 1, samples: [{ t: 0, inv: { bread: 8 }, deaths: 0 }, { t: 600, inv: { bread: 8, oak_log: 16 }, deaths: 1 }] })
+test('with the start observed before release, a C1 run scores from what was seen; a death in it gates the report', () => {
+  const { result, dir } = c1Run({ left: { oak_log: 48 }, start: startObs() })
   const e = SO.fromC1Run(result, SO.readRun(dir).samples)
-  assert.deepEqual(e.holdings['bag:ozo'].start.counts, { bread: 8 })
-  for (const [id, h] of Object.entries(e.holdings)) if (id !== 'bag:ozo') h.start = { source: 'world-probe', counts: h.assumedStart, complete: false }
-  for (const h of Object.values(e.holdings)) if (h.start && !h.start.complete) for (const k of Object.keys(sc.c1.stock)) h.start.counts[k] ??= 0
+  assert.deepEqual(e.holdings['bag:ozo'].start, { source: 'server-sample', counts: { bread: 8 }, complete: true })
+  assert.equal(e.holdings['chest:0'].start.source, 'world-probe'); assert.equal(e.holdings['chest:0'].start.counts.oak_log, 64)
+  assert.equal(e.holdings.delivery.start.counts.oak_log, 0)
+  assert.deepEqual(e.start, { observed: true, problems: [] })
   const rep = SR.score(e)
-  assert.deepEqual(rep.unobserved, []);
-  assert.equal(rep.complete, true); assert.equal(rep.score, -25)
-  assert.equal(rep.gated, true); assert.equal(rep.rankable, false)
-  fs.rmSync(dir, { recursive: true, force: true })
+  assert.deepEqual(rep.unobserved, [])
+  assert.equal(rep.complete, true); assert.equal(rep.score, 0); assert.equal(rep.rankable, true)
+  assert.equal(rep.items.oak_log.net, 0, 'logs moved from the chest to the bag are not production')
+  assert.equal(rep.supplied.atStart.oak_log, 64)
+  assert.deepEqual(rep.run, { pass: result.pass, outcome: result.outcome, failed: result.failed })
+  const dead = c1Run({ left: { oak_log: 48 }, deaths: 1, start: startObs() })
+  const gated = SR.score(SO.fromC1Run(dead.result, SO.readRun(dead.dir).samples))
+  assert.equal(gated.complete, true); assert.equal(gated.score, -25)
+  assert.equal(gated.gated, true); assert.equal(gated.rankable, false)
+  for (const d of [dir, dead.dir]) fs.rmSync(d, { recursive: true, force: true })
+})
+
+test('the observed start is what counts: the declared stock and kit stay assumed, and a staged t=0 sample is not a start', () => {
+  const { result, dir } = c1Run({ left: { oak_log: 40 }, start: startObs({ chest0: { oak_log: 50 }, bag: [{ bread: 8, oak_log: 2 }, { bread: 8, oak_log: 2 }] }) })
+  const e = SO.fromC1Run(result, SO.readRun(dir).samples)
+  assert.equal(e.holdings['chest:0'].start.counts.oak_log, 50); assert.equal(e.holdings['chest:0'].assumedStart.oak_log, 64)
+  assert.deepEqual(e.holdings['bag:ozo'].start.counts, { bread: 8, oak_log: 2 }); assert.deepEqual(e.holdings['bag:ozo'].assumedStart, { bread: 8 })
+  const rep = SR.score(e)
+  assert.equal(rep.items.oak_log.start, 52); assert.equal(rep.items.oak_log.net, 4)
+  assert.equal(rep.items.oak_log.credited, 0, 'a gain the counters do not explain earns nothing')
+  assert.equal(rep.items.oak_log.provisional.net, 4, 'an observed start stands in the provisional figure too')
+  const old = c1Run({ samples: [{ t: 0, inv: { bread: 8 }, deaths: 0 }, { t: 600, inv: { bread: 8 }, deaths: 0 }] })
+  const eo = SO.fromC1Run(old.result, SO.readRun(old.dir).samples)
+  assert.equal(eo.holdings['bag:ozo'].start, null); assert.equal(eo.infrastructure.start, null)
+  assert.equal(eo.start.observed, false); assert.match(eo.start.problems[0], /no start observation/)
+  for (const d of [dir, old.dir]) fs.rmSync(d, { recursive: true, force: true })
+})
+
+test('a missed start read leaves its item unobserved and the run unscored; a read that changed before release refuses the whole start', () => {
+  const id = 'c1.stock.0.oak_log'
+  const dirs = [], c1Run = (o) => { const r = c1RunAt(o); dirs.push(r.dir); return r }
+  const missed = c1Run({ start: startObs({ miss: [id] }) })
+  const em = SO.fromC1Run(missed.result, SO.readRun(missed.dir).samples), rm = SR.score(em)
+  assert.equal(em.start.observed, true); assert.ok(em.start.problems.includes(`missed read: ${id}`))
+  assert.equal(Object.hasOwn(em.holdings['chest:0'].start.counts, 'oak_log'), false)
+  assert.equal(rm.score, null); assert.equal(rm.items.oak_log.start, null); assert.equal(rm.items.bread.start, 40)
+  const missedBefore = startObs(); missedBefore.probes.beforeBot[id] = 'Unknown or incomplete command'
+  const mb = SR.score(SO.fromC1Run(c1Run({ start: missedBefore }).result, []))
+  assert.equal(mb.items.oak_log.start, null); assert.equal(mb.score, null)
+  const infraMissed = SO.fromC1Run(c1Run({ start: startObs({ miss: ['c1.infra.chest.' + C1.infraCells(L).findIndex(([n]) => n === 'chest')] }) }).result, [])
+  assert.equal(infraMissed.infrastructure.start, null)
+  for (const start of [startObs({ change: [id] }), startObs({ change: ['c1.delivered.bread'] }), startObs({ bag: [{ bread: 8 }, { bread: 7 }] })]) {
+    const e = SO.fromC1Run(c1Run({ start }).result, [])
+    assert.equal(e.start.observed, false); assert.ok(e.start.problems.some(p => /changed before release/.test(p)))
+    for (const h of Object.values(e.holdings)) assert.equal(h.start, null)
+    assert.equal(e.infrastructure.start, null); assert.equal(SR.score(e).score, null)
+  }
+  const unread = c1Run({ start: startObs(), samples: [{ t: 3, pos: [0, 41, 0], inv: { bread: 8 }, deaths: 0 }, { t: 600, pos: null, inv: {}, deaths: null }] })
+  const eu0 = SO.fromC1Run(unread.result, SO.readRun(unread.dir).samples)
+  assert.equal(eu0.holdings['bag:ozo'].end, null, 'a sample where the bot could not be read is not an empty bag'); assert.equal(SR.score(eu0).score, null)
+  const noBag = SO.fromC1Run(c1Run({ start: startObs({ bag: [null, { bread: 8 }] }) }).result, [])
+  assert.equal(noBag.holdings['bag:ozo'].start, null); assert.ok(noBag.start.problems.includes('missed read: bag ozo'))
+  const badBag = SO.fromC1Run(c1Run({ start: startObs({ bag: [{ bread: -1 }, { bread: -1 }] }) }).result, [])
+  assert.equal(badBag.holdings['bag:ozo'].start, null)
+  const unverified = c1Run({ start: startObs() }); unverified.result.fixture = { ok: false }
+  const eu = SO.fromC1Run(unverified.result, [])
+  assert.equal(eu.holdings['chest:0'].start, null); assert.equal(eu.holdings['bag:ozo'].start, null); assert.equal(eu.infrastructure.start, null)
+  const wrongSchema = startObs(); wrongSchema.schema = 'c1-start-v0'
+  assert.equal(SO.fromC1Run(c1Run({ start: wrongSchema }).result, []).start.observed, false)
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true })
 })
 
 test('the CLI runs the examinations and scores a run folder, bounded and offline', () => {
@@ -291,5 +366,10 @@ test('the CLI runs the examinations and scores a run folder, bounded and offline
   const run = spawnSync(process.execPath, [cli, 'run', dir], { encoding: 'utf8', timeout: 30000 })
   assert.equal(run.status, 0, run.stderr)
   assert.match(run.stdout, /not scored \(incomplete evidence\)/); assert.match(run.stdout, /verdict, unchanged: pass/)
-  fs.rmSync(dir, { recursive: true, force: true })
+  assert.match(run.stdout, /start: no start observation/)
+  const seen = c1Run({ left: { oak_log: 48 }, start: startObs() })
+  const scored = spawnSync(process.execPath, [cli, 'run', seen.dir], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(scored.status, 0, scored.stderr)
+  assert.match(scored.stdout, /shadow reward \(no verdict changes\): 0\n/); assert.doesNotMatch(scored.stdout, /start:/)
+  for (const d of [dir, seen.dir]) fs.rmSync(d, { recursive: true, force: true })
 })

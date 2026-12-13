@@ -32,6 +32,8 @@ Rules kept: `S.goto` with digging off, the work zone for every position, reach a
 private chests refused by `S.fetch`, nothing dropped (bricks that do not fit stay in the bag and the loop stops). `stop` and preemption
 keep the state in `brain/state/bricks.json`. A restart while a run Walter started was going resumes it.
 
+Once the charcoal job has started, brick orders leave its restart charcoal (default 2) in the bag even between runs. Supply a fuel chest for the shortfall. This reserve applies to brick orders, not to unrelated jobs.
+
 Proven offline (`test/bricks.test.js`, fixture world): an order from cobblestone and fuel through smelting, crafting and storage, the
 stop at the target, the gap made again after bricks are taken out, a raised order, input and fuel taken only for the gap, own bricks
 and stone untouched, full output, no fuel, no furnace, refused input, stalls, cancellation and resume. Not yet proven on a server: real

@@ -63,6 +63,15 @@ function world({ bag = {}, input = { cobblestone: 128 }, output = chest(), fuel 
 }
 const cfg = (o = {}) => ({ ...POS, batch: 16, ...o })
 
+test('a reserve is not spendable even with one extra coal', async () => {
+  const fixture = world({ bag: { coal: 1, charcoal: 2 } })
+  fixture.io.charcoalReserve = () => 2
+  const result = await runBricks(fixture.io, cfg({ target: 16 }), {})
+  assert.strictEqual(result.status, 'no-fuel')
+  assert.strictEqual(fixture.n('smelt'), 0)
+  assert.strictEqual(fixture.bag.charcoal, 2)
+})
+
 test('acceptance: stocked cobblestone and fuel become a stone brick order through smelting, crafting and storage, stopping at the target', async () => {
   const w = world({ bag: { coal: 4 } })
   const st = {}

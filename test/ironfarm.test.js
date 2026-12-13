@@ -32,7 +32,7 @@ const of = (b, name) => b.stacks.filter(s => !name || s.name === name).reduce((a
 function world({ villagers = 3, materials = MATS, output = {}, bag = {}, edit = null, placeFacing = null, refusePlace = null, abortAt = null } = {}) {
   const blocks = new Map()
   const [x, y, z] = F
-  for (let dx = -3; dx <= 4; dx++) for (let dz = -3; dz <= 4; dz++) for (let yy = y - 4; yy <= y + 3; yy++) blocks.set(k([x + dx, yy, z + dz]), { name: 'stone' })
+  for (let dx = -3; dx <= 4; dx++) for (let dz = -3; dz <= 4; dz++) for (let yy = y - 4; yy <= y + 3; yy++) blocks.set(k([x + dx, yy, z + dz]), { name: 'stone', fullCube: true })
   for (const s of P.steps(F)) blocks.set(k(s.pos), { name: 'air' })
   for (const p of P.pitCells(F).open) blocks.set(k(p), { name: 'air' })
   for (const [dx, dz] of [[0, 1], [1, 1]]) blocks.set(k([x + dx, y - 2, z + dz]), { name: 'air' })   // the access cells in front of the chest
@@ -194,6 +194,7 @@ test('part of a collection stored: baseline iron counts as stored first, so it i
 test('declared prerequisites are observed: too few villagers, a gap in the pit wall or a blocked pit stop before anything is taken or placed', async () => {
   for (const [name, w] of [
     ['villagers', world({ villagers: 2 })],
+    ['torch', world({ edit: fixture => fixture.blocks.set(k(P.pitCells(F).ring[0]), { name: 'torch', fullCube: false }) })],
     ['gap', world({ edit: (w) => w.blocks.set(k([F[0] - 1, F[1] + 1, F[2]]), { name: 'air' }) })],
     ['blocked', world({ edit: (w) => w.blocks.set(k([F[0], F[1] + 1, F[2]]), { name: 'cobblestone' }) })],
     ['unloaded', world({ edit: (w) => w.blocks.delete(k([F[0] + 2, F[1], F[2]])) })]
@@ -212,6 +213,7 @@ test('declared prerequisites are observed: too few villagers, a gap in the pit w
 test('never digs: a block in a floor cell, water, or no ground under the chest stops the build with nothing taken', async () => {
   const [x, y, z] = F
   for (const [name, edit, re] of [
+    ['unknown facing', fixture => fixture.blocks.set(k([x, y - 1, z]), { name: 'hopper' }), /hopper-nw faces unknown/],
     ['stone', (w) => w.blocks.set(k([x, y - 1, z + 1]), { name: 'stone' }), /hopper-sw: stone/],
     ['water', (w) => w.blocks.set(k([x + 1, y, z]), { name: 'water' }), /campfire-ne: water/],
     ['ground', (w) => w.blocks.set(k([x + 1, y - 3, z]), { name: 'air' }), /no solid ground/],
@@ -360,7 +362,7 @@ test('live io: placing sneaks against containers, stays in the work zone and nee
   const step = P.steps(F).find(s => s.id === 'hopper-nw')
   assert.equal(await io.place({ ...step, ref: [10, 58, 10], pos: [10, 59, 10] }), true)
   assert.deepEqual(placed[0], ['chest', 1, 'hopper', true]); assert.deepEqual(sneak, [true, false])
-  assert.deepEqual(io.blockAt([10, 59, 10]), { name: 'hopper', facing: 'down' })
+  assert.deepEqual(io.blockAt([10, 59, 10]), { name: 'hopper', facing: 'down', fullCube: false })
   visible = false
   assert.equal(await io.place({ ...step, ref: [10, 58, 10], pos: [10, 59, 10] }), false, 'no placing through walls')
   visible = true; zoneOk = false

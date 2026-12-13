@@ -34,7 +34,12 @@ function makeIo({ bot, S, ctx, api }) {
     checkpoint: () => ctx.checkpoint(),
     count: (name) => S.count(name),
     freeSlots: () => bot.inventory.emptySlotCount(),
-    blockAt: (pos) => { const b = S.block(vec(pos)); return b ? { name: b.name, facing: facingOf(b) } : null },
+    blockAt: (pos) => {
+      const block = S.block(vec(pos))
+      if (!block) return null
+      const fullCube = block.shapes?.some(shape => shape.join(',') === '0,0,0,1,1,1') === true
+      return { name: block.name, facing: facingOf(block), fullCube }
+    },
     goto: async (pos) => {
       if (!S.inZone(vec(pos))) return false
       if (near(pos)) return true

@@ -18,7 +18,7 @@ const add = (p, d) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 const key = (p) => p.join(',')
 const isPos = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger)
 const isAir = (b) => !!b && AIR.has(b.name)
-const isSolid = (b) => !!b && !AIR.has(b.name) && !LIQUID.test(b.name)
+const isSolid = (block) => block?.fullCube === true && !AIR.has(block.name) && !LIQUID.test(block.name)
 
 // the build steps, in placing order: every ref is solid ground or an earlier step
 function steps(F) {
@@ -77,7 +77,7 @@ function inspect(F, blockAt) {
     const b = blockAt(s.pos)
     if (!b) { unobserved.push(s.id); continue }
     if (b.name === s.block) {
-      if (s.facing && b.facing && b.facing !== s.facing) blocked.push(`${s.id} faces ${b.facing}, not ${s.facing}`)
+      if (s.facing && b.facing !== s.facing) blocked.push(`${s.id} faces ${b.facing || 'unknown'}, not ${s.facing}`)
       else done.push(s.id)
       continue
     }
