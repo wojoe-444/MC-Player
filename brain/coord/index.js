@@ -41,6 +41,7 @@ module.exports = function register(api) {
   const book = openBook(api.warehouseBook || BOOK, { now })
   let st = { active: false, jobs: {}, lastRun: 0, lastStop: null }
   try { st = { ...st, ...JSON.parse(fs.readFileSync(file, 'utf8')) } } catch {}
+  if (bot) bot.coordCharcoalReserve = () => st.jobs.restartFuel || 0
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
   const readState = (name) => { try { return JSON.parse(fs.readFileSync(api.statePath(name), 'utf8')) } catch { return null } }
   const busy = (job) => { const s = readState(STATE_OF[job]); return !!(s && (s.active || s.open)) }
@@ -61,7 +62,7 @@ module.exports = function register(api) {
     let r
     try {
       const { io, ioFor } = makeBody(S, ctx)
-      const jobs = makeJobs({ ioFor, state: st.jobs, save, log, book, by: by(), busy })
+      const jobs = makeJobs({ ioFor, state: st.jobs, save, log, book, by: by(), busy, warehouseKeep: item => bot.warehouseConfig?.().keep?.[item] || 0 })
       r = await S.withCtx(ctx, () => runCoord(io, plan, { by: by(), jobs, save, log, now }))
     } catch (e) {
       st.lastRun = now()

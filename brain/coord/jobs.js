@@ -17,9 +17,12 @@ async function storeOwed(io, pos, item, st, reserve = 0) {
   return before - io.count(item)
 }
 
-function makeJobs({ ioFor, state, save = () => {}, log = () => {}, book, by, busy = () => false }) {
+function makeJobs({ ioFor, state, save = () => {}, log = () => {}, book, by, busy = () => false, warehouseKeep = () => 0 }) {
   const slot = (t) => (state[t.id] = state[t.id] || {})
-  const io = (job, checkpoint) => ({ ...ioFor(job), checkpoint })
+  const io = (job, checkpoint) => {
+    const body = ioFor(job)
+    return { ...body, checkpoint, charcoalReserve: () => Math.max(body.charcoalReserve?.() || 0, state.restartFuel || 0) }
+  }
   const p = (t) => t.params || {}
   return {
     bricks: {
@@ -44,7 +47,9 @@ function makeJobs({ ioFor, state, save = () => {}, log = () => {}, book, by, bus
       busy: () => busy('charcoal'),
       config: (t, level, cycles) => defined({ logs: p(t).logs, output: t.chest, furnace: p(t).furnace, batch: p(t).batch, restartFuel: p(t).restartFuel, target: level, maxCycles: Math.max(1, cycles) }),
       run(t, { checkpoint, cycles, level = t.level }) {
-        return runCharcoal(io('charcoal', checkpoint), this.config(t, level, cycles), slot(t), { save, log: (m) => log(`charcoal ${m}`) })
+        const config = this.config(t, level, cycles)
+        state.restartFuel = charcoalConfig(config).restartFuel
+        return runCharcoal(io('charcoal', checkpoint), config, slot(t), { save, log: (m) => log(`charcoal ${m}`) })
       },
       async settle(t, { checkpoint, cycles }) {
         await storeOwed(io('charcoal', checkpoint), t.chest, 'charcoal', slot(t), charcoalConfig(this.config(t, 0, cycles)).restartFuel); save()
@@ -57,8 +62,8 @@ function makeJobs({ ioFor, state, save = () => {}, log = () => {}, book, by, bus
       blocked: finished(['stocked']),
       busy: () => busy('warehouse'),
       run: (t, { checkpoint, level = t.level }) => runRestock(io('restock', checkpoint),
-        { warehouse: p(t).warehouse || [], keep: p(t).keep ? { [t.item]: p(t).keep } : {}, maxTrip: p(t).maxTrip, requests: [{ id: t.id, chest: t.chest, item: t.item, level: level > 0 ? level : Number.EPSILON }] },
-        slot(t), { book, by, save, log: (m) => log(`restock ${m}`) }),
+        { warehouse: p(t).warehouse || [], keep: { [t.item]: Math.max(p(t).keep || 0, warehouseKeep(t.item)) }, maxTrip: p(t).maxTrip, requests: [{ id: `coord:${t.id}`, chest: t.chest, item: t.item, level: level > 0 ? level : Number.EPSILON }] },
+        slot(t), { book, by, save, ownsHold: hold => hold.request === `coord:${t.id}`, log: (m) => log(`restock ${m}`) }),
       settle(t, { checkpoint, cycles }) { return this.run(t, { checkpoint, cycles, level: 0 }) }
     }
   }

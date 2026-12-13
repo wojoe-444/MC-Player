@@ -1,0 +1,13 @@
+{
+  "name": "ironfarm",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in renewable iron: checks a declared villager pod and walled pit by looking, builds the campfire, hopper and chest floor from a stocked materials chest, then collects golem drops and credits only new, stored iron.",
+  "requires": [
+    "autopilot"
+  ],
+  "provides": [
+    "ironfarm"
+  ],
+  "claims": []
+}

@@ -62,6 +62,7 @@ module.exports = function register(api) {
   const log = (m) => api.log('charcoal', m)
   const say = (t) => { try { api.say(String(t).slice(0, 230)) } catch {} }
   let st = { active: false, config: { ...DEFAULTS }, run: {} }
+  bot.charcoalReserve = () => st.started || st.active || st.run.totals ? normalizeConfig(st.config).restartFuel : 0
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); st = { ...st, ...saved, config: { ...st.config, ...(saved.config || {}) } } } catch {}
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
 
@@ -110,7 +111,7 @@ module.exports = function register(api) {
           if (sm[1]) st.config.target = Number(sm[1])
           const gap = ['logs', 'output', 'furnace'].filter(k => !st.config[k])
           if (gap.length) return say(`Charcoal needs positions first: say "charcoal ${gap[0]} X Y Z".`)
-          st.active = true; save(); submit()
+          st.started = true; st.active = true; save(); submit()
           return say(`Making charcoal until the output chest holds ${normalizeConfig(st.config).target}.`)
         }
       } })

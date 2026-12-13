@@ -4,7 +4,8 @@
   "Start at C1: a human-provided underground room with beds and surface access. Both bots share one strategy and divide labour by demand.",
   "CIV-01 and CIV-02 are an offline foundation only: no live behaviour changed, nothing certified.",
   "The C1 fixture (tools/offline/lib/c1-chamber.js) plans and simulates offline; it has never been built on a server or played.",
-  "Next: CIV-03 (shadow rewards) and CIV-04 (shared-server offline players) can use the C1 fixture; run it with `bed.js run --scenarios c1-chamber` once the bed is free."
+  "CIV-03 scores rewards in shadow mode only (tools/civ/shadow-offline.js): it reads results, never changes a verdict, and promotes nothing. Its examinations are synthetic; no played run has been scored.",
+  "Next: CIV-04 (shared-server offline players); run C1 with `bed.js run --scenarios c1-chamber` once the bed is free, then score it with `node tools/civ/shadow-offline.js run <runDir>`."
  ],
  "nonGoals": [
   "Wilderness bootstrap and whimsy changes (deferred by the roadmap; the bot's free time stays its own).",
@@ -25,7 +26,7 @@
    "id": "civ-02", "issue": 729, "title": "Reusable C1 chamber and stocked experiment fixtures", "status": "provisional",
    "requires": ["civ-01"], "unlocks": ["civ-03", "civ-04", "civ-10", "civ-11", "civ-13"],
    "assumptions": [
-    "The chests hold the declared stock when the bot starts (only end-of-run probes are read; no start-of-run content probe).",
+    "The judge's retrieval check still compares the end probes with the declared stock; the start is observed (result.startObservation) but only the shadow reward reads it.",
     "`data merge block ... {Items:[]}` empties a chest before a rebuild, so a reset never spills old stock (unverified on a server).",
     "`execute if items block ... container.*` answers 'Test passed, count: N' on the 1.21.6 server (unverified on a server)."
    ],
@@ -34,11 +35,30 @@
     { "kind": "simulation", "ref": "tools/offline/curriculum.js simulate()", "at": "2026-12-13", "result": "pass", "summary": "ladders reach the surface with backing, beds, chests and stock slots where planned; rebuild is a reset" }
    ],
    "remaining": [
-    "Build the stage on the offline bed server and confirm the block counts and chest contents (Fx.verify plus a start-of-run stock probe).",
+    "Build the stage on the offline bed server and confirm the block counts and that the start-of-run probes read the chest contents as the mock does.",
     "One played run where the bot retrieves stock and carries it out, judged by the end probes."
    ]
   },
-  { "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "planned", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"] },
+  {
+   "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "provisional", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"],
+   "assumptions": [
+    "The item values, saturation caps, creation yields and loss prices in tools/civ/shadow-reward.js DEFAULTS are first guesses, not tuned on any run.",
+    "A C1 run's start (chests, delivery chest, built blocks, bag) is read by the runner before the bot starts and again at release; the probes answer on a real server as in the mock (unverified on a server). The last bag sample is up to one sample interval before the end probes.",
+    "The bag read covers the main inventory only (not the off-hand or armour), at both ends.",
+    "The server's crafted, mined and used counters are complete for the run (a fresh bed world, one player)."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "16 paired examinations (hoarding, depletion, transfer loops, place-and-mine, plant-and-break, fixture credit, gifts, malformed gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" },
+    { "kind": "unit", "ref": "test/civ.c1-start.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock runner run: every start probe is read before the bot process is spawned, then bag, probes, bag after the kit and before the clock starts; missed reads stay unobserved, a moved read refuses the whole start, declarations are never a start" }
+   ],
+   "remaining": [
+    "Adversarial review of the reward by a person who did not write it (try to beat it with a new pair).",
+    "Held-out completion evidence: played C1 runs with an observed start (the start probe is wired; no played run has one yet), scored and read beside their verdicts.",
+    "Two-bot runs: one bag per bot and pooled counters.",
+    "A probe of ripe crops at both ends in any farming fixture: until then a harvest-and-replant earns only the young drop (deliberately, since the counters cannot tell it from hidden stock planted and broken young).",
+    "Promotion stays a person's decision; nothing reads the shadow score during play or in any verdict."
+   ]
+  },
   { "id": "civ-04", "issue": 731, "title": "Qualify shared-server offline test players", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-24"] },
   { "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"] },
   { "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23"] },
@@ -74,8 +94,39 @@
     "A played stop before a real hazard (lava or a cave) with nothing past it dug."
    ]
   },
-  { "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "planned", "unlocks": [] },
-  { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "provisional", "unlocks": ["civ-23", "civ-30"],
+   "assumptions": [
+    "The spawning half of the golem farm is a declared prerequisite built by a person: three or more villagers with beds and workstations, a spawn platform and the walled pit over the floor. The bot observes the villagers and the pit and never builds them.",
+    "Chests, hoppers and campfires come from a stocked materials chest (supplied, not renewable input).",
+    "A golem dying on the campfires drops iron that falls through the campfire into the hopper below; two chests side by side form one double chest; a hopper placed on a side face points into the block it was placed against."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/ironfarm.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock world: floor built from stocked materials with facings verified; observed prerequisites; never digs; baseline and the bot's own iron never credited; partial storage credits baseline first; two refills after an observed empty chest unlock renewable iron; measured output equals the mock's golem drops; dry and broken floors; stop and restart; commands; live io sneak, zone and sight" }
+   ],
+   "remaining": [
+    "One played run on the offline bed: a villager pod spawning golems over the built floor, golems dying on the campfires and the drops reaching the collection chest.",
+    "Server checks: sneak placement of hoppers and campfires against containers, hopper facing from the clicked face, the chest opening under hoppers, walking beside lit campfires.",
+    "A bounded played run (runs and minutes stated) on observed, unsupplied iron: nothing seeded in any chest, the output chest read at both ends, and golem kills counted by the server to separate drops from iron put in by hand."
+   ]
+  },
+  {
+   "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "provisional", "unlocks": [],
+   "assumptions": [
+    "The mob farm already exists and is declared: its spawning space, drop and whatever kills the mobs are outside this job (a person built it, or the bot's own mob farm build). The bot only checks that a hopper feeds the collection chest.",
+    "Whatever arrives in the collection chest between two of the bot's reads is the farm's output, unless a person declares it as supplied by hand; nothing else tells a drop from an item put in by hand.",
+    "The sorting chests and the kinds they take are named by a person; kinds with no chest stay in the farm's chest, and items that are not mob drops are never taken."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/mobdrops.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock world: old stock in the collector and in the sorting chests read at commissioning and never credited; repeated mob deliveries sorted by kind and credited equal to the mock's drop ledger; declared hand inputs, disturbed windows, a failed read and extra units in an output chest kept apart and never credited; partial stores settle old stock first; per-kind renewal after two refills from an observed empty read; the bot's own units never stored; no placing, digging or attacking; dry farm, changed farm, stop and resume; commands, reuse of the mob farm's chest and loading through brain/index.js" }
+   ],
+   "remaining": [
+    "Building an isolated farm from a supplied settlement (issue #736 asks for it; this provisional step covers collection, sorting and storage only).",
+    "One played run on the offline bed: a mob farm dropping into a hopper over the collection chest, the bot collecting and sorting across at least two refills, every chest read at both ends.",
+    "Server checks: taking from a hopper-fed double chest while the hopper delivers, line of sight to the collector from where the bot stands, the existing kill routine and this job sharing the farm's chest.",
+    "A bounded played run (runs and minutes stated) on unsupplied drops: nothing seeded in any chest, and a server kill or drop counter to tell drops from items put in by hand."
+   ]
+  },
   {
    "id": "civ-22", "issue": 737, "title": "Manufacture bulk building materials", "status": "provisional", "unlocks": [],
    "assumptions": [
@@ -91,7 +142,21 @@
     "A bounded played run on observed, unsupplied cobblestone (from the bot's own mining) with the net output read from the chest."
    ]
   },
-  { "id": "civ-23", "issue": 738, "title": "Provision expeditions and replace lost kits", "status": "planned", "unlocks": ["civ-32"] },
+  {
+   "id": "civ-23", "issue": 738, "title": "Provision expeditions and replace lost kits", "status": "provisional",
+   "requires": ["civ-13"], "unlocks": ["civ-32"],
+   "assumptions": [
+    "A human names the kit chest and the loadout and stocks the warehouse (a stocked fixture, not renewable supply); food, tools, light and blocks are exact item names.",
+    "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts).",
+    "A remote loss is simulated by emptying the kit chest between runs; the readiness clock is a fake that moves a fixed step per action."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/kits.test.js", "at": "2026-12-13", "result": "pass", "summary": "a kit packed above the warehouse reserve, verified by reading the kit chest, lost and replaced with only the gap fetched; readiness measured; repeated empty tries block until retry; own food and restart charcoal never delivered; other consumers' and the other job's reservations kept; interrupted run resumed; irreplaceable items refused; chat module over real fetch and store skills" }],
+   "remaining": [
+    "A played run that packs a kit from observed, unsupplied warehouse stock with real chest reads and walking.",
+    "A real remote loss (the human dies with the kit far away) and a replacement whose readiness is measured in play.",
+    "Tool durability: a worn pickaxe in the kit chest counts as present today."
+   ]
+  },
   {
    "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "provisional",
    "requires": ["civ-13"], "unlocks": [],

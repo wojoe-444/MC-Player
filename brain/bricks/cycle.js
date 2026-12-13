@@ -160,17 +160,19 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
 
 // smelt `k` job cobblestone into stone; fuel from the bag, the shortfall from the fuel chest when one is set. Returns a stop reason or null.
 async function smelt(io, cfg, st, k, take) {
-  const fuelHeld = () => FUELS.reduce((a, f) => a + io.count(f), 0)
+  const keepCharcoal = io.charcoalReserve?.() || 0
+  const fuelHeld = () => io.count('coal') + Math.max(0, io.count('charcoal') - keepCharcoal)
   if (fuelHeld() < fuelFor(k) && isPos(cfg.fuel)) {
     if (!(await io.goto(cfg.fuel, 'fuel chest'))) return { status: 'unreachable', why: 'cannot reach the fuel chest' }
     const src = await io.readChest(cfg.fuel)
     if (!src || src.error) return { status: 'unreachable', why: `fuel chest: ${src ? src.error : 'no read'}` }
     for (const f of FUELS) {
+      const deficit = f === 'charcoal' ? Math.max(0, keepCharcoal - io.count(f)) : 0
       const short = fuelFor(k) - fuelHeld(), avail = tally(src, f)
       if (short <= 0 || avail <= 0) continue
       if (io.freeSlots() < 2) return { status: 'bag-full', why: 'my bag has no room for fuel' }
       const before = io.count(f)
-      await io.fetch(cfg.fuel, f, Math.min(short, avail))
+      await io.fetch(cfg.fuel, f, Math.min(short + deficit, avail))
       st.totals.fetchedFuel += Math.max(0, io.count(f) - before)
     }
   }
@@ -178,7 +180,7 @@ async function smelt(io, cfg, st, k, take) {
   if (!isPos(cfg.furnace)) return { status: 'no-furnace', why: 'cobblestone needs smelting and no furnace is set' }
   if (!(await io.atFurnace(cfg.furnace))) return { status: 'no-furnace', why: 'the configured furnace is not there or not in view' }
   const cob0 = io.count('cobblestone'), stone0 = io.count('stone'), fuel0 = fuelHeld()
-  await io.smelt('cobblestone', k)
+  await io.smelt('cobblestone', k, { keepCharcoal })
   const used = Math.max(0, cob0 - io.count('cobblestone'))
   const gained = Math.max(0, io.count('stone') - stone0)       // the bag is the truth, not the furnace's report
   st.held.cobblestone = Math.max(0, st.held.cobblestone - used)

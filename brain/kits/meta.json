@@ -1,0 +1,15 @@
+{
+  "name": "kits",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in expedition kits: packs a loadout (food, tools, light, blocks) into a kit chest from the shared warehouse above its reserve, verifies it by reading the chest, and replaces a lost kit.",
+  "requires": [
+    "autopilot",
+    "charcoal",
+    "warehouse"
+  ],
+  "provides": [
+    "kits"
+  ],
+  "claims": []
+}

@@ -351,6 +351,30 @@ test('a bot skips a job whose own direct order is running on it, and never claim
   assert.deepStrictEqual(A.plan.snapshot().claims, [])
 })
 
+test('coordinated restock preserves other jobs and a raised warehouse reserve', async () => {
+  const scene = settlement()
+  const worker = scene.join('worker')
+  for (const request of ['kit:bread', 'bread@1,2,3', 'coord:other']) {
+    worker.book.reserve({ by: 'worker', request, item: 'bread', want: 2, reads: [{ chest: WH, count: 40, seq: worker.book.seq() }] })
+  }
+  worker.plan.setTarget(bread(40), 'Walter')
+  const jobs = makeJobs({ ioFor: () => worker.io, state: worker.state, book: worker.book, by: 'worker', warehouseKeep: () => 24 })
+  await worker.run({ jobs })
+  assert.strictEqual(scene.w.count(KIT, 'bread'), 10)
+  assert.strictEqual(worker.book.active('worker').length, 3)
+})
+
+test('coordinated bricks cannot burn the previous charcoal batch restart fuel', async () => {
+  const scene = settlement({ chests: [[IN, { cobblestone: 8 }], [OUT, {}], [LOGS, { birch_log: 8 }], [CHAR, {}]] })
+  const worker = scene.join('worker', { bag: { charcoal: 2 } })
+  worker.plan.setTarget({ job: 'charcoal', item: 'charcoal', chest: CHAR, level: 7, priority: 2, params: { logs: LOGS, furnace: FURN } }, 'Walter')
+  worker.plan.setTarget(bricks(8, 1, { furnace: FURN }), 'Walter')
+  const report = await worker.run()
+  assert.strictEqual(scene.w.count(CHAR, 'charcoal'), 7)
+  assert.strictEqual(report.results[1].status, 'no-fuel')
+  assert.strictEqual(worker.bag.charcoal, 2)
+})
+
 function fakeApi(dir, name = 'OzoGo444') {
   const said = [], submitted = [], cancelled = [], cmds = [], routines = []
   const api = {

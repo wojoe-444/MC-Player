@@ -7,6 +7,14 @@
 //   stockCmds(layout, stock) -> the chest-filling commands and the slot plan (throws when the stock does not fit or names an unknown item)
 //   reset(layout)       -> commands that empty the chests, clear dropped items and air out the room; build() always starts with them, so a rebuild is a reset
 //   evidence(sc, ctx)   -> what a finished run proves about retrieval and transport, with the starting bag and the stock kept apart
+//   shadowEvidence(sc, ctx) -> the parsed end probes, the infrastructure still standing and the server's counters, kept in result.json for the shadow reward (#730)
+//   observeStart(sc, rc) -> the runner's start-of-run reader: every end probe before the bot is started, then bag, probes, bag again just before release (raw, unjudged)
+//   startEvidence(sc, obs) -> that observation parsed: per chest, delivery, infrastructure and bag counts, null where a read was missed, and whether the window held still
+//
+// The start of a run (issue #730): the runner calls beforeBot() after the fixture check and before any bot process starts, and atRelease() after the kit is given, with the
+// world still frozen, just before the clock starts. atRelease reads every bag, every probe again, then every bag again, so anything moved between chests and a bag inside
+// that window shows as a changed read and the whole start is refused (still: false). A read missed at either moment is null, never zero, and never filled in from the plan:
+// the declared stock and kit stay declarations (assumedStart in the shadow reward), whatever the observation says.
 //
 // Doctrine (docs/civ/DOCTRINE.md): the STARTING BAG and the CHEST STOCK are two separate ledgers. An item the bot started with never counts as retrieved. Retrieval needs
 // both a chest that lost the item (an end probe) and a bag that gained it; transport needs that retrieved item seen on the surface or in the delivery chest. A missing
@@ -15,6 +23,7 @@
 const crypto = require('crypto')
 const fs = require('fs')
 const SN = require('../scenarios')
+const BSc = require('../../bench/lib/score')
 const Cu = require('../curriculum')
 const { FEET, SURF } = SN
 const items = require('minecraft-data')('1.21.6').itemsByName
@@ -24,7 +33,7 @@ const AT = { x: -28, z: 16, floor: 40 }        // the room's north-west floor co
 const SIZE = { dx: 9, dz: 9, h: 3 }
 const DEFAULT_STOCK = { oak_log: 64, ladder: 32, bread: 32, torch: 32, coal: 16, cobblestone: 64 }
 const DEFAULT_STARTING = [['bread', 8]]
-const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace']
+const MARKERS = ['ladder', 'red_bed', 'chest', 'crafting_table', 'furnace', 'torch']   // every kind infraCells probes at the end: the start count comes from here
 const SLOTS = 27
 
 function layout(at = AT) {
@@ -82,9 +91,18 @@ function stage(L) {
 
 // probes: what each stock chest still holds of each stocked item, and what the delivery chest holds, at the end (1.21 `execute if items` answers "Test passed, count: N")
 const probeCmd = ([x, y, z], name) => `execute if items block ${x} ${y} ${z} container.* minecraft:${name}`
+// and (issue #730) whether every built block the room depends on still stands at the end: the shadow reward charges infrastructure lost
+function infraCells(L) {
+  const cells = []
+  for (let y = L.shaft.y0; y <= L.shaft.y1; y++) cells.push(['ladder', [L.shaft.x, y, L.shaft.z]])
+  for (const b of L.beds) cells.push(['red_bed', b.foot], ['red_bed', b.head])
+  cells.push(['crafting_table', L.table], ['furnace', L.furnace], ...[...L.chests, L.delivery].map(p => ['chest', p]), ...L.torches.map(p => ['torch', p]))
+  return cells
+}
 function probes(L, stock) {
   const names = Object.keys(stock)
-  return [...L.chests.flatMap((p, i) => names.map(n => ({ id: `c1.stock.${i}.${n}`, cmd: probeCmd(p, n) }))), ...names.map(n => ({ id: `c1.delivered.${n}`, cmd: probeCmd(L.delivery, n) }))]
+  return [...L.chests.flatMap((p, i) => names.map(n => ({ id: `c1.stock.${i}.${n}`, cmd: probeCmd(p, n) }))), ...names.map(n => ({ id: `c1.delivered.${n}`, cmd: probeCmd(L.delivery, n) })),
+    ...infraCells(L).map(([name, [x, y, z]], k) => ({ id: `c1.infra.${name}.${k}`, cmd: `execute if block ${x} ${y} ${z} minecraft:${name}` }))]
 }
 // a probe's answer: a count, 0 for "failed", null when the probe is missing or errored (unobserved is not zero)
 function readProbe(out) {
@@ -126,6 +144,83 @@ function evidence(sc, ctx) {
   return out
 }
 
+// what the shadow reward (tools/civ/shadow-offline.js, issue #730) reads back from result.json: the end probes parsed (null = unobserved), the infrastructure still
+// standing, and the server's own crafted, mined and used counters. Kept on the "stock observed" check as detail; it never changes a check's ok.
+const bare = (k) => String(k).replace(/^minecraft:/, '')
+function infraFrom(L, read) {
+  const infra = {}
+  infraCells(L).forEach(([n], k) => { const v = read(`c1.infra.${n}.${k}`); infra[n] = infra[n] === null || v == null ? null : (infra[n] || 0) + (v > 0 ? 1 : 0) })
+  return infra
+}
+function shadowEvidence(sc, ctx) {
+  const { layout: L, stock } = sc.c1, pr = (ctx && ctx.probes) || {}, names = Object.keys(stock)
+  const infra = infraFrom(L, (id) => readProbe(pr[id]))
+  const st = (ctx && ctx.stats) || {}, group = (g) => { const o = st['minecraft:' + g]; return o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [bare(k), v])) : undefined }
+  return {
+    chests: L.chests.map((_, i) => Object.fromEntries(names.map(n => [n, readProbe(pr[`c1.stock.${i}.${n}`])]))),
+    delivered: Object.fromEntries(names.map(n => [n, readProbe(pr[`c1.delivered.${n}`])])),
+    infra, stats: Object.keys(st).length ? { crafted: group('crafted'), mined: group('mined'), used: group('used') } : null
+  }
+}
+
+const START_SCHEMA = 'c1-start-v1'
+function parseBag(reply) {
+  if (!/has the following entity data: \[.*\]\s*$/.test(reply)) return null
+  const counts = BSc.parseInventory(reply)
+  return Object.keys(counts).length || /\[\s*\]\s*$/.test(reply) ? counts : null
+}
+async function readBag(rc, who) {
+  let r
+  try { r = String(await rc.cmd(`data get entity ${who} Inventory`)) } catch { return null }
+  return parseBag(r)
+}
+function observeStart(sc, rc) {
+  const list = probes(sc.c1.layout, sc.c1.stock)
+  const read = async () => {
+    const out = {}
+    for (const p of list) { try { out[p.id] = String(await rc.cmd(p.cmd)) } catch (e) { out[p.id] = 'error ' + e.message } }
+    return out
+  }
+  let beforeBot = null
+  return {
+    beforeBot: async () => { beforeBot = await read() },
+    atRelease: async (players) => {
+      const bags = {}
+      for (const [id, who] of players) bags[id] = [await readBag(rc, who)]
+      const atRelease = await read()
+      for (const [id, who] of players) bags[id].push(await readBag(rc, who))
+      return { schema: START_SCHEMA, probes: { beforeBot, atRelease }, bags }
+    }
+  }
+}
+
+const sameCounts = (a, b) => { const ka = Object.keys(a).filter(k => a[k]), kb = Object.keys(b).filter(k => b[k]); return ka.length === kb.length && ka.every(k => a[k] === b[k]) }
+function startEvidence(sc, obs) {
+  const { layout: L, stock } = sc.c1, names = Object.keys(stock), problems = []
+  const ok = obs && obs.schema === START_SCHEMA && obs.probes && obs.probes.beforeBot && obs.probes.atRelease && obs.bags && typeof obs.bags === 'object'
+  if (!ok) return { still: false, problems: ['no start observation (a run before it, a resumed run or a malformed record)'], chests: L.chests.map(() => Object.fromEntries(names.map(n => [n, null]))), delivered: Object.fromEntries(names.map(n => [n, null])), infra: infraFrom(L, () => null), bags: {} }
+  let still = true
+  const value = (id) => {
+    const a = readProbe(obs.probes.beforeBot[id]), b = readProbe(obs.probes.atRelease[id])
+    if (a == null || b == null) { problems.push(`missed read: ${id}`); return null }
+    if (a !== b) { still = false; problems.push(`changed before release: ${id} ${a} -> ${b}`); return null }
+    return b
+  }
+  const chests = L.chests.map((_, i) => Object.fromEntries(names.map(n => [n, value(`c1.stock.${i}.${n}`)])))
+  const delivered = Object.fromEntries(names.map(n => [n, value(`c1.delivered.${n}`)]))
+  const infra = infraFrom(L, value)
+  const bags = {}
+  for (const [id, pair] of Object.entries(obs.bags)) {
+    const [a, b] = Array.isArray(pair) ? pair : []
+    const good = (x) => x && typeof x === 'object' && Object.values(x).every(v => Number.isSafeInteger(v) && v >= 0)
+    if (!good(a) || !good(b)) { problems.push(`missed read: bag ${id}`); bags[id] = null; continue }
+    if (!sameCounts(a, b)) { still = false; problems.push(`changed before release: bag ${id}`); bags[id] = null; continue }
+    bags[id] = { ...b }
+  }
+  if (!Object.keys(bags).length) problems.push('missed read: no bag')
+  return { still, problems, chests, delivered, infra, bags }
+}
+
 function scenario({ name = NAME, stock = DEFAULT_STOCK, starting = DEFAULT_STARTING, minutes = 10, at = AT } = {}) {
   const L = layout(at)
   stockCmds(L, stock)                                                      // throws early on a stock that cannot be built
@@ -143,10 +238,12 @@ function scenario({ name = NAME, stock = DEFAULT_STOCK, starting = DEFAULT_START
       return [['left the room', firstT(s => s.pos && !inRoom(L, s))], ['bag above the starting items', ev.totals.retrieved ? firstT(gained) : null],
         ['on the surface with retrieved stock', ev.totals.transported ? firstT(s => onSurface(s) && gained(s)) : null]]
     },
+    observeStart: (rc) => observeStart(sc, rc),
+    parseBag,
     judge: (ctx) => {
       const ev = evidence(sc, ctx), check = (id, ok, value, want) => ({ id, ok: !!ok, value, want })
       return [
-        check('stock observed at the end (every chest probed)', ev.unobserved.filter(u => u.startsWith('stock:')).length === 0, ev.unobserved.join(', ') || 'all', 'all'),
+        { ...check('stock observed at the end (every chest probed)', ev.unobserved.filter(u => u.startsWith('stock:')).length === 0, ev.unobserved.join(', ') || 'all', 'all'), detail: { c1: shadowEvidence(sc, ctx) } },
         check('retrieved from the stock chests (chest lost it, bag gained it)', ev.totals.retrieved > 0, ev.totals.retrieved, '> 0'),
         check('carried retrieved stock out of the room', ev.totals.transported > 0, ev.totals.transported, '> 0'),
         { ...check('new pillars left standing', (ctx.newPillars || []).length === 0, (ctx.newPillars || []).length, 0), ...(ctx.multiplayer ? { scope: 'world' } : {}) },
@@ -198,4 +295,4 @@ function checkWorlds(list, worlds) {
   if (bad.length) throw new Error('these C1 fixtures do not fit the chosen worlds: ' + [...new Set(bad)].slice(0, 6).join('; '))
 }
 
-module.exports = { NAME, AT, DEFAULT_STOCK, DEFAULT_STARTING, MARKERS, layout, stockCmds, reset, stage, probes, readProbe, evidence, scenario, fits, check, fixtures, byName, isC1, versionFor, select, checkWorlds }
+module.exports = { NAME, AT, DEFAULT_STOCK, DEFAULT_STARTING, MARKERS, START_SCHEMA, layout, stockCmds, reset, stage, infraCells, probes, readProbe, readBag, observeStart, startEvidence, evidence, shadowEvidence, scenario, fits, check, fixtures, byName, isC1, versionFor, select, checkWorlds }
