@@ -1,6 +1,11 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
+// Only checked-in module folders may leave the private log.
+const knownModules = new Set(`lag safety chat pilot router excavation nav treefarm husbandry routines crafting build
+  lighting mining villagers dashboard autopilot combat survival mode clearbox breath senses plugins hurt behavior
+  pilot-kit telemetry runlog roadmap acquired inspect outcome schematic journal memory bases ledger difficulty
+  leftovers board negotiate`.split(/\s+/))
 
 // idle.log also contains unrelated private text. Keep only recognized timing
 // fields and relative source locations, never messages or absolute paths.
@@ -18,22 +23,31 @@ function capture(dir) {
     const partial = lines.pop()
     let truncated = offset > 0 || !!partial
     if (offset) lines.shift()
-    const rows = []
+    const rows = [], modules = []
+    let modulesIncomplete = false
     for (const line of lines) {
       const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) lag (.{1,512})$/.exec(line)
       if (!m || !Number.isFinite(Date.parse(m[1]))) continue
       const at = Date.parse(m[1])
-      const stall = /^event loop stalled (\d{1,9}) ms \(step ([\w.-]{1,64}), task ([\w.-]{1,64})\)$/.exec(m[2])
-      const slow = /^slow (timer|event '[\w:.-]+'|'[\w:.-]+' handler) (\d{1,9}) ms[,;]/.exec(m[2])
-      const startup = /^startup ([1-9]\d{0,9}) (require|setup|register|start) (\d{1,9}) ms (ok|failed)$/.exec(m[2])
+      const prefix = /^pid ([1-9]\d{0,9}) /.exec(m[2])
+      const identity = prefix ? { pid: +prefix[1] } : {}
+      const body = prefix ? m[2].slice(prefix[0].length) : m[2]
+      const stall = /^event loop stalled (\d{1,9}) ms \(step ([\w.-]{1,64}), task ([\w.-]{1,64})\)$/.exec(body)
+      const slow = /^slow (timer|event '[\w:.-]+'|'[\w:.-]+' handler) (\d{1,9}) ms[,;]/.exec(body)
+      const startup = /^startup ([1-9]\d{0,9}) (require|setup|register|start|first-callback) (\d{1,9}) ms (ok|failed)$/.exec(m[2])
+      const detail = /^module ([1-9]\d{0,9}) ([a-z0-9-]{1,32}) (require|setup) (\d{1,9}) ms (ok|failed)$/.exec(m[2])
       if (startup) rows.push({ at, ms: +startup[3], kind: 'startup', pid: +startup[1], phase: startup[2], status: startup[4] })
-      else if (stall) rows.push({ at, ms: +stall[1], kind: 'stall', step: stall[2], task: stall[3] })
+      else if (detail && knownModules.has(detail[2])) modules.push({ at, pid: +detail[1], module: detail[2], phase: detail[3], ms: +detail[4], status: detail[5] })
+      else if (m[2].startsWith('module ')) modulesIncomplete = true
+      else if (stall) rows.push({ at, ...identity, ms: +stall[1], kind: 'stall', step: stall[2], task: stall[3] })
       else if (slow) {
         const source = /\/(brain\/[\w./-]+\.js:\d+:\d+|join\.js:\d+:\d+)\)?$/.exec(m[2].replaceAll('\\', '/'))
-        rows.push({ at, ms: +slow[2], kind: slow[1], source: source?.[1] ?? null })
+        rows.push({ at, ...identity, ms: +slow[2], kind: slow[1], source: source?.[1] ?? null })
       } else truncated = true
     }
-    return { truncated: truncated || rows.length > 512, rows: rows.slice(-512) }
+    // Nested measurements must neither evict nor double-count aggregate rows.
+    return { truncated: truncated || rows.length > 512, rows: rows.slice(-512),
+      ...(modules.length || modulesIncomplete ? { modules: modules.slice(-1024), modulesTruncated: modulesIncomplete || modules.length > 1024 || truncated } : {}) }
   } catch { return null }
   finally { if (fd != null) fs.closeSync(fd) }
 }
@@ -42,8 +56,10 @@ function capture(dir) {
 // interval, allowing one second for server timestamp precision.
 function overlap(lag, at, life) {
   if (!lag || !Array.isArray(lag.rows)) return null
-  return { truncated: lag.truncated, rows: lag.rows.filter(r =>
+  const matches = r =>
     r.at >= at - 15000 && r.at - r.ms <= at + 1000 &&
-    (r.kind !== 'startup' || !life || (r.pid === life.pid && r.at >= life.start))) }
+    (!life || (r.at >= life.start && (r.pid == null || r.pid === life.pid)))
+  return { truncated: lag.truncated, rows: lag.rows.filter(matches),
+    ...(Array.isArray(lag.modules) ? { modules: lag.modules.filter(matches), modulesTruncated: lag.modulesTruncated } : {}) }
 }
 module.exports = { capture, overlap }

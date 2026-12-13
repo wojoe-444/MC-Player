@@ -408,8 +408,9 @@ module.exports = function attach(deps, startup) {
       if (!fs.existsSync(p)) continue
       try {
         loadingModule = name
-        const mod = require(p)
-        const h = mod(api)
+        const measure = startup?.measure
+        const mod = measure ? measure(name, 'require', () => require(p)) : require(p)
+        const h = measure ? measure(name, 'setup', () => mod(api)) : mod(api)
         loadingModule = null
         if (h) {
           h.name = h.name || name; h._folder = name; h.meta = mod.meta || moduleMeta.readMeta(__dirname, name); handles.push(h); log('MODULE', `${h.name} registered`)

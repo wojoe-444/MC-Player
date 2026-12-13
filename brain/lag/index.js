@@ -5,9 +5,11 @@
 // Reload the other modules after this one to get their timers covered.
 module.exports = function register(api) {
   const { bot } = api
-  let last = Date.now(), timer = null, worst = 0, stalls = 0
+  let timer = null, worst = 0, stalls = 0
+  const startup = process._offlineBrainStartup
+  const log = m => api.log('lag', startup ? `pid ${process.pid} ${m}` : m)
   const slow = []
-  const note = (m) => { slow.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (slow.length > 20) slow.shift(); api.log('lag', m) }
+  const note = (m) => { slow.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (slow.length > 20) slow.shift(); log(m) }
   const origEmit = bot.emit
   const where = () => { const s = (new Error().stack || '').split('\n').slice(2).find(l => /brain|join\.js|node_modules/.test(l) && !/[\\/]lag[\\/]index\.js/.test(l)) || '?'; return s.trim().replace(/^at /, '').slice(0, 140) }
   const G = global, origSI = G.setInterval, origST = G.setTimeout
@@ -37,13 +39,22 @@ module.exports = function register(api) {
   return {
     name: 'lag',
     start() {
+      // start() runs before other handles start. Only two callbacks give
+      // us a gameplay interval independent of registration and startup.
+      let last
+      const recordFirst = startup?.firstCallback?.()
       timer = origSI(() => {
-        const now = Date.now(), lag = now - last - 500
+        const now = Date.now(), previous = last
         last = now
+        if (previous === undefined) {
+          recordFirst?.()
+          return
+        }
+        const lag = now - previous - 500
         if (lag > 1500) {
           stalls++; worst = Math.max(worst, lag)
           const ap = bot._ap
-          api.log('lag', `event loop stalled ${lag} ms (step ${ap && ap.G && ap.G.lastStep}, task ${(api.scheduler.status().running || {}).name || '-'})`)
+          log(`event loop stalled ${lag} ms (step ${ap && ap.G && ap.G.lastStep}, task ${(api.scheduler.status().running || {}).name || '-'})`)
         }
       }, 500)
     },
