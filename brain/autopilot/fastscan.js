@@ -20,9 +20,11 @@ try {
 
 const STOCK_FB = new WeakMap()
 const STOCK_BA = new WeakMap()
+const STOCK_SB = new WeakMap()
 const STOCK_FN = new WeakMap()
 const REGISTRY_CACHE = new WeakMap()
 const ID_ARRAY_MATCHER = new WeakMap()
+const POINT_SCRATCH = new Vec3(0, 0, 0)
 
 function isStockFindBlocks (bot) {
   const fn = bot && bot.findBlocks
@@ -44,6 +46,18 @@ function isStockBlockAt (bot) {
     const src = Function.prototype.toString.call(fn)
     ok = src.includes('bot.world.getBlock(')
     STOCK_BA.set(fn, ok)
+  }
+  return ok
+}
+
+function isStockSBlock (S) {
+  const fn = S && S.block
+  if (typeof fn !== 'function') return false
+  let ok = STOCK_SB.get(fn)
+  if (ok === undefined) {
+    const src = Function.prototype.toString.call(fn)
+    ok = src.includes('bot.blockAt(')
+    STOCK_SB.set(fn, ok)
   }
   return ok
 }
@@ -474,9 +488,68 @@ function findTorchPairs (ts) {
   return out.sort((a, b) => b.n - a.n)
 }
 
+function blockStateRange (bot, name) {
+  const b = bot && bot.registry && bot.registry.blocksByName && bot.registry.blocksByName[name]
+  if (!b || typeof b.minStateId !== 'number' || typeof b.maxStateId !== 'number') return null
+  return { min: b.minStateId, max: b.maxStateId }
+}
+
+function isStateInRangeAt (bot, x, y, z, min, max) {
+  const col = bot.world.getColumn(x >> 4, z >> 4)
+  if (!col) return false
+  POINT_SCRATCH.x = x & 15; POINT_SCRATCH.y = y; POINT_SCRATCH.z = z & 15
+  const sv = col.getBlockStateId(POINT_SCRATCH)
+  return sv >= min && sv <= max
+}
+
+// Fast 4-horizontal-neighbor check for a contiguous stateId range (e.g. sweet_berry_bush)
+// with zero Block/Vec3 allocations and O(palette) section skip for interior cells.
+function hasAdjacentStateInRange (bot, x, y, z, min, max) {
+  const lx = x & 15
+  const lz = z & 15
+  if (lx > 0 && lx < 15 && lz > 0 && lz < 15) {
+    const col = bot.world.getColumn(x >> 4, z >> 4)
+    if (!col || !Array.isArray(col.sections) || typeof col.minY !== 'number') return false
+    const sec = col.sections[(y - col.minY) >> 4]
+    if (!sec || !sec.data) return false
+    const pal = sec.palette
+    if (pal === undefined && typeof sec.data.value === 'number' && !sec.data.data) {
+      const sv = sec.data.value
+      return sv >= min && sv <= max
+    }
+    if (Array.isArray(pal)) {
+      let hasAny = false
+      for (let i = 0; i < pal.length; i++) {
+        const sv = pal[i]
+        if (sv >= min && sv <= max) { hasAny = true; break }
+      }
+      if (!hasAny) return false
+    }
+    const ly = (y - col.minY) & 15
+    const base = (ly << 8) | (lz << 4) | lx
+    const sd = sec.data
+    let sv = sd.get(base + 1)
+    if (sv >= min && sv <= max) return true
+    sv = sd.get(base - 1)
+    if (sv >= min && sv <= max) return true
+    sv = sd.get(base + 16)
+    if (sv >= min && sv <= max) return true
+    sv = sd.get(base - 16)
+    return sv >= min && sv <= max
+  }
+  return isStateInRangeAt(bot, x + 1, y, z, min, max) ||
+    isStateInRangeAt(bot, x - 1, y, z, min, max) ||
+    isStateInRangeAt(bot, x, y, z + 1, min, max) ||
+    isStateInRangeAt(bot, x, y, z - 1, min, max)
+}
+
 module.exports = {
   canFastScan,
+  isStockSBlock,
   blockIds,
+  blockStateRange,
+  isStateInRangeAt,
+  hasAdjacentStateInRange,
   findBlocks,
   findBlock,
   furnaceNear,

@@ -1329,13 +1329,33 @@ module.exports = function plan(G, S, M, api, log) {
   // The bot dug through its own house wall to reach the bed, slept in a random bed underground, and laid cobble paths over the sea.
   // Built things: block kinds that the world does not generate on its own near home, plus everything inside the home box and the remembered places.
   const BUILT = /^sweet_berry_bush$|^(carrots|potatoes|beetroots)$|_planks$|_door$|_bed$|^(chest|barrel|trapped_chest|crafting_table|furnace|smoker|blast_furnace|torch|wall_torch|lantern|ladder|farmland|glass|glass_pane)$|_slab$|_stairs$|_fence|_wall$|_carpet$|_wool$|bricks?$|^smooth_|^polished_|_sign$|^wheat$/
+  const builtCache = new Map()
+  const isBuiltName = (name) => {
+    let v = builtCache.get(name)
+    if (v === undefined) { v = BUILT.test(name); if (builtCache.size < 2048) builtCache.set(name, v) }
+    return v
+  }
+  const allowReCache = new Map()
+  const allowRe = (pat) => {
+    let re = allowReCache.get(pat)
+    if (!re) { re = new RegExp(pat); if (allowReCache.size < 256) allowReCache.set(pat, re) }
+    return re
+  }
   // cached: the pathfinder asks for every node it expands, so this must be nearly free
   let hbCache = null, hbAt = 0
   const boxAround = h => h ? { x0: h.x - 6, x1: h.x + 6, y0: h.y - 2, y1: h.y + 6, z0: h.z - 8, z1: h.z + 6 } : null
   const homeBox = () => { if (Date.now() - hbAt < 5000) return hbCache; hbAt = Date.now(); hbCache = boxAround(home()); return hbCache }
   const inBox = (p, b) => b && p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 && p.z >= b.z0 && p.z <= b.z1
   const inPen = (p) => { try { const H = bot._husbandry; if (!H || !H.state) return false; const { boxOf } = require('../husbandry/blueprint'); return H.state.pens.some(pn => { const b = boxOf(pn); return p.x >= b.x0 - 2 && p.x <= b.x1 + 2 && p.z >= b.z0 - 2 && p.z <= b.z1 + 2 }) } catch { return false } }
-  const nearList = (p, list, r) => (list || []).some(q => Math.abs(q[0] - p.x) <= r && Math.abs(q[1] - p.y) <= r && Math.abs(q[2] - p.z) <= r)
+  const nearList = (p, list, r) => {
+    if (!list || !list.length) return false
+    const px = p.x, py = p.y, pz = p.z
+    for (let i = 0; i < list.length; i++) {
+      const q = list[i]
+      if (Math.abs(q[0] - px) <= r && Math.abs(q[1] - py) <= r && Math.abs(q[2] - pz) <= r) return true
+    }
+    return false
+  }
   // the placed-block log (brain/placed.js): Walter's (any player's who is not a bot) blocks are always built; a bot's own blocks are built
   // unless they are plain filler (pillar and bridge scaffolding, cave seals: the bots take those down again as they go)
   const PL = (() => { try { return require('../placed').attach(bot, (m) => log('PLACED', m)) } catch (e) { log('PLAN', 'placed log not loaded: ' + e.message); return null } })()
@@ -1345,10 +1365,18 @@ module.exports = function plan(G, S, M, api, log) {
   S.isEstablished = (block, knownHomeOnly = false) => {
     if (!block || !block.position) return false
     const p = block.position
-    if (BUILT.test(block.name)) return true
+    if (isBuiltName(block.name)) return true
     try { const r = PL && PL.at(p, block.name); if (r && (!BOTS.test(r.by) || !FILL.test(r.name))) return true } catch {}
     // a job site's own harvest (zone.json allow: Smeo444's birch logs and leaves) is work, even inside the box around the home bed
-    try { const z = S.zone(); if (z && (z.allow || []).some(a => p.x >= a.x0 && p.x <= a.x1 && p.y >= a.y0 && p.y <= a.y1 && p.z >= a.z0 && p.z <= a.z1 && new RegExp(a.blocks).test(block.name))) return false } catch {}
+    try {
+      const z = S.zone()
+      if (z && z.allow && z.allow.length) {
+        for (let i = 0; i < z.allow.length; i++) {
+          const a = z.allow[i]
+          if (p.x >= a.x0 && p.x <= a.x1 && p.y >= a.y0 && p.y <= a.y1 && p.z >= a.z0 && p.z <= a.z1 && allowRe(a.blocks).test(block.name)) return false
+        }
+      }
+    } catch {}
     // Passive retry observations must never initiate home's broad bed search.
     const box = knownHomeOnly ? boxAround(st.home && v(...st.home)) : homeBox()
     if (inBox(p, box) && block.boundingBox === 'block') return true      // the house shell, whatever it is made of
@@ -1358,22 +1386,44 @@ module.exports = function plan(G, S, M, api, log) {
   // every pathfinder (the autopilot's and nav's) asks these before breaking or placing: built blocks are walls, the open sea is not a place to build paths
   try {
     const Mv = require('mineflayer-pathfinder').Movements.prototype
+    const berryRange = FS.blockStateRange(bot, 'sweet_berry_bush')
+    const waterRange = FS.blockStateRange(bot, 'water')
+    const berryAdj = (p) => {
+      if (berryRange && FS.canFastScan(bot)) return FS.hasAdjacentStateInRange(bot, p.x, p.y, p.z, berryRange.min, berryRange.max)
+      let n = bot.blockAt(p.offset(1, 0, 0), false); if (n && n.name === 'sweet_berry_bush') return true
+      n = bot.blockAt(p.offset(-1, 0, 0), false); if (n && n.name === 'sweet_berry_bush') return true
+      n = bot.blockAt(p.offset(0, 0, 1), false); if (n && n.name === 'sweet_berry_bush') return true
+      n = bot.blockAt(p.offset(0, 0, -1), false); return !!(n && n.name === 'sweet_berry_bush')
+    }
+    const waterBelow = (p) => {
+      if (waterRange && FS.canFastScan(bot) && FS.isStockSBlock(S)) return FS.isStateInRangeAt(bot, p.x, p.y - 1, p.z, waterRange.min, waterRange.max)
+      const below = S.block(p.offset(0, -1, 0))
+      return !!(below && below.name === 'water')
+    }
     if (!Mv._origExBreak) { Mv._origExBreak = Mv.exclusionBreak; Mv._origExPlace = Mv.exclusionPlace }
     Mv.exclusionBreak = function (block) { let w = Mv._origExBreak.call(this, block); try { if (S.isEstablished(block)) w += 1000 } catch {} return w }
     Mv.exclusionPlace = function (block) {
       let w = Mv._origExPlace.call(this, block)
-      try { const p = block.position; const below = S.block(p.offset(0, -1, 0)); if ((block.name === 'water') || (below && below.name === 'water')) w += 1000 } catch {}
+      try { if (block.name === 'water' || (block.position && waterBelow(block.position))) w += 1000 } catch {}
       return w
     }
     // berry bushes are prickly (Walter 2026-11-05): never a step on the way, whichever Movements object a layer built
     // and keep a margin: walking along the edge of a bush row the bot's body grazes the thorns (53 bush hits by the farm gate, 03:30)
-    if (!Mv._origExStep) Mv._origExStep = Mv.exclusionStep
-    Mv.exclusionStep = function (block) { let w = Mv._origExStep.call(this, block); try { const p = block.position; if (p && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => { const n = bot.blockAt(p.offset(dx, 0, dz), false); return n && n.name === 'sweet_berry_bush' })) w += 6 } catch {} return w }
     // the shelter roof is no place to walk: three times tonight a path home ended up standing on it and the bot stalled there
     // (13:01, 14:48, 15:20 'cannot sleep: the bed is too far'). A heavy cost on the cells on top of it; the box is cached for a minute.
-    if (!Mv._origExStep2) { Mv._origExStep2 = Mv.exclusionStep
-      Mv.exclusionStep = function (block) { let w = Mv._origExStep2.call(this, block); try { const r = bot._roofBox && bot._roofBox(), p = block.position
-        if (r && p && p.y >= r.y && p.y <= r.y + 1 && p.x >= r.x0 && p.x <= r.x1 && p.z >= r.z0 && p.z <= r.z1) w += 60 } catch {} return w } }
+    if (!Mv._origExStep) Mv._origExStep = Mv.exclusionStep
+    Mv.exclusionStep = function (block) {
+      let w = Mv._origExStep.call(this, block)
+      try {
+        const p = block.position
+        if (p) {
+          if (berryAdj(p)) w += 6
+          const r = bot._roofBox && bot._roofBox()
+          if (r && p.y >= r.y && p.y <= r.y + 1 && p.x >= r.x0 && p.x <= r.x1 && p.z >= r.z0 && p.z <= r.z1) w += 60
+        }
+      } catch {}
+      return w
+    }
     if (!Mv._origGetBlock) Mv._origGetBlock = Mv.getBlock
     // the cells on top of the shelter roof are not a place to stand at all (a step cost was not enough: a timed-out search returns the
     // partial path whose end is nearest the bed, and that end was the roof, 03:26). bot._roofBox: x0..x1, z0..z1 and the standing y.
