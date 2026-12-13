@@ -1,6 +1,6 @@
 # Placebo A observation gap, 12 December 2026: what the saved logs show
 
-**The cause is still unproven, but the gap was not the probe's fault and not a server stall.** The walker and the runner were both held at the same time. The server thread was not held for 2 s or more during the gap. The saved data cannot split the runner's share between a late timer, a held event loop and a slow RCON answer, because nothing recorded those separately. This change adds that record for future runs. It changes no travel module, scoring, deadline, sampling cadence or the 3 s gate, and it fills no samples in.
+**The cause of the gap remains unknown.** The movement pattern suggests the walker paused and caught up. The runner received no samples during the gap. The old trace cannot separate timer delays, synchronous work and RCON latency. The new diagnostic preserves the three-second gate and adds no samples.
 
 Sources, all read-only: the field report at commit `e5d848a` (`docs/ROUTE-FIELD-2026-12-12-192ad43.md`), plus `~/.mc-player-offline/route-field-75m7Ur/{training,contrast-retained,contrast-reset,placebo-a}/{trace.jsonl,walker.log,server/server.log}` and their file times. No server, walker, field run or live game was started.
 
@@ -44,26 +44,13 @@ In contrast-retained, the same end sequence ran in under a second: walker stop, 
 - If the walker had kept moving while the server stalled, the server would most likely have applied the queued moves in one jump when it resumed, since vanilla runs pending packet tasks between ticks (recalled, not checked). Instead it showed about 3× speed over four samples.
 - The walker hold was therefore about 3.7 to 4.1 s and covered nearly the whole gap. The 1.77 s gap at 80.09 s shows the same pattern on a smaller scale.
 
-### 2. The server thread was held for less than 2 s during the gap (good evidence, one recalled constant)
+### 2. Server and host timing
 
-- Vanilla warns `Can't keep up` once the tick loop is more than about 2 s behind. At most one warning is logged per 15 s, and the first warning of a session is not suppressed. These constants are recalled from the server code and were not checked against the 1.21.6 jar. The same bed logged a 2.6 s warning at training's join, so the threshold here is no higher than 2.6 s.
-- Placebo A logged no warning before 22:43:03. RCON commands run on the server thread, so a server-thread stall long enough to explain the gap would also have produced a warning.
-- At least about 1.8 s of the 3.79 s extra time therefore happened outside the server thread. A JVM-wide pause would also stop the server thread, which leaves the runner process, the RCON socket path or host scheduling.
-- A host-wide freeze of every process for 2 s or more is ruled out for the same reason. Whatever held the two Node processes spared Java's server thread, or touched it for less than 2 s.
+The first server lag warning appeared at 22:43:03, after the final sample and the shutdown save lines. The warning reported 14.8 seconds of lag. Subtracting that duration puts the estimated onset near the end of the probe, well after the observation gap. The shutdown commands lack timestamps, so the save's contribution is unknown.
 
-### 3. The 14.8 s server lag came after the probe, not during the gap (demonstrated by timing)
+The server log cannot bound its delay during the earlier gap. The training session produced a warning at 2.6 seconds, but that observation does not establish when every warning must appear. The 30-second process guard runs in a worker, and the two disturbances were 17.6 seconds apart. That makes a single periodic trigger unlikely to explain both.
 
-- The implied hold began between 22:42:48.2 and 22:42:49.2. That is within about a second after the last sample. The server answered RCON at its usual pace from 22:42:30.7 until then.
-- It came right after the shutdown `save-all flush` lines, which suggests that flush save held the server thread for about 15 s. The same sequence took under a second in the three earlier probes. The shutdown commands have no timestamps, so this is not proven.
-- The overlap suggests slow disk I/O on the host from about 22:42:22 to 22:43:03, but it does not prove it.
-
-### 4. Ruled out and not ruled out
-
-- **Ruled out:** a server stall of 2 s or more. Also ruled out: the probe's own route logic. The walker dispatched the right vertices, and the stall shows as a replay, not a detour.
-- **Ruled out: the 30 s process guard as the trigger.** It already runs its synchronous PowerShell query in a worker thread. Its 0.41 to 0.45 s duration was measured in the detour timeout study. The two holds were 17.6 s apart, so both cannot match a 30 s period.
-- **Not ruled out: host contention that held both Node processes at once.** Synchronous file writes are the most economical candidate. The runner appends to two files on every sample. The walker's travel store and evidence writer also write synchronously. CPU scheduling is another candidate. The slow flush right afterwards fits this.
-- **Not ruled out: synchronous work inside the walker** at vertex 37. The run's code at `192ad43` predates the walker stall watch, so `walker.log` has no stall lines.
-- **Unknown:** how the runner's roughly 3.8 s split between a late sleep timer, a held event loop and a slow RCON answer. Nothing recorded it.
+Synchronous writes, CPU contention, walker work and RCON delays remain plausible. The recorded waypoint order was correct. This run predates the walker stall watch.
 
 ## What changed
 
@@ -72,16 +59,11 @@ In contrast-retained, the same end sequence ran in under a second: walker stop, 
 - `tools/offline/route-field-timing.js` is a read-only report for one or more arm directories. For each long interval, it lines up the runner's split when it was recorded. It also lines up the walker's movement across and after the gap, timestamped `[loop-stall]` lines from `walker.log`, and server `Can't keep up` warnings with their implied hold windows. It prints times and distances, not positions. On this run it reproduces the timeline above and reports the runner split as not recorded.
 - Tests, serial: `test/offline.sample-timing.test.js` covers the split with a fake clock, the row cap and the write-once flush. It also catches a real 300 ms event-loop hold and checks that the report separates a late RCON answer, a held runner loop and an unrecorded split without printing positions. A new case in `test/offline.experience-route.test.js` runs a detour session with a stub server. A deliberately late RCON answer shows up in `rttMs`, each row sums to its interval, and the trace file is unchanged.
 
-The server's own lag is still visible only through its 2 s warning. Measuring it per sample would need extra RCON commands, which would change the frozen command sequence. A late `rttMs` without a long `loopMaxMs` and without a server warning therefore points to a server-thread hold under 2 s or the RCON path, and the report says so instead of choosing between them.
+Extra server queries would change the frozen command sequence. A slow RCON round trip can include server, socket and runner delays.
 
 ## Next time it happens
 
-Run `node tools/offline/route-field-timing.js <workspace>/<arm>`. The row for the late sample settles the question this run left open:
-
-- A long `loopMaxMs` with little CPU, together with a walker `[loop-stall]` line with low share, means a host hold on both processes. Look at disk and scheduling.
-- A long `loopMaxMs` with high CPU means synchronous runner work. Profile the runner.
-- A long `rttMs` with a short `loopMaxMs` means the answer itself was late. Check the server warning.
-- A late `timerLateMs` alone means the runner's process was scheduled late.
+Run `node tools/offline/route-field-timing.js <workspace>/<arm>`. Compare timer lateness and round-trip time with walker timestamps. Long loop delays with low process CPU suggest checking I/O and scheduling. High process CPU warrants profiling across threads. These observations guide diagnosis without assigning causality.
 
 This run stays incomplete. The gap is not evidence against the guided route or the travel network.
 
@@ -89,5 +71,5 @@ This run stays incomplete. The gap is not evidence against the guided route or t
 
 - **General:** stamp each part of an observation interval, not only its end. A single relative timestamp hides whether the observer, the channel or the observed system was late. The decomposition must use the same clock as the gate it explains.
 - **General:** keep the diagnostic record out of the path it measures. Collect rows in memory, cap them and write once from the cleanup path. Otherwise the diagnostic adds the very blocking I/O it is meant to find.
-- **General:** a peer's overload warning has a threshold. The absence of a warning bounds that peer's stall, so use the bound explicitly instead of treating silence as zero.
+- **General:** a peer's overload warning has a threshold. Check the reporting conditions before inferring any timing bound from silence.
 - **General:** when two clients stall together and the server does not, first suspect something on the host they share, before either program's logic.

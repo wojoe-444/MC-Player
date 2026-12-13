@@ -15,7 +15,7 @@
 // loopMax is the longest event-loop delay seen in the interval and cpu the process CPU time in it.
 // A long loopMax with little CPU points to waiting or descheduling, a long one with high CPU to
 // synchronous work. None of these identifies a cause on its own; the server log is the only
-// server-side lag record and it warns only above about 2 s.
+// server-side lag record and its silence cannot establish a duration.
 //
 // Rows stay in memory (capped) and are written once by flush(), after the probe, so recording adds no
 // file I/O to the sampling loop. flush() never throws.
@@ -31,7 +31,7 @@ function createSampleTiming({ file, sleepMs = 450, maxRows = 1500, now = () => p
   try { delay?.enable() } catch { delay = null }
   const loopMax = () => {
     try {
-      const max = delay && delay.count > 0 ? delay.max / 1e6 : 0
+      const max = delay && delay.count > 0 ? delay.max / 1e6 : null
       delay?.reset()
       return round(max)
     } catch { return null }

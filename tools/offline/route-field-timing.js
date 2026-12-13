@@ -58,15 +58,16 @@ function attribute(g, typicalMs) {
   else if (r.loopMaxMs != null && r.loopMaxMs >= excess / 2) {
     const busy = r.cpuMs != null && r.loopMaxMs > 0 ? r.cpuMs / Math.max(r.loopMaxMs, 1) : null
     runner = 'runner event loop held ' + Math.round(r.loopMaxMs) + ' ms (' +
-      (busy == null ? 'CPU not recorded' : busy >= 0.5 ? 'busy: synchronous work' : 'little CPU: waiting or descheduled') + ')'
+      (busy == null ? 'CPU not recorded' : busy >= 0.5 ? 'high process CPU' : 'low process CPU') + ')'
   } else if (r.rttMs != null && r.rttMs >= excess / 2) {
-    runner = 'RCON answer late (' + Math.round(r.rttMs) + ' ms) while the runner loop stayed free; ' +
-      (g.server.length ? 'server lag logged' : 'no server warning, so the server thread was held under about 2 s, or the delay was in the RCON listener or socket')
-  } else if (r.timerLateMs != null && r.timerLateMs >= excess / 2) runner = 'runner sleep timer fired ' + Math.round(r.timerLateMs) + ' ms late without a long loop delay'
+    runner = 'RCON answer late (' + Math.round(r.rttMs) + ' ms), ' +
+      (r.loopMaxMs == null ? 'loop delay unknown, ' : 'no large loop delay observed, ') +
+      (g.server.length ? 'server lag logged' : 'no server warning, server contribution unknown')
+  } else if (r.timerLateMs != null && r.timerLateMs >= excess / 2) runner = 'runner sleep timer fired ' + Math.round(r.timerLateMs) + ' ms late'
   else runner = 'spread across parts'
   let walker
   if (g.walker.length) walker = 'walker loop-stall logged (' + g.walker.map(s => Math.round(s.lateMs) + ' ms, share ' + s.share).join('; ') + ')'
-  else if (g.expected > 1 && g.moved < g.expected / 2 && g.replay >= (g.expected - g.moved) / 2) walker = 'walker held, then replayed (moved ' + g.moved.toFixed(1) + ' of about ' + g.expected.toFixed(1) + ' blocks, then ran ' + g.replay.toFixed(1) + ' blocks ahead)'
+  else if (g.expected > 1 && g.moved < g.expected / 2 && g.replay >= (g.expected - g.moved) / 2) walker = 'movement consistent with catch-up (moved ' + g.moved.toFixed(1) + ' of about ' + g.expected.toFixed(1) + ' blocks, then ran ' + g.replay.toFixed(1) + ' blocks ahead)'
   else if (g.expected > 1 && g.moved >= g.expected / 2) walker = 'walker kept moving'
   else walker = 'walker movement inconclusive'
   const server = g.server.length ? g.server.map(w => 'server ' + w.lagMs + ' ms behind (logged ' + w.clock + ')').join('; ') : 'no server lag warning'

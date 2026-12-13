@@ -43,7 +43,7 @@ test('each row splits its interval in loop order on the trace clock, keeps missi
   }
   assert.equal(b.timerLateMs, 2)
   assert.equal(c.rttMs, 3779)
-  assert.equal(c.loopMaxMs, 0)
+  assert.equal(c.loopMaxMs, null)
   assert.equal(tm.rows.length, 3, 'cap')
   assert.ok(tm.flush())
   assert.ok(delay.off)
@@ -111,12 +111,14 @@ test('the report separates a late RCON answer, a held runner and an unrecorded s
   const [g] = rtt.gaps
   assert.deepEqual([g.from, g.to, Math.round(g.intervalMs)], [11, 12, 4241])
   assert.match(g.runner, /^RCON answer late \(3788 ms\).*no server warning/)
-  assert.match(g.walker, /^walker held, then replayed/)
+  assert.match(g.walker, /^movement consistent with catch-up/)
   assert.equal(g.server, 'no server lag warning')
+  const partial = T.attribute({ intervalMs: 4241, timing: { rttMs: 3788, loopMaxMs: null }, walker: [], server: [] }, 455)
+  assert.match(partial.runner, /loop delay unknown.*server contribution unknown/)
   assert.equal(rtt.clock, 'runner wall stamps (timing.jsonl)')
 
   const held = T.analyze(arm(root, 'held', { timing: true, gapRow: { loopMaxMs: 3700, cpuMs: 30, rttMs: 3700 } })).gaps[0]
-  assert.match(held.runner, /^runner event loop held 3700 ms \(little CPU: waiting or descheduled\)/)
+  assert.match(held.runner, /^runner event loop held 3700 ms \(low process CPU\)/)
 
   const old = T.analyze(arm(root, 'old', { warnAt: 7.5 }))
   assert.equal(old.timing, false)
