@@ -368,7 +368,20 @@ module.exports = function plan(G, S, M, api, log) {
               firstTool = false
               if (await takePick()) continue
             }
-            if (queue.length) await take(queue.shift(), w)
+            if (!queue.length) continue
+            // Keep the ordinary tool order, but fill the kit's spare from a usable
+            // stack of the same type before a worn one consumes the last slot.
+            const next = queue.shift()
+            if (next.name.endsWith('_pickaxe') && !usablePick(next) && bag().filter(usablePick).length === 1) {
+              const spare = queue.findIndex(i => i.type === next.type && usablePick(i))
+              if (spare >= 0) {
+                const pick = queue[spare]
+                queue[spare] = next
+                await take(pick, w, true)
+                continue
+              }
+            }
+            await take(next, w)
           }
         } finally { try { c.close() } catch {} }
       }

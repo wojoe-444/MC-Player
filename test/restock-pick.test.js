@@ -167,3 +167,87 @@ test('plain travel and open order survive a denied chest, without looking ahead 
   assert.deepEqual(f.delta(), [axe])
   assert.deepEqual(f.calls, [axe])
 })
+
+test('return cycles take a usable spare without a tool-kit craft', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const stack = (name, count) => new Item(registry.itemsByName[name].id, count)
+  const supplies = [stack('cobblestone', 6), stack('stick', 6), stack('torch', 48),
+    stack('bread', 12), stack('ladder', 4), 'crafting_table', 'furnace', stack('oak_log', 16)]
+  const f = fixture([withUses(1), stone, stone, stone],
+    [...supplies, withUses(2), 'stone_sword', ...axes.slice(3), iron], undefined, false)
+  const { G, S } = f, bot = S.bot
+  Object.assign(bot, { health: 20, food: 20, time: { day: 3, timeOfDay: 3000 } })
+  G.state.home = [0, 64, 0]
+  bot.blockAt = p => ({ name: p.x === 0 ? 'red_bed' : 'chest', position: p })
+  const chest = await bot.openContainer()
+  G.state.mine = { ladder: true, entry: [0, 64, 0] }
+  G.state.seedsUntil = now + 60 * 60000
+  G.mission.optIn(true)
+  assert.ok(G.mission.begin('iron-expedition', { target: 12 }).ok)
+  const actions = []
+  S.tableNear = () => null
+  S.craft = async (name, target) => {
+    assert.equal(name, stone)
+    assert.equal(target, S.count(stone) + 1)
+    for (const [material, amount] of [['cobblestone', 3], ['stick', 2]]) {
+      const it = S.items().find(i => i.name === material)
+      bot.inventory.updateSlot(it.slot, it.count === amount ? null : stack(material, it.count - amount))
+    }
+    bot.inventory.updateSlot(bot.inventory.firstEmptySlotRange(9, 45), item(stone))
+    return true
+  }
+  for (let round = 0; round < 3; round++) {
+    // Return after cooldown and reopen the same chest with the current inventory.
+    now += 16 * 60000
+    for (let i = 0; i < 36; i++) chest.updateSlot(chest.inventoryStart + i, bot.inventory.slots[9 + i])
+    let step = G.pick()
+    assert.equal(step?.id, 'restock')
+    actions.push(step.id)
+    actions.push(await step.run())
+    assert.equal(S.count(/_pickaxe$|_sword$|_axe$|^shield$/), 9)
+    assert.equal(step.need(), false)
+    step = G.pick()
+    if (step?.id === 'tool-kit') {
+      actions.push(step.id)
+      assert.ok(await step.run())
+      step = G.pick()
+    }
+    actions.push(step?.id)
+    assert.ok(G.steps.find(s => s.id === 'iron').need())
+    assert.equal(step?.id, 'iron')
+    const picks = S.items().filter(i => i.name === stone && i.maxDurability - i.durabilityUsed >= 3)
+    assert.equal(picks.length, 1)
+    // Simulate spending the fresh stone pick and returning with six cobble.
+    bot.inventory.updateSlot(picks[0].slot, null)
+    const rubble = S.items().find(i => i.name === 'cobblestone')
+    bot.inventory.updateSlot(rubble.slot, stack('cobblestone', 6))
+  }
+  assert.deepEqual(actions, Array(3).fill(['restock', true, 'iron']).flat())
+  assert.deepEqual(f.calls, [stone, stone, stone])
+  assert.equal(S.count('cobblestone'), 6)
+  assert.equal(S.count('stick'), 6)
+  assert.equal(chest.containerItems().length, 1)
+  assert.equal(chest.slots[0].durabilityUsed, item(stone).maxDurability - 1)
+})
+
+test('spare selection keeps food and intervening tools in order through window close', async () => {
+  const f = fixture(['bread', withUses(2), axe, withUses(3)], [...axes.slice(2), iron], undefined, false)
+  assert.ok(await f.run())
+  assert.deepEqual(f.delta(), ['bread', stone, axe])
+  assert.equal(f.S.items().find(i => i.name === stone).durabilityUsed, item(stone).maxDurability - 3)
+})
+
+test('a denied spare does not displace the next axe or bypass cancellation', async () => {
+  const bag = [...axes.slice(1), iron]
+  const f = fixture([withUses(1), axe, stone], bag, it => it.name === stone)
+  assert.ok(await f.run())
+  assert.deepEqual(f.calls, [stone, axe])
+  assert.deepEqual(f.delta(), [axe])
+  const cancelled = fixture([withUses(1), axe, stone], bag, () => {
+    throw Object.assign(new Error('deadline'), { name: 'StepTimeout' })
+  })
+  await assert.rejects(cancelled.run(), { name: 'StepTimeout' })
+  assert.deepEqual(cancelled.calls, [stone])
+  assert.deepEqual(cancelled.delta(), [])
+})
