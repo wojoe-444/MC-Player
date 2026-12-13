@@ -166,3 +166,13 @@ test('recent digging cannot queue a delayed Mineflayer hotbar click across dispa
   r.bot.lastDigTime = new Date(Date.now() - 501)
   assert.equal(await S.sortHotbar(), 3)
 })
+
+test('the installed Mineflayer digging plugin records monotonic milliseconds', async t => {
+  const { r, scheduler } = observedRig(t)
+  const S = skills(t, r, scheduler)
+  r.bot.lastDigTime = performance.now()
+  assert.equal(await S.sortHotbar(), 0)
+  assert.deepEqual(r.sent, [])
+  r.bot.lastDigTime = performance.now() - 501
+  assert.equal(await S.sortHotbar(), 3)
+})

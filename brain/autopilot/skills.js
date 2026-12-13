@@ -1140,9 +1140,11 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (bot._combat && bot._combat.engaged && bot._combat.engaged()) return 0
     let moved = 0
     for (let k = 0; k < 8; k++) {
-      // Dispatch can happen during a click or its 120 ms pause. Mineflayer also waits
-      // inside clickWindow for 500 ms after digging, so don't queue a delayed swap.
-      if (surveying() || (bot.lastDigTime != null && Date.now() - bot.lastDigTime < 500)) return moved
+      // Dispatch can happen during a swap or its pause. Defer sorting for 500 ms
+      // after digging, using the digging plugin's clock (older clients used Date).
+      if (surveying()) return moved
+      const dug = bot.lastDigTime
+      if (dug != null && (dug instanceof Date ? Date.now() : performance.now()) - dug < 500) return moved
       if (k === bot.quickBarSlot) continue
       const want = LAYOUT[k](); if (!want) continue
       if (want.slot === 36 + bot.quickBarSlot) continue
