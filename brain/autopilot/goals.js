@@ -2,9 +2,12 @@
 // Steps return true (progress), false (failed, cools down) or 'explore' (nothing in sight: walk somewhere new first).
 const fs = require('fs')
 const { LOG_RE, PLANK_RE, FOOD_VALUE, RAW_MEAT, PASSIVE_FOOD, ORE_RE } = require('./skills').consts
+const FS = require('./fastscan')
 
 module.exports = function makeGoals(S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
+  const furnaceNear = (r) => FS.furnaceNear(S, r)
+  const knownTable = (r) => FS.knownTable(S, r)
   let probe
   if (process.env.OFFLINE_WOOD_PROBE === '1' && process.env.BENCH_PORT && /^campaign:/.test(process.env.BOT_WORLD_ID)) {
     try { probe = require('./wood-probe')(S, api) } catch {}
@@ -115,7 +118,7 @@ module.exports = function makeGoals(S, M, api, log) {
   // the loaded logs within 64 blocks, nearest first, that no walk has just failed to reach (S.ban on a failed walk, below)
   function logsToWalkTo() {
     let ps = []
-    try { ps = bot.findBlocks({ matching: S.blockIds(LOG_RE), maxDistance: 64, count: 60 }) } catch { return [] }
+    try { ps = FS.findBlocks(bot, { matching: S.blockIds(LOG_RE), maxDistance: 64, count: 60 }) } catch { return [] }
     const me = bot.entity.position
     return ps.filter(p => !S.banned(`b${p.x},${p.y},${p.z}`)).sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
   }
@@ -151,7 +154,7 @@ module.exports = function makeGoals(S, M, api, log) {
   function woodForTools(cost) {
     const units = S.logs() * 4 + S.planks()
     if (units < cost) return false
-    return units >= cost + 4 || S.has('crafting_table') || !!S.knownTable(48)
+    return units >= cost + 4 || S.has('crafting_table') || !!knownTable(48)
   }
 
   // the stone tools take sticks (2 for a pickaxe or axe, 1 for the sword; two planks make four) and a table, in the bag or known within 48 blocks,
@@ -160,7 +163,7 @@ module.exports = function makeGoals(S, M, api, log) {
     const units = S.logs() * 4 + S.planks()
     const sticks = S.count('stick') >= 2 ? 0 : 2
     if (units < sticks) return false
-    return units >= sticks + 4 || S.has('crafting_table') || !!S.knownTable(48)
+    return units >= sticks + 4 || S.has('crafting_table') || !!knownTable(48)
   }
 
   async function goDownMine(targetY, ores, len = 40, stopFn = null) {
@@ -214,7 +217,7 @@ module.exports = function makeGoals(S, M, api, log) {
       await S.pickup(12, 15000)
       d.done = true; G.save(); return true } },
 
-    { id: 'cook', need: () => S.rawFood() >= 2 && (S.has('furnace') || S.furnaceNear(32)) && S.fuelPlan(), cool: 120000, run: async () => {
+    { id: 'cook', need: () => S.rawFood() >= 2 && S.fuelPlan() && (S.has('furnace') || furnaceNear(32)), cool: 120000, run: async () => {
       for (const n of RAW_MEAT) { const c = S.count(n); if (c >= 1) { const got = await S.smelt(n, c); note(`cooked ${n} x${got}`) } }
       return true } },
 
@@ -249,7 +252,7 @@ module.exports = function makeGoals(S, M, api, log) {
       if (!S.items().some(i => /^(stone|iron|diamond)_sword$/.test(i.name))) ok = (await S.craft('stone_sword', 1)) && ok
       if (tier('pickaxe') >= 2) milestone('stone-pick', 'Stone tools done.')
       return ok } },
-    { id: 'furnace', need: () => !S.has('furnace') && !S.furnaceNear(48) && S.count(cobbleRe) >= 8, run: async () => (await S.craft('furnace', 1)) } ,
+    { id: 'furnace', need: () => !S.has('furnace') && S.count(cobbleRe) >= 8 && !furnaceNear(48), run: async () => (await S.craft('furnace', 1)) } ,
 
     // --- food ---
     { id: 'food', need: () => S.foodPoints() + S.rawFood() * 3 < 14 && bot.food < 17, cool: 45000, run: async () => {
@@ -345,7 +348,12 @@ module.exports = function makeGoals(S, M, api, log) {
     } catch (e) { try { G.retry.fault(e) } catch {} }
     return first
   }
-  const plainPick = (opts = {}) => {
+  const withPickScope = (fn) => {
+    if (G._pickScope) return fn()
+    G._pickScope = {}
+    try { return fn() } finally { G._pickScope = null }
+  }
+  const plainPick = (opts = {}) => withPickScope(() => {
     const { brief, eligible, held } = pickCtx(opts)
     G.briefJump = null
     let first = null
@@ -365,9 +373,9 @@ module.exports = function makeGoals(S, M, api, log) {
     if (G.briefPick !== jump.id) { G.briefPick = jump.id; note(`brief: ${jump.id} first (${jump.id === 'whimsy' ? 'free time' : 'focus'}), ahead of ${first.id}`) }
     G.briefJump = jump.id
     return jump
-  }
+  })
   G.pickPlain = plainPick
-  G.pick = () => {
+  G.pick = () => withPickScope(() => {
     const first = plainPick()
     const mi = G.mission
     if (!mi) return first
@@ -379,7 +387,7 @@ module.exports = function makeGoals(S, M, api, log) {
       mi.faults = 0
       return out && !allowed(out.id) ? first : out
     } catch (e) { try { mi.fault(e) } catch {} return first }
-  }
+  })
   // the step ids this bot's role may run: what a brief is allowed to name
   G.stepIds = () => steps.filter(s => G.role !== 'assistant' || (G.roleSteps || ASSISTANT_STEPS).has(s.id)).map(s => s.id)
 

@@ -16,6 +16,7 @@
 // Nothing here decides WHEN: the think-brain picks the skill (tree_farm in autopilot/think.js) and the idle routine calls tend + harvest.
 // Every placement and every dig goes through a clear ray from the eye (engine.see); torches through brain/lighting/torches.js.
 const { Vec3 } = require('vec3')
+const FS = require('../autopilot/fastscan')
 
 const DEFAULTS = {
   cols: 4, rows: 3, species: 'birch', speciesFallback: ['birch', 'oak', 'spruce', 'acacia', 'jungle'], mode: 'surface',
@@ -108,7 +109,7 @@ module.exports = function createFarm({ bot, say, goals, config: C, state: S, sav
   function leafCandidates(f) {
     const o = F(), id = bot.registry.blocksByName[`${f.species}_leaves`]
     if (!id) return []
-    const pts = bot.findBlocks({ point: bot.entity.position, matching: [id.id], maxDistance: o.leafRadius, count: 600 })
+    const pts = FS.findBlocks(bot, { point: bot.entity.position, matching: [id.id], maxDistance: o.leafRadius, count: 600 })
     const me = bot.entity.position
     const live = []
     for (const p of pts) {

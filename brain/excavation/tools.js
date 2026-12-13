@@ -1,4 +1,5 @@
 // Pickaxe handling for the excavation: pick the fastest tool for a block, craft stone pickaxes when they wear out.
+const FS = require('../autopilot/fastscan')
 module.exports = function makeTools({ bot, goals, mover, limits, craft = null, getCrafting = null, say = () => {}, log = () => {} }) {
   const have = (pred) => bot.inventory.items().filter(pred).reduce((s, i) => s + i.count, 0)
   const durLeft = (it) => { const max = bot.registry.items[it.type].maxDurability; return max ? max - (it.durabilityUsed || 0) : 999 }
@@ -82,7 +83,7 @@ module.exports = function makeTools({ bot, goals, mover, limits, craft = null, g
     if (await craftVia(ctx, 'craft stone pickaxe 4', () => pickaxeUses() >= limits.minPickaxeUses, 'pickaxes')) return { ok: true }
     if (want < 1) return { ok: false, reason: 'My pickaxes are worn out and I am out of materials for more (need cobblestone plus planks or sticks).' }
     const tableId = bot.registry.blocksByName.crafting_table.id
-    const table = bot.findBlock({ matching: tableId, maxDistance: 96 })
+    const table = FS.findBlock(bot, { matching: tableId, maxDistance: 96 })
     if (!table) return { ok: false, reason: 'My pickaxes are nearly worn out and I cannot find a crafting table within 96 blocks to make more.' }
     const r = await mover.goto(ctx, new goals.GoalNear(table.position.x, table.position.y, table.position.z, 2), 'the crafting table', 60000)
     if (!r.ok) return { ok: false, reason: `Could not reach a crafting table to make more pickaxes (${r.err}).` }

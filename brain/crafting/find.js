@@ -6,6 +6,7 @@
 const fs = require('fs')
 const { resolve, pretty } = require('./names')
 const { dimOf } = require('../util')
+const FS = require('../autopilot/fastscan')
 
 const r1 = (n) => Math.round(n)
 const fmtPos = (p) => `${p.x},${p.y},${p.z}`
@@ -51,7 +52,7 @@ module.exports = function createFinder({ api, chests, config, outFile }) {
       const ids = blockList.map(n => reg.blocksByName[n] && reg.blocksByName[n].id).filter(x => x != null)
       if (ids.length) {
         const cap = config.findBlockCount || 600
-        const pts = bot.findBlocks({ matching: ids, maxDistance: config.findRadius || 128, count: cap }) || []
+        const pts = FS.findBlocks(bot, { matching: ids, maxDistance: config.findRadius || 128, count: cap }) || []
         capped = pts.length >= cap
         blocksTotal = pts.length
         pts.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))

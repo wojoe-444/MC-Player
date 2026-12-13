@@ -17,6 +17,7 @@
 const fs = require('fs')
 const P = require('../lightup/plan')
 const makeWorld = require('../lightup/world')
+const FS = require('./fastscan')
 
 const DEFAULTS = { r: 48, dy: 40, maxTorches: 20, ms: 8 * 60000, minHealth: 14, abortHealth: 9, spotMs: 30000, passes: 3, minTorches: 3 }
 
@@ -61,7 +62,13 @@ module.exports = function lightup(G, S, M, api, log) {
     const dark = sc.cells.filter(c => reach.has(key(c[0], c[1], c[2])))
     const sealed = sc.cells.length - dark.length
     let torches = []
-    try { torches = bot.findBlocks({ matching: (b) => b && /^(torch|wall_torch)$/.test(b.name), point: Cv, maxDistance: o.r + 15, count: 4000 }).map(t => [t.x, t.y, t.z]) } catch { /* none */ }
+    try {
+      const torchIds = FS.blockIds(bot, /^(torch|wall_torch)$/)
+      const opts = torchIds.length
+        ? { matching: torchIds, point: Cv, maxDistance: o.r + 15, count: 4000 }
+        : { matching: (b) => b && /^(torch|wall_torch)$/.test(b.name), point: Cv, maxDistance: o.r + 15, count: 4000 }
+      torches = FS.findBlocks(bot, opts).map(t => [t.x, t.y, t.z])
+    } catch { /* none */ }
     const prefer = (c) => Math.hypot(c[0] - start[0], c[1] - start[1], c[2] - start[2]) / 500
     const pl = await P.plan(w, dark, { torches, max: o.maxTorches, keepDark: zones.keepDark, prefer, tick })
     return { centre, cfg, w, dark, sealed, sky: sc.sky, excluded: sc.excluded, plan: pl, torches: torches.length, start, route: P.route(pl.torches, start), reach }

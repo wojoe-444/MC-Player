@@ -14,6 +14,7 @@ const fs = require('fs')
 const path = require('path')
 const L = require('./lib')
 const { Vec3 } = require('vec3')
+const FS = require('../autopilot/fastscan')
 
 const SCAN_MS = 2 * 60000, REPORT_AFTER_MS = 5 * 60000, REMIND_MS = 3 * 3600000, RADIUS = 48, FIRST_SCAN_MS = 45000, MAX_CELLS = 6000
 
@@ -27,11 +28,33 @@ module.exports = function register(api) {
   const firstSeen = new Map(), reported = new Map()                  // cluster id -> first time seen, last time reported to the journal
   let timer = null, first = null, last = { at: 0, scaffold: [], trees: [], err: null }
 
-  const read = (x, y, z) => { try { const b = bot.blockAt(new Vec3(x, y, z), false); return b ? b.name : null } catch { return null } }
+  const fallbackRead = (x, y, z) => { try { const b = bot.blockAt(new Vec3(x, y, z), false); return b ? b.name : null } catch { return null } }
+  function makeReader () {
+    if (!FS.canFastScan(bot) || !bot.registry || !bot.registry.blocksByStateId) return fallbackRead
+    const byState = bot.registry.blocksByStateId
+    const world = bot.world
+    const colCache = new Map()
+    const scratch = new Vec3(0, 0, 0)
+    return (x, y, z) => {
+      const cx = x >> 4, cz = z >> 4
+      const ck = cx * 65536 + cz
+      let col = colCache.get(ck)
+      if (col === undefined) {
+        col = world.getColumn(cx, cz) || null
+        colCache.set(ck, col)
+      }
+      if (!col) return null
+      scratch.x = x & 15; scratch.y = y; scratch.z = z & 15
+      const sid = col.getBlockStateId(scratch)
+      const b = byState[sid]
+      return b ? b.name : null
+    }
+  }
+  const LOG_SPECIES = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'cherry', 'pale_oak']
   function seedLogs(center) {
     const reg = bot.registry && bot.registry.blocksByName; if (!reg || typeof bot.findBlocks !== 'function') return []
-    const ids = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'cherry', 'pale_oak'].map(n => reg[n + '_log'] && reg[n + '_log'].id).filter(v => v != null)
-    try { return bot.findBlocks({ point: center, matching: ids, maxDistance: RADIUS, count: 1500 }).map(p => ({ x: p.x, y: p.y, z: p.z })) } catch { return [] }
+    const ids = LOG_SPECIES.map(n => reg[n + '_log'] && reg[n + '_log'].id).filter(v => v != null)
+    try { return FS.findBlocks(bot, { point: center, matching: ids, maxDistance: RADIUS, count: 1500 }).map(p => ({ x: p.x, y: p.y, z: p.z })) } catch { return [] }
   }
 
   // where to look: around the bot, and around home when that is elsewhere (the pillars are at the base, the bot is often down the mine or out exploring)
@@ -59,6 +82,7 @@ module.exports = function register(api) {
   function scan() {
     const t = now(), me = bot.entity && bot.entity.position
     if (!me || !bot.blockAt) return last
+    const read = makeReader()
     const led = bot._ledger
     let sc = [], tr = [], err = null, diag = { centres: 0, reasons: {}, candidates: 0, logSeeds: 0, dug: 0 }
     const cs = centres(me); diag.centres = cs.length
