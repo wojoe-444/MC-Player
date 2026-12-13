@@ -1,17 +1,21 @@
 # Pending pathfinder edits after a stop
 
-The idle iron recovery experiment stays on hold. On main 6473403 the installed mineflayer-pathfinder 2.4.5 still calls dig or placeBlock after nav.stop when equipment selection completes late. The controls in #666 cover manual Reach actions. The failing callbacks here belong to the library planner.
+The idle iron recovery experiment stays on hold. The installed mineflayer-pathfinder 2.4.5 still calls dig or placeBlock after nav.stop when equipment selection completes late. The controls in #666 cover manual Reach actions. The failing callbacks here belong to the library planner.
 
-Run `node --test test/nav.plan-cancel.test.js`. The installed cases characterize the current defect. After a library fix, change their expected sequences to exclude the edit. The test records requests using a simulated bot and never sends a packet. It cannot show whether a server would accept the request.
+Run `node --test --test-concurrency=1 test/nav.plan-cancel.test.js test/nav.movement.test.js test/nav.reach.test.js` with the existing dependencies. The installed cancellation cases deliberately expect late requests until the upstream fix lands. The simulated bot sends no packets.
 
-## Why cancellation misses the edit
+## Offline prototype
 
-The pathfinder queues digging after an equipment promise even when equipment selection rejects. During reset, stopDigging can only interrupt an action that has begun. Placement also continues in a promise callback and uses mutable placement state. A new walk can be using that state by the time the earlier callback runs.
+The #669 cases now load a static copy of the package entry point from `test/fixtures/pathfinder-2.4.5/index.js` through the simulation's injection hook. The adjacent LICENSE is the original MIT notice, Copyright (c) 2020 Karang. No production loader selects the fixture. Its package-relative require reuses the installed lib modules and dependencies. The fixture checks version 2.4.5 and raw upstream index.js SHA-256 `bfb62da3111470fa3f515ed89a95bc5018843d89b883ebafa97410d2f14d4fae` before injection.
 
-## Isolated experiment
+Stock queues a dig even after equip rejection. Stopping a dig cannot interrupt one still waiting for equipment. Stock placement callbacks also read mutable placement state and release shared locks. A replacement walk can own that state by the time a callback runs.
 
-The test loads a separate copy of the installed source in memory and gives each pending equipment operation an identity. A path reset discards both identities and clears the pending dig flag before the normal reset logic. An obsolete callback exits before dispatch or touching the current placement lock. The installed files and production module cache stay untouched.
+Each dig, placement or gate activation gets a fresh object. Reset and internal stop retire the objects before interrupting an active dig. Promise handlers check ownership before dispatch, error recovery, control changes and cleanup. Untagged digging events no longer clear flags or remove other listeners. Placement retains the equip lock through dispatch and completion. Current dig equip rejection retains the stock fallback. Current scaffold equip rejection resets the path instead of stranding the lock. Successful gate use ends that action and resumes waypoint processing, which originally stopped at the gate. Without centering the remaining waypoints the simulated bot stopped one block short. The gate test models an open state visible before the activation promise resolves. Delayed server updates remain untested.
 
-For each of digging and bridging, the installed version requests an edit after cancellation. The experimental version emits no such request, allows uninterrupted work, and lets a new request use the same item. The replacement test restores the starting pose so both walks approach the same site. Releasing the older equipment promise while the new one is pending must produce zero requests. Releasing the new promise must produce exactly one.
+The Navigator cases stop during equip. Raw planner cases detach Navigator to keep movement settings fixed across replacements. They pause equip and edit promises separately, reuse the same item, vary release order across three attempts, and check stale success and failure while another attempt owns the path. Flat walking, mining and bridging compare stock and candidate using real planner and physics code with simulated inventory and block changes.
 
-This validates a potential upstream change only. Never load the experimental source transform in the bot. It does not cancel equipment interactions already underway, stop an already dispatched edit, handle every failure of the placement lock or enforce a wall-clock deadline before a path reset. Production adoption requires a reviewed library change and tests for those boundaries.
+## Scope and maintenance
+
+This tests requests and planner state only. Reset cannot undo an equip or edit already sent, prevent resulting world updates, guarantee server acceptance or enforce a deadline before reset. The public graceful stop still waits for a path boundary. Gate tests opt into the normally disabled useOne branch. They do not cover every door or server interaction. Keep idle recovery on hold.
+
+The copied entry point will miss upstream fixes. The pin covers the entry bytes and package version only, not individual lib files. On upgrade, compare the old stock entry with the fixture, review the new entry, internal APIs and license, reapply only necessary changes to a fresh copy, update the pin and rerun serial comparisons. Prefer retiring the copy once stock passes the cancellation cases. Production use requires a separate review.
