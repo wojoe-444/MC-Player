@@ -120,22 +120,42 @@ async function work({ bot, job, scope, guard, spare, toolSpare, file, started, b
   const initial = survey()
   if (cut && !started && age(initial.cell) >= 0 && age(initial.cell) < 7) return null
   let before
+  function persist() {
+    fs.writeFileSync(file + '.tmp', JSON.stringify(before))
+    fs.renameSync(file + '.tmp', file)
+  }
+  // A late drop may increase the bag while the approved cell is still empty.
+  // Never reset the baseline after placement or excuse a missing seed.
+  const replant = kind === 'replant'
+  function refreshEmpty({ cell }) {
+    if (replant && cell.name === 'air' && amount() > before.count) {
+      before.count = amount()
+      persist()
+    }
+  }
   if (started) {
     before = JSON.parse(fs.readFileSync(file, 'utf8'))
     check(before.kind === kind && Number.isSafeInteger(before.count) && before.count >= 0, 'invalid field baseline')
   } else {
     ready(initial)
     before = { kind, count: amount() }
-    fs.writeFileSync(file + '.tmp', JSON.stringify(before))
-    fs.renameSync(file + '.tmp', file)
+    persist()
     begin()
   }
+  let spent = false
   const observed = ({ cell, support }) => {
     if (till) return cell.name === 'air' && support.name === 'farmland'
     if (cut) return cell.name === 'air' && amount() === before.count + 1
+    if (replant && age(cell) >= 0 && (spent || before.spent === true)) return true
     return (roof ? cell.name === 'glass' : age(cell) >= 0) && amount() === before.count - 1
   }
+  async function confirm() {
+    for (let i = 0; i < 10 && !observed(survey()); i++) await bot.waitForTicks(2)
+    check(observed(survey()), 'field result unconfirmed')
+  }
   if (!observed(initial)) {
+    check(!replant || before.spent !== true, 'confirmed replant missing')
+    refreshEmpty(initial)
     check(amount() === before.count, 'field inventory changed')
     if (cut) {
       // An interrupted cut can leave drops on the ground. Never dig again
@@ -154,12 +174,27 @@ async function work({ bot, job, scope, guard, spare, toolSpare, file, started, b
       await bot.equip(stack, 'hand')
       const live = survey()
       ready(live)
+      refreshEmpty(live)
       check(bot.heldItem?.name === stack.name && amount() === before.count && (!till || toolSpare(stack.name)), 'field equipment changed')
       if (till) await bot.activateBlock(live.support, up, new Vec3(.5, 1, .5))
-      else await bot.placeBlock(live.support, roof ? north : up)
+      else if (replant && bot.inventory.on && Number.isInteger(bot.quickBarSlot)) {
+        // A later pickup can mask the debit in the final bag. Observe the
+        // equipped slot only, from placement until the confirmation deadline.
+        const slot = bot.QUICK_BAR_START + bot.quickBarSlot
+        const debit = (at, old, next) => {
+          if (at === slot && old?.name === item && (next == null || next.name === item) &&
+              old.count === (next?.count ?? 0) + 1) spent = true
+        }
+        bot.inventory.on('updateSlot', debit)
+        try {
+          await bot.placeBlock(live.support, up)
+          await confirm()
+          if (spent) { before.spent = true; persist() }
+          return evidence(job)
+        } finally { bot.inventory.removeListener('updateSlot', debit) }
+      } else await bot.placeBlock(live.support, roof ? north : up)
     }
-    for (let i = 0; i < 10 && !observed(survey()); i++) await bot.waitForTicks(2)
-    check(observed(survey()), 'field result unconfirmed')
+    await confirm()
   }
   return evidence(job)
 }
