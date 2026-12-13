@@ -64,10 +64,18 @@ test('one sealed cell below an unlit daytime grid', async t => {
     sim.fill(-1, 55, -1, 1, 57, 1, 'stone')
     sim.fill(0, 56, 0, 0, 57, 0, 'air')
   }, [0.5, 56, 0.5])
+  // A fresh getNeighbors probe can replace a search without saving an expansion.
+  const pf = r.bot.pathfinder, mv = pf.movements
+  const search = pf.getPathFromTo, neighbors = mv.getNeighbors
+  let searches = 0, expansions = 0
+  pf.getPathFromTo = function (...args) { searches++; return search.apply(this, args) }
+  mv.getNeighbors = function (...args) { expansions++; return neighbors.apply(this, args) }
+  const start = process.hrtime.bigint()
   assert.equal(await r.run(), false)
+  const wallMs = Math.round(Number(process.hrtime.bigint() - start) / 1e6)
   const sites = new Set(r.walks.map(({ goal: g }) => [g.x, g.y, g.z].join(',')))
   const failures = r.sim.events.filter(e => e.ev === 'path_update' && e.status === 'noPath')
-  t.diagnostic(JSON.stringify({ sites: sites.size, calls: r.calls.length, noPath: failures.length, ...r.state.lightGrid }))
+  t.diagnostic(JSON.stringify({ sites: sites.size, calls: r.calls.length, searches, expansions, wallMs, noPath: failures.length, ...r.state.lightGrid }))
   assert.ok(sites.size >= 60)
   assert.equal(sites.size, r.walks.length)
   assert.equal(sites.size, r.state.lightGrid.missing)
@@ -76,6 +84,32 @@ test('one sealed cell below an unlit daytime grid', async t => {
   assert.ok(failures.every(e => e.len === 0))
   for (const walk of r.walks) assert.deepEqual(walk.end, [0, 56, 0])
   assert.deepEqual(r.log, { dug: [], placed: [] })
+})
+
+test('a sealed start can open before the next light-home site', async t => {
+  const r = await lighting(t, sim => {
+    for (const x of [-8, 32]) sim.set(x, 63, 2, 'stone')
+    sim.fill(-1, 55, 5, 1, 58, 7, 'stone')
+    sim.fill(0, 56, 6, 0, 57, 6, 'air')
+  }, [0.5, 56, 6.5])
+  const { sim, bot, S, walks } = r
+  const goto = S.goto
+  S.goto = async (goal, opts) => {
+    if (walks.length === 1) {
+      assert.equal(walks[0].result.err, 'no path')
+      assert.deepEqual(walks[0].end, [0, 56, 6])
+      sim.fill(1, 56, 6, 1, 57, 6, 'air')
+      sim.floor(2, 6, 9, 6, 55)
+      for (let x = 10; x <= 17; x++) sim.set(x, 46 + x, 6, 'stone')
+      sim.floor(18, 2, 32, 6, 63)
+      bot.emit('chunkColumnLoad', new Vec3(16, 0, 0))
+    }
+    return goto(goal, opts)
+  }
+  assert.equal(await r.run(), true)
+  assert.deepEqual(walks.map(w => w.goal.x), [-8, 32])
+  assert.deepEqual(Object.keys(r.state.lightStuck), ['-8,64,2'])
+  assert.deepEqual(r.log, { dug: [], placed: ['torch@32,64,2'] })
 })
 
 test('an empty noPath for all remaining sites hides useful partial movement', async t => {
