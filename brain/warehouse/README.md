@@ -51,5 +51,16 @@ even an adjacent one), `S.fetch` (private chests and reserved reset or junk ches
   before A's take. Each gets only what the other did not reserve or take. Also covered: a verified short withdrawal, a refused fetch,
   a full consumer chest (returned), cancellation and release, interruption after the withdrawal and during the delivery, lost items,
   expiry and pruning, and an unreadable book. Disabling either book rule fails the competing-consumer tests.
+- **Executable evidence on physics**: `test/warehouse.chamber-physics.test.js`, offline and serial. The unchanged `runRestock` and
+  charcoal io drive the production navigator, mineflayer-pathfinder and prismarine-physics through a 21 by 11 stone chamber whose
+  pillar leaves one 3-wide gap. The bot walks through the gap three times (to read the consumer chest, to the warehouse chest 18 blocks
+  away, back to deliver) and delivers 12 bread above
+  a reserve of 8 (4 -> 16, warehouse 40 -> 28). A second run closes the gap while the bot carries the bread: the delivery walk finds
+  no path and the bread goes back to its source chest, booked as returned. The chest model opens only within 4.5 blocks of the eye
+  and with a clear ray, otherwise the window never opens. Nothing is dug or placed, every walk is non-escalating, and every tick's
+  move is physics (under 0.35 blocks) or the pathfinder's own end-of-walk recentre (`fullStop`, at most 0.5 blocks per axis, at most
+  one per walk). Narrowing the modelled reach or removing the give-back fails the tests.
+- **Mocked in that lab**: the chest window (`openContainer`, withdraw, deposit, one tick each), the inventory, timers and the clock
+  (virtual time), the bag's free slots (20), a single bot, stone and air only. No server, so no server movement checks or lag.
 - **Remaining certification**: never run on a server. Needs a played run with two bots on observed (not supplied) warehouse stock,
-  real chest reads and walking, and a check that the lock holds across two real bot processes.
+  real chest windows, and a check that the lock holds across two real bot processes during real walks.
