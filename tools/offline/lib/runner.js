@@ -135,6 +135,7 @@ async function runScenario(o) {
     ...(many ? { agents: A.map(a => ({ id: a.id, username: a.username })) } : {}),
     ...(camp ? { campaign: { name: camp.name, id: camp.id, epoch: camp.epoch, segment: camp.index, resumesFrom: camp.from } } : {}) }
   if (freshProbe && require('./baseline-canaries').eligible(o)) base.guardChecks = []
+  const recorder = base.guardChecks && require('./play-timing')
   if (manifest) fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   let srv = null, sup = null, aborted = null
   const offsets = Object.fromEntries(A.map(a => [a.id, []]))
@@ -340,39 +341,54 @@ async function runScenario(o) {
     log(`  ${sc.name}: ${many ? A.length + ' bots' : 'bot'} in, clock started (${minutes} min)`)
     const since = field && field.now()
     const survey = field && field.monitor(field.arm, boardDir, { agents: A, worldId, since, until: since + minutes * 60e6 })
+    let seconds
     let lastGuard = Date.now()
-    while (Date.now() < end) {
-      if (field?.arm === 'changed' && !survey.changes.length) {
-        for (let i = 0; i < 6 && Date.now() < end; i++) {
-          await sleep(500)
-          if (Date.now() < end) await survey.tick(c)
+    const timing = recorder?.start(guardMs)
+    try {
+      while (Date.now() < end) {
+        if (field?.arm === 'changed' && !survey.changes.length) {
+          for (let i = 0; i < 6 && Date.now() < end; i++) {
+            await sleep(500)
+            if (Date.now() < end) await survey.tick(c)
+          }
+        } else {
+          const delay = trial ? 750 : 3000
+          const wake = timing?.sleep(delay)
+          await sleep(delay)
+          wake?.()
         }
-      } else await sleep(trial ? 750 : 3000)
-      const t = (Date.now() - t0) / 1000
-      for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
-      for (const a of A) {
-        let row = null; try { row = await sampleOnce(rc, a.username) } catch (e) { if (/closed/.test(e.message)) throw e }
-        samplesBy[a.id].push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
-      }
-      if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) {
-        lastGuard = Date.now()
-        const w = base.guardChecks ? measuredWorldUp(bedDir, base.guardChecks, lastGuard) : worldUp({ bedDir })
-        if (w.up) {
-          const reason = base.guardChecks?.at(-1).outcome === 'up' ? 'live activity detected' : w.reasons.join('; ')
-          aborted = `Walter's world came up: ${reason}`
-          break
+        const t = (Date.now() - t0) / 1000
+        for (const h of after.filter(a => a.atSec <= t)) { for (const cmd of h.cmds) await c(cmd); after.splice(after.indexOf(h), 1) }
+        for (const a of A) {
+          const sample = timing?.sample(rc)
+          let row = null
+          try { row = await sampleOnce(sample || rc, a.username) }
+          catch (e) { if (/closed/.test(e.message)) throw e }
+          finally { sample?.finish() }
+          samplesBy[a.id].push({ t: +t.toFixed(1), ...(row || { pos: null, inv: {}, deaths: null }) })
         }
+        if (!o.ignoreWorld && Date.now() - lastGuard > guardMs) {
+          lastGuard = Date.now()
+          const w = timing ? timing.guard(() => measuredWorldUp(bedDir, base.guardChecks, lastGuard)) : worldUp({ bedDir })
+          if (w.up) {
+            const reason = base.guardChecks?.at(-1).outcome === 'up' ? 'live activity detected' : w.reasons.join('; ')
+            aborted = `Walter's world came up: ${reason}`
+            break
+          }
+        }
+        if (camp && !aborted) { const why = camp.stopRequested(); if (why) { stopReason = why; log(`  ${sc.name}: orderly stop (${why}); the checkpoint is next`); break } }
+        if (trial) {
+          if (Date.now() >= end) break
+          await monitor.sample(c, samplesBy.ozo.at(-1), Date.now() - t0, checkpoint())
+          if (monitor.data.completedMs) break
+        }
+        for (const ev of (timing ? timing.tick(sup) : sup.tick())) lifecycle.push({ ...ev, t: +((ev.at - t0) / 1000).toFixed(1) })        // a bot that exited starts again; a requested restart touches only the bot it names
+        if (sup.allGone()) break
       }
-      if (camp && !aborted) { const why = camp.stopRequested(); if (why) { stopReason = why; log(`  ${sc.name}: orderly stop (${why}); the checkpoint is next`); break } }
-      if (trial) {
-        if (Date.now() >= end) break
-        await monitor.sample(c, samplesBy.ozo.at(-1), Date.now() - t0, checkpoint())
-        if (monitor.data.completedMs) break
-      }
-      for (const ev of sup.tick()) lifecycle.push({ ...ev, t: +((ev.at - t0) / 1000).toFixed(1) })        // a bot that exited starts again; a requested restart touches only the bot it names
-      if (sup.allGone()) break
+      seconds = (Date.now() - t0) / 1000
+    } finally {
+      if (timing) base.playTiming = timing.stop()
     }
-    const seconds = (Date.now() - t0) / 1000
     const probes = {}
     if (!aborted) for (const p of (sc.probes ? sc.probes() : [])) probes[p.id] = await rc.cmd(p.cmd).catch(e => 'error ' + e.message)
     sup.stopAll()                                                                       // every bot this run started, and only those

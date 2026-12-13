@@ -12,7 +12,7 @@ function fragment(from, until) {
 }
 const sample = fragment('async function sampleOnce', 'async function waitLoaded')
 const measure = fragment('function measuredWorldUp', 'async function runScenario')
-const loop = fragment('let lastGuard = Date.now()', 'const seconds = (Date.now() - t0)')
+const loop = fragment('let seconds', 'const probes = {}')
 
 // Proposal for one outstanding sample. Keep the ordinary post-sample
 // check. Both paths use the same last start and strict due predicate.
@@ -65,7 +65,7 @@ function virtualClock() {
   }
 }
 
-async function replay({ delay = 0, block = false, watch = false, cost = 300, second = 'clear' } = {}) {
+async function replay({ delay = 0, block = false, watch = false, cost = 300, second = 'clear', diagnostic = true, tickCost = 0 } = {}) {
   const clock = virtualClock()
   const checks = [], commands = [], samples = []
   const sleep = ms => new Promise(resolve => clock.schedule(resolve, ms))
@@ -89,13 +89,16 @@ async function replay({ delay = 0, block = false, watch = false, cost = 300, sec
       return { up: result === 'up' }
     }
   }
+  const base = diagnostic ? { guardChecks: checks } : {}
   const context = {
+    recorder: diagnostic ? { start: period => require('../tools/offline/lib/play-timing').start(
+      period, context.process.hrtime.bigint, clock.schedule, clock.cancel) } : null,
     Date: clock, process: { hrtime: { bigint: () => BigInt(clock.now()) * 1000000n } },
-    G, base: { guardChecks: checks }, guardMs: 30000, bedDir: null, o: {},
+    G, base, worldUp: G.worldUp, guardMs: 30000, bedDir: null, o: {},
     BSc: { parseNums: JSON.parse, parseInventory: () => ({}) },
     t0: 0, end: 66000, field: null, trial: null, camp: null, after: [],
     A: [{ id: 'a', username: 'fixture' }], samplesBy: { a: samples },
-    sup: { tick: () => [], allGone: () => false }, sleep, rc, watchedSample
+    sup: { tick: () => { clock.block(tickCost); return [] }, allGone: () => false }, sleep, rc, watchedSample
   }
   // Only the candidate wraps the sample await. Keep exceptions outside
   // the runner's sample error handler so a failed guard cannot be swallowed.
@@ -113,7 +116,7 @@ async function replay({ delay = 0, block = false, watch = false, cost = 300, sec
       }, guardMs)
     if (aborted) break play
   `
-  const original = fragment('let row = null; try { row = await sampleOnce', 'samplesBy[a.id].push')
+  const original = fragment('const sample = timing?.sample(rc)', 'samplesBy[a.id].push')
   if (!loop.includes(original)) throw Error('sample moved outside play loop')
   const body = watch ? loop.replace(original, candidate).replace('while (Date.now() < end)', 'play: while (Date.now() < end)') : loop
   const run = vm.runInNewContext(`(async () => {
@@ -126,6 +129,6 @@ async function replay({ delay = 0, block = false, watch = false, cost = 300, sec
   })`, context)
   const result = run().catch(error => ({ error: error.message, finished: clock.now() }))
   await clock.drain()
-  return { ...await result, checks, commands, samples }
+  return { ...await result, checks, commands, samples, timing: base.playTiming }
 }
 module.exports = { replay }
