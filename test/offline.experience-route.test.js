@@ -358,3 +358,134 @@ test('a real pause between samples still fails the proximity coverage audit', as
   assert.ok(samples[1].t - samples[0].t > 3)
   assert.throws(() => protocol.timing(dir, result.trace), /sample order or gap/)
 })
+
+for (const late of ['resolve', 'reject']) {
+  test('trace timeout ignores late ' + late + ' and skips queued writes', async t => {
+    const pending = Promise.withResolvers()
+    const append = t.mock.method(asyncFs, 'appendFile', () => pending.promise)
+    const abort = t.mock.fn()
+    const writer = createDetourTrace('unused', abort)
+    writer.append(1)
+    writer.append(2)
+    await assert.rejects(writer.close(15), /timed out.*incomplete evidence/)
+    pending[late](new Error('late failure'))
+    await new Promise(resolve => setImmediate(resolve))
+    await assert.rejects(writer.close(), /timed out/)
+    assert.equal(append.mock.callCount(), 1)
+    assert.equal(abort.mock.callCount(), 0)
+  })
+}
+
+// Drive production play and cleanup with in-process child handles and two clocks.
+async function trainingSession(t, { gap = 2900, drift = 0, stuck = false, fail = false } = {}) {
+  const ctx = fixture(t), dir = path.join(ctx.root, 'training')
+  let now = 0, wallOffset = 0, pos = W.A, action, survey, remaining, positions = 0
+  let verified, stopped = false, disconnected = false
+  const sent = [], held = Promise.withResolvers()
+  let writing = false
+  interceptTrace(t, e => {
+    if (e.kind === 'ready') {
+      writing = true
+      return held.promise
+    }
+  })
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(Date, 'now', () => 1700000000000 + now + wallOffset)
+  function child() {
+    const c = new EventEmitter()
+    c.pid = 1
+    c.kill = () => {
+      if (c.signalCode || c.exitCode != null) return
+      c.signalCode = 'SIGKILL'
+      queueMicrotask(() => c.emit('close'))
+    }
+    return c
+  }
+  const walker = child(), server = child()
+  const emit = event => walker.emit('message', event)
+  t.mock.method(cp, 'fork', (_, args, options) => {
+    survey = JSON.parse(options.env.OFFLINE_SURVEY)
+    queueMicrotask(() => emit({ kind: 'ready', world: ctx.worldId, player: ctx.player, routes: {}, obstacles: {}, segments: [] }))
+    return walker
+  })
+  walker.send = message => {
+    sent.push(message)
+    if (message !== 'ack') {
+      action = message
+      if (action === 'encounter') {
+        emit({ kind: 'decision', prior: 0, hits: 1, plain: 'blocked', stats: { notRecurring: 1 } })
+        return
+      }
+      remaining = action === 'train' ? [...survey] : [...survey.slice(0, -1).reverse(), W.A]
+    }
+    if (remaining.length) {
+      pos = remaining.shift()
+      emit({ kind: 'survey', ok: true, target: pos })
+    } else emit({ kind: 'done', action, ok: true, verified: ['round-trip'] })
+  }
+  t.mock.method(require('../tools/bench/lib/server'), 'sleep', async ms => {
+    now += ms
+    if (action === 'encounter') emit({ kind: 'done', action, ok: false })
+  })
+  const run = E.session({ ...ctx, detour: true, deadline: 60000 }, dir, null, {
+    traceDrainMs: stuck ? 20 : undefined,
+    preflight: async () => ({ ok: true }), worldUp: () => ({ up: false }),
+    verify() {
+      verified = fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8')
+      return ctx.build.digest
+    },
+    async launch(o) {
+      o.onChild(server)
+      const rcon = { close() { disconnected = true }, async cmd(c) {
+        if (c === 'save-all flush') return 'Saved the game'
+        if (c === 'stop') {
+          server.exitCode = 0
+          server.emit('close')
+          return 'Stopping the server'
+        }
+        if (c.endsWith(' Inventory')) return '[{id: "minecraft:bread", count: 8}]'
+        if (c.endsWith(' Pos')) {
+          positions++
+          now += positions === 3 ? gap - 450 : 10
+          if (positions === 3) wallOffset = drift
+          if (positions === 5) {
+            assert.ok(writing && sent.includes('ack'))
+            if (fail) throw new Error('position failed')
+            if (!stuck) held.resolve()
+          }
+          return '[' + (pos.x + 0.5) + 'd, 64.0d, ' + (pos.z + 0.5) + 'd]'
+        }
+        return 'Test passed'
+      } }
+      return { rcon, log: () => '[Server thread/INFO]: Stopping server\nSaving players\nSaving worlds\nThreadedAnvilChunkStorage: All dimensions are saved',
+        async stop() { stopped = true } }
+    }
+  })
+  if (stuck) {
+    await assert.rejects(run, fail ? /position failed.*timed out.*incomplete evidence/ : /timed out.*incomplete evidence/)
+    assert.equal(verified, undefined)
+    assert.ok(stopped && disconnected && walker.signalCode && server.signalCode)
+    assert.ok(!fs.existsSync(path.join(dir, 'bot/node_modules')))
+    return
+  }
+  const { trace } = await run
+  const acks = survey.map(() => 'ack')
+  assert.deepEqual(sent, ['encounter', 'train', ...acks, 'return', ...acks])
+  assert.equal(verified, trace.map(e => JSON.stringify(e) + '\n').join(''))
+  return () => protocol.timing(dir, trace)
+}
+
+test('training drains through survey acknowledgements and accepts a 2.9 s gap', async t => {
+  const audit = await trainingSession(t)
+  assert.ok(Math.abs(audit().largest - 2.9) < 1e-9)
+})
+test('training rejects a 3.1 s sample gap', async t => {
+  assert.throws(await trainingSession(t, { gap: 3100 }), /sample order or gap/)
+})
+test('training rejects an independent wall clock jump at capture', async t => {
+  assert.throws(await trainingSession(t, { drift: 200 }), /wall clock drift/)
+})
+for (const fail of [false, true]) {
+  test('unresolved append releases training cleanup after ' + (fail ? 'failed' : 'successful') + ' play',
+    { timeout: 3000 }, t => trainingSession(t, { stuck: true, fail }))
+}
