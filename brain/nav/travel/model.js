@@ -40,7 +40,7 @@ const pt = (p) => [r1(p.x), r1(p.y), r1(p.z)]
 const lenOf = (pts) => { let l = 0; for (let i = 1; i < pts.length; i++) l += d3(P(pts[i - 1]), P(pts[i])); return l }
 const bagHasBoat = (bag) => Object.keys((bag && bag.items) || {}).some(n => BOAT.test(n) && bag.items[n] > 0)
 
-function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
+function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathObserver }) {
   const C = { ...DEFAULTS, ...cfg, caps: { ...DEFAULTS.caps, ...(cfg.caps || {}) } }
   const D = store.data
   const dim0 = 'overworld'
@@ -103,14 +103,20 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
   }
 
   // ---------------------------------------------------------------- segments
-  function thin(points) {
+  function thin(points, times) {
     const out = []
     let step = C.step
     const total = lenOf(points.map(pt))
     if (total / step > C.maxPoints) step = Math.ceil(total / C.maxPoints)
-    for (const p of points) if (!out.length || d3(P(out[out.length - 1]), p) >= step) out.push(pt(p))
+    for (const p of points) if (!out.length || d3(P(out[out.length - 1]), p) >= step) {
+      out.push(pt(p))
+      times?.push(p.tk)
+    }
     const last = points[points.length - 1]
-    if (out.length && d3(P(out[out.length - 1]), last) > 0.4) out.push(pt(last))
+    if (out.length && d3(P(out[out.length - 1]), last) > 0.4) {
+      out.push(pt(last))
+      times?.push(last.tk)
+    }
     return out
   }
   // every vertex of the new walk is close to the stored line (and the other way round for the ends): the same route
@@ -193,11 +199,13 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
     const startTod = Number.isFinite(j.startTod) ? j.startTod : null
     const sup = j.supplies || {}
     const runs = splitRuns(S)
+    const observePath = pathObserver?.()
     const made = [], touched = []
     let prevNode = null
     runs.forEach((r, idx) => {
       const sl = S.slice(r.i0, r.i1 + 1)
-      const pts = thin(sl)
+      const times = observePath ? [] : null
+      const pts = thin(sl, times)
       if (pts.length < 2) return
       const first = idx === 0, lastRun = idx === runs.length - 1
       const nA = prevNode || addNode({ pos: sl[0], name: first ? j.from : null, kind: r.mode === 'boat' ? 'dock' : 'junction' })
@@ -219,6 +227,8 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
         D.segments[seg.id] = seg; stats.segmentsCreated++
       }
       maybeVerify(seg)
+      if (observePath && !made.includes(seg.id)) observePath(seg, pts, times, sl)
+      else if (seg.crossings) delete seg.crossings
       for (const o of segments()) if (o.a === seg.b && o.b === seg.a && o.mode === seg.mode && !o.verified) maybeVerify(o)
       made.push(seg.id); touched.push(seg)
     })
@@ -231,6 +241,7 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
   // ---------------------------------------------------------------- following: outcomes, blocks, incidents
   function block(sid, { reason = 'blocked', cell = null } = {}) {
     const s = D.segments[sid]; if (!s) return null
+    delete s.crossings
     s.strikes = (s.strikes || 0) + 1
     const span = Math.min(C.blockMaxMs, C.blockBaseMs * Math.pow(2, s.strikes - 1))
     s.blocked = { reason: String(reason).slice(0, 60), cell: cell ? [Math.round(cell.x), Math.round(cell.y), Math.round(cell.z)] : null, at: now(), until: now() + span, strikes: s.strikes }
@@ -252,6 +263,7 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {} }) {
   function noteWalk(sid, { ok, ticks = 0, ms = 0, reason = 'failed', cell = null, supplies = null } = {}) {
     const s = D.segments[sid]; if (!s) return null
     if (ok) {
+      delete s.crossings // a followed leg has no local timing evidence
       creditWalk(s, { ticks: ticks || s.ticks, secs: (ms || s.secs * 1000) / 1000, supplies: supplies || { food: 0, items: {} }, night: false, points: null })
       maybeVerify(s)
       commit()
