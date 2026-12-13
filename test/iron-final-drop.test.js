@@ -29,8 +29,8 @@ async function trial(t, kind, delay, retry, gather = false) {
     s.set(3, 64, 0, 'iron_ore')
   })
   const { bot, sim, nav } = r
-  const epoch = Date.now()
-  const clock = t.mock.method(Date, 'now', () => epoch + sim.now())
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  bot.on('physicsTick', () => t.mock.timers.tick(50))
   try {
     bot.clickWindow = async () => {}
     bot.inventory.emptySlotCount = () => kind === 'full' ? 0 : 15
@@ -61,8 +61,6 @@ async function trial(t, kind, delay, retry, gather = false) {
       }
     }
     const scans = [], items = S.itemEntities
-    // Bridge the existing real-time inventory sync to the rig's clock.
-    if (gather) S.resyncInventory = () => S.wait(500)
     if (kind === 'noSync') S.contract.off = true
     if (kind === 'nextFailed') {
       const mine = S.mine
@@ -162,7 +160,7 @@ async function trial(t, kind, delay, retry, gather = false) {
     assert.equal(S.count('cobblestone'), 0)
     return { elapsed, iron: S.count('raw_iron'), walks, distance: +distance.toFixed(2), scans }
   } finally {
-    clock.mock.restore()
+    t.mock.timers.reset()
     r.close()
   }
 }
