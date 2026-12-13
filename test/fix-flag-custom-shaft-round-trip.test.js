@@ -1431,3 +1431,85 @@ test('revisit climb propagates an interrupt without repair or held keys', async 
   await assert.rejects(realRide(shaft, 59, 15000, { existingOnly: true }), /climb interrupted/)
   assert.deepEqual(bot.controlState, {})
 })
+
+// Real inventory counts, contract, recipe selection, recursive crafting and
+// expedition steps. Only the world, timber pickups and recipe clicks are fake.
+function ladderPrep(t, supplies) {
+  const { G, S, M, bot, iron, api, dispose } = rig({ ingots: 0, shield: true })
+  t.after(dispose)
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  bot.entity.height = 1.8
+  G.state.mine = null
+  M.LD.shafts = () => []
+  M.LD.dig = async () => { throw Error('ready to dig') }
+  S.hazardNear = () => ({})
+  const data = require('minecraft-data')(bot.version)
+  const { Recipe } = require('prismarine-recipe')(data)
+  const bag = { torch: 32, iron_pickaxe: 2, bread: 4, ...supplies }
+  const have = id => bag[data.items[id].name] || 0
+  bot.inventory = {
+    items: () => Object.entries(bag).filter(([, count]) => count).map(([name, count]) => ({ name, count, type: data.itemsByName[name].id })),
+    count: have, emptySlotCount: () => 20, slots: []
+  }
+  bot.recipesAll = id => Recipe.find(id, null)
+  const enough = (r, n) => r.delta.every(d => have(d.id) + n * d.count >= 0)
+  bot.recipesFor = id => bot.recipesAll(id).filter(r => enough(r, 1))
+  bot.craft = async (r, n) => {
+    if (!enough(r, n)) throw Error('missing ingredient')
+    for (const d of r.delta) bag[data.items[d.id].name] = have(d.id) + n * d.count
+  }
+  bot.equip = bot.clickWindow = async () => {}
+  const skills = require('../brain/autopilot/skills')({ bot, api, log() {} })
+  clearInterval(bot._resyncTimer)
+  clearInterval(bot._hotbarTimer)
+  skills.resyncInventory = skills.wait = async () => {}
+  skills.tableNear = skills.ensureTable = () => ({ position: new Vec3(1, 64, 0) })
+  for (const k of ['count', 'items', 'logs', 'planks', 'craft', 'consts']) S[k] = skills[k]
+  G.mission.optIn(true)
+  assert.ok(G.mission.begin('iron-expedition', { target: 16 }).ok)
+  return { G, S, M, bag, iron, wood: G.steps.find(s => s.id === 'wood-stock') }
+}
+
+test('prepare a new shaft from a short bag', async t => {
+  const { iron, G, S, wood, bag } = ladderPrep(t, { ladder: 3, oak_log: 2 })
+  S.chopTree = async want => { bag.oak_log += want; return want }
+  assert.equal(iron.need(), false)
+  assert.ok(wood.need())
+  assert.equal(G.pick()?.id, 'wood-stock')
+  assert.ok(await wood.run())
+  assert.ok(iron.need())
+  await assert.rejects(iron.run(), /ready to dig/)
+  assert.equal(bag.ladder, 51)
+})
+
+test('prepare a new shaft with many small timber stacks', async t => {
+  const { iron, bag } = ladderPrep(t, { ladder: 6, oak_log: 3, birch_log: 2, jungle_log: 2,
+    spruce_log: 2, cherry_log: 2, acacia_log: 2, mangrove_log: 1 })
+  assert.ok(iron.need())
+  await assert.rejects(iron.run(), /ready to dig/)
+  assert.equal(bag.ladder, 51)
+})
+
+test('normal wood reserve is short for a new shaft, never for a registered finished shaft', t => {
+  const { M, iron, wood, bag } = ladderPrep(t, { ladder: 3, oak_log: 12 })
+  assert.equal(iron.need(), false)
+  assert.ok(wood.need())
+  bag.stick = 16
+  assert.ok(iron.need())
+  bag.stick = 0
+  M.LD.shafts = () => [{ entry: [7, 64, 0], bottom: [7, 48, 0] }]
+  assert.ok(iron.need())
+  assert.equal(wood.need(), false)
+})
+
+test('a rejected craft still fails preparation and an interruption propagates', async t => {
+  const { G, S, iron } = ladderPrep(t, { ladder: 3, oak_log: 14 })
+  assert.ok(iron.need())
+  S.bot.craft = async () => { throw Error('click refused') }
+  assert.equal(await iron.run(), false)
+  assert.equal(G.stepWhy, 'short of ladders 3/50')
+  assert.equal(G.mission.shipment().stage, 'prepare')
+  S.check = () => { throw Object.assign(Error('stop'), { name: 'AbortError' }) }
+  await assert.rejects(iron.run(), { name: 'AbortError' })
+  assert.equal(G.state.mine, null)
+})

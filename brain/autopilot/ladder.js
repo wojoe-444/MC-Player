@@ -40,10 +40,23 @@ module.exports = function ladder(bot, S, goals, v, log) {
   }
   const passable = (c) => { const b = S.block(c); return !!b && b.boundingBox === 'empty' && !S.isLiquid(b) }
   // 7 sticks -> 3 ladders; sticks from planks from logs (S.craft fills in the intermediates)
-  L.ensureLadders = async (n) => {
+  L.ensureLadders = async (n, { expedition = false } = {}) => {
     for (let k = 0; k < 8 && ladders() < n; k++) {
       const before = ladders()
-      try { await S.craft('ladder', Math.min(before + 9, n)) }
+      // One recursive stick craft uses one plank variant. With fragmented
+      // timber, ask for a batch a single stack can actually supply.
+      let batch = 9
+      if (expedition) S.check()
+      if (expedition && n - before > 3 && S.consts?.LOG_RE) {
+        let best = 0
+        for (const it of S.items()) {
+          if (S.consts.LOG_RE.test(it.name)) best = Math.max(best, it.count * 8)
+          if (/_planks$/.test(it.name)) best = Math.max(best, Math.floor(it.count / 2) * 4)
+        }
+        const recipes = Math.floor((best + S.count('stick')) / 7)
+        if (recipes > 0) batch = Math.min(9, recipes * 3)
+      }
+      try { await S.craft('ladder', Math.min(before + batch, n)) }
       catch (e) { if (S.isAbort?.(e) || /Abort|StepTimeout/.test(e.name)) throw e }
       if (ladders() <= before) break
     }
