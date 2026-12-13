@@ -21,8 +21,8 @@ function rig() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fix-torches-'))
   const prevReg = process.env.BOT_REGISTRY
   process.env.BOT_REGISTRY = path.join(dir, 'registry.json')            // no shared registry here
-  // the bag: what the watchdog's inventory signature and the step's counts both read. Fourteen oak logs and nothing else.
-  const bag = [{ name: 'oak_log', count: 14 }]
+  // the bag: what the watchdog's inventory signature and the step's counts both read. Twenty oak logs and nothing else.
+  const bag = [{ name: 'oak_log', count: 20 }]
   const items = () => bag.filter(i => i.count > 0)
   const count = (re) => items().filter(i => matches(re, i.name)).reduce((n, i) => n + i.count, 0)
   const take = (name, n) => { bag.find(i => i.name === name).count -= n }
@@ -62,6 +62,7 @@ function rig() {
     wait: async (ms) => advance(ms),
     // the furnace, as S.smelt waits for it: the logs go in (the bag changes then), one charcoal comes out every 10 s, and the bag stands
     // still until the output is taken out
+    fuelPlan: () => ({ name: 'oak_log', per: 1.5, have: count('oak_log') }),
     smelt: async (input, n) => {
       n = Math.min(n, count(input)); if (n <= 0) return 0
       take(input, n)
