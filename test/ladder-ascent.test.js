@@ -212,3 +212,19 @@ for (const outcome of ['near', 'away', 'blocked', 'preempted', 'timeout', 'body'
     if (outcome === 'away') assert.ok(!writes.some(w => w[0] === 'jump'))
   })
 }
+for (const phase of ['initial repair', 'exit aim', 'exit walk']) {
+  test('full ascent yields during ' + phase, async t => {
+    const { bot, L, S, takeover, writes, walks } = fixture(t)
+    L.repair = async () => { if (phase === 'initial repair') takeover() }
+    L.exits = () => [v(1, 64, 0)]
+    L.rideTo = async () => { bot.entity.position.y = 64; return true }
+    bot.lookAt = async () => { if (phase === 'exit aim') takeover() }
+    S.goto = async goal => {
+      walks.push(goal)
+      if (phase === 'exit walk') throw Object.assign(new Error('expired'), { name: 'StepTimeout' })
+    }
+    await assert.rejects(L.up(shaft), { name: phase === 'exit walk' ? 'StepTimeout' : 'AbortError' })
+    assert.equal(walks.length, phase === 'exit walk' ? 1 : 0)
+    if (phase !== 'exit walk') assert.deepEqual(writes, [])
+  })
+}

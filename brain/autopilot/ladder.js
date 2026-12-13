@@ -57,7 +57,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
         if (recipes > 0) batch = Math.min(9, recipes * 3)
       }
       try { await S.craft('ladder', Math.min(before + batch, n), guard && { tableWalk: guard.tableWalk }) }
-      catch (e) { if (S.isAbort?.(e) || /Abort|StepTimeout/.test(e.name)) throw e }
+      catch (e) { rethrowCancellation(e) }
       guard?.checkpoint()
       if (ladders() <= before) break
     }
@@ -93,7 +93,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
       guard?.checkpoint()
       await awayFromWall(c, w0, guard)
       guard?.checkpoint()
-      if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(() => false)) return true
+      if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(rethrowCancellation)) return true
     }
     return false
   }
@@ -152,12 +152,15 @@ module.exports = function ladder(bot, S, goals, v, log) {
         // missing for 270 s while the bag held both dirt and cobblestone; run iron-shaft-round-trip-20261212-032913, the cause of the failed fill is not in its artifacts)
         const g = S.block(wb.offset(0, -1, 0))
         if (g && g.boundingBox === 'block' && (!sh.expedition || S.canSee(g))) for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
-          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(() => false)
+          guard?.checkpoint()
+          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(rethrowCancellation)
+          guard?.checkpoint()
           if (solid(wb)) break
           log('LADDER', 'repair: wall cell ' + wb + ' still open after ' + f.name)
         }
       }
       if (ladders() < 1) {
+        guard?.checkpoint()
         await L.ensureLadders(4, { guard })
         // Crafting may have taken us to a table away from this rung.
         if (ladders() < 1 || (guard && !L.inColumn(sh))) break
@@ -748,7 +751,13 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const ms = sh.expedition ? 20000 : 90000
       await S.goto(new goals.GoalNear(b.x, b.y, b.z, 1), { dig: false, ms, escalate: false, ...(sh.expedition ? { maxMs: ms } : {}) })
     }
-    await L.repair(sh).catch(() => 0)
+    const guard = movementGuard()
+    bot.on?.('goal_updated', guard.onGoal)
+    try {
+      guard.checkpoint()
+      await L.repair(sh, guard).catch(rethrowCancellation)
+      guard.checkpoint()
+    } finally { bot.off?.('goal_updated', guard.onGoal) }
     if (!L.inColumn(sh)) await L.enterColumn(sh)
     const exits = L.exits(sh)
     if (L.inColumn(sh)) {
@@ -757,14 +766,25 @@ module.exports = function ladder(bot, S, goals, v, log) {
       for (const x of exits) {
         if (outAt(sh)) break
         const t0 = Date.now()
+        bot.on?.('goal_updated', guard.onGoal)
         try {
+          guard.checkpoint()
           while (Date.now() - t0 < 2500 && !(outAt(sh) && Math.floor(bot.entity.position.x) === x.x && Math.floor(bot.entity.position.z) === x.z)) {
-            await bot.lookAt(x.offset(0.5, 1.6, 0.5), true); bot.setControlState('forward', true); bot.setControlState('jump', true); await sleep(50)
+            await bot.lookAt(x.offset(0.5, 1.6, 0.5), true)
+            guard.checkpoint()
+            bot.setControlState('forward', true); bot.setControlState('jump', true); await sleep(50)
+            guard.checkpoint()
           }
-        } catch {} finally { bot.clearControlStates() }
+        } catch (e) {
+          rethrowCancellation(e)
+          guard.checkpoint()
+        } finally {
+          bot.off?.('goal_updated', guard.onGoal)
+          if (!guard.displaced()) bot.clearControlStates()
+        }
       }
     }
-    if (!outAt(sh) && exits.length) await S.goto(new goals.GoalBlock(exits[0].x, exits[0].y, exits[0].z), { dig: false, ms: 20000, escalate: false }).catch(() => {})
+    if (!outAt(sh) && exits.length) await S.goto(new goals.GoalBlock(exits[0].x, exits[0].y, exits[0].z), { dig: false, ms: 20000, escalate: false }).catch(rethrowCancellation)
     const ok = outAt(sh)
     if (!ok) log('LADDER', 'up ' + sh.id + ': not out at the top (at ' + bot.entity.position.floored() + ', exits ' + exits.length + ')')
     return ok
