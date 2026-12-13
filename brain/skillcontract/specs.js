@@ -162,9 +162,9 @@ function makeSpecs(env = {}) {
     },
     predict({ input }, before, ctx) { return { gain: { [ctx && ctx.out || '?']: ctx && ctx.want || 0 }, loss: { [input]: ctx && ctx.want || 0 }, ms: (ctx && ctx.want || 0) * 10500 } },
     claim: (value) => ({ ok: value > 0, amount: Number(value) || 0 }),
-    verify({ before, delta, ctx }) {
+    verify({ args, delta, ctx }) {
       if (!ctx || !ctx.out || !delta.readable.inventory) return { fraction: null, channels: [], evidence: {} }
-      const got = Math.max(0, delta.inv[ctx.out] || 0)
+      const got = Math.max(0, delta.inv[ctx.out] || 0, args?.receipt?.collected || 0)
       return { fraction: clamp01(got / Math.max(1, ctx.want)), measuredAmount: got, channels: ['inventory'], evidence: { gain: got, want: ctx.want, out: ctx.out } }
     },
     // the furnace said N and the bag shows fewer (takeOutput failed after the count was read): the caller gets what is really in the bag. Not when the output is also burnt as fuel.

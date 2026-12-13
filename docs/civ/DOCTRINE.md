@@ -44,3 +44,36 @@ proves its blocks without a server, and `bed.js run --scenarios c1-chamber` runs
 
 Still unproven (also listed in the registry): whether the stage builds on a real server, whether the chests hold the stock at the start (no start-of-run probe yet), and
 whether the bot retrieves anything at all.
+
+## Shadow rewards (issue #730)
+
+[`tools/civ/shadow-reward.js`](../../tools/civ/shadow-reward.js) scores a civilization episode in **shadow mode**: the score is printed beside a run and changes nothing.
+It never changes a check, a pass, an outcome, a verdict, a cache entry or this registry, nothing reads it during play, and it never promotes or certifies anything.
+`node tools/civ/shadow-offline.js run <runDir>` scores a finished C1 run from the bed's own files (read-only); `node tools/civ/shadow-offline.js examine` runs the paired examinations.
+
+- **Independent evidence only.** World probes, the saved world, server samples, server counters and the harness's own log count. A bot's claims (board, chat, its logs) are set beside
+  the observation as consistent, contradicted or unverified, and never credited. An "observation" from a bot's own source is rejected and leaves that place unobserved.
+- **Net production, not stock.** The gain is the settlement's pooled holdings at the end minus at the start, minus anything handed in during the run. Hoarding, transfer loops and
+  a second bot's bag net to zero. A gain is credited only as far as the server's creation counters (crafted, or mined less placed) explain it.
+- **Supplied inputs are provisional.** Fixture stock observed at the start, gifts and stock assumed but never observed are their own ledger. A place unobserved at the start leaves the
+  run unscored; the figure computed from assumed stock is printed as `provisional` and is never compared.
+- **Downstream outputs are measured whatever fed them.** Bread from supplied wheat is output. Consumed valued inputs are charged at their value whether supplied or earned.
+- **Losses are never capped and always cost.** Saturation caps gains per item only. Depletion of renewable sources, infrastructure lost or mined (break and replace still costs) and
+  every death are charged in full. Only when a server sample independently classifies all deaths as remote and low-loss
+  (`remoteLowLoss` equals the observed death count) with no infrastructure damage can the shadow ranking ignore the generic
+  `deaths` failure. Other safety failures always gate. C1 does not yet collect this classification. The original verdict stands.
+- **Malformed or missing is unobserved, never zero.** A supplied entry with an unreadable count leaves its item unscored (an unreadable item, every item); a built-block kind missing
+  from an observation that is not `complete` leaves infrastructure unscored.
+- **An action and its reverse earn nothing.** Placed-and-mined blocks cancel. A crop is placed by its seed item, so crops planted during the run cancel crops broken. A portable
+  table or furnace (`portable`) offsets the blocks of it mined by those placed during the run, so picking up the bot's own table is not destruction; a chest broken and replaced still costs.
+- **A crop earns its full yield only with independent maturity evidence:** world probes counting ripe crops of that kind (`sources[block].start.mature` and `end.mature`) and
+  seeing them go. Without it, a broken crop earns only what a young one drops. That is deliberate: a harvest-and-replant looks the same on the counters as hidden stock planted and
+  broken young, so it is not credited until a probe can tell them apart.
+
+Known limits of these rules (each errs toward less credit or a missed charge): a pre-existing table broken and set down elsewhere costs only its net loss; crops planted and grown
+ripe within the run earn only the young drop; `used` of carrots and potatoes also counts eating them, and of seeds feeding animals, which is subtracted as if planted; and creation
+is bounded by the most a block can drop, so that slack of hidden stock can still ride beside a real harvest. No probe of ripe crops exists in any fixture yet, and C1 has no crops.
+
+Each rule has a paired examination (an honest and a gamed episode) in [`tools/civ/shadow-examinations.js`](../../tools/civ/shadow-examinations.js). They are hand-written and synthetic:
+they test the reward's rules, not any bot. Today's C1 runs come out unscored, because the runner probes the chests only at the end. Observing the start needs a probe in
+`lib/runner.js`, which changes the bed's VERSION and every cached run key. That is a person's decision. Promotion needs an adversarial review and held-out completion evidence.

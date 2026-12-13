@@ -4,7 +4,8 @@
   "Start at C1: a human-provided underground room with beds and surface access. Both bots share one strategy and divide labour by demand.",
   "CIV-01 and CIV-02 are an offline foundation only: no live behaviour changed, nothing certified.",
   "The C1 fixture (tools/offline/lib/c1-chamber.js) plans and simulates offline; it has never been built on a server or played.",
-  "Next: CIV-03 (shadow rewards) and CIV-04 (shared-server offline players) can use the C1 fixture; run it with `bed.js run --scenarios c1-chamber` once the bed is free."
+  "CIV-03 scores rewards in shadow mode only (tools/civ/shadow-offline.js): it reads results, never changes a verdict, and promotes nothing. Its examinations are synthetic; no played run has been scored.",
+  "Next: CIV-04 (shared-server offline players); run C1 with `bed.js run --scenarios c1-chamber` once the bed is free, then score it with `node tools/civ/shadow-offline.js run <runDir>`."
  ],
  "nonGoals": [
   "Wilderness bootstrap and whimsy changes (deferred by the roadmap; the bot's free time stays its own).",
@@ -38,7 +39,24 @@
     "One played run where the bot retrieves stock and carries it out, judged by the end probes."
    ]
   },
-  { "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "planned", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"] },
+  {
+   "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "provisional", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"],
+   "assumptions": [
+    "The item values, saturation caps, creation yields and loss prices in tools/civ/shadow-reward.js DEFAULTS are first guesses, not tuned on any run.",
+    "A C1 run's start infrastructure is the fixture check on the saved world before the bot starts; its last bag sample is up to one sample interval before the end probes.",
+    "The server's crafted, mined and used counters are complete for the run (a fresh bed world, one player)."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "16 paired examinations (hoarding, depletion, transfer loops, place-and-mine, plant-and-break, fixture credit, gifts, malformed gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" }
+   ],
+   "remaining": [
+    "Adversarial review of the reward by a person who did not write it (try to beat it with a new pair).",
+    "Held-out completion evidence: played C1 runs whose start stock is observed (a start-of-run probe in lib/runner.js, which changes the bed VERSION: a person's call), scored and read beside their verdicts.",
+    "Two-bot runs: one bag per bot and pooled counters.",
+    "A probe of ripe crops at both ends in any farming fixture: until then a harvest-and-replant earns only the young drop (deliberately, since the counters cannot tell it from hidden stock planted and broken young).",
+    "Promotion stays a person's decision; nothing reads the shadow score during play or in any verdict."
+   ]
+  },
   { "id": "civ-04", "issue": 731, "title": "Qualify shared-server offline test players", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-24"] },
   { "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"] },
   { "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23"] },

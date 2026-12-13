@@ -313,11 +313,11 @@ test('4. warehouse transfer: earned charcoal moves from the charcoal output ches
   host.chat(`restock drop ${LOGS.join(' ')} birch_log`)
   host.chat(`warehouse forget ${CHAMBER_CHEST.join(' ')}`)
   host.chat(`warehouse chest ${CHARCOAL.join(' ')}`)
-  host.chat(`restock ${FUEL.join(' ')} charcoal 4`)
+  host.chat(`restock ${FUEL.join(' ')} charcoal 6`)
   host.chat('warehouse start')
-  assert.match(await host.runQueued(), /Restock stocked: delivered 4/)
-  assert.strictEqual(w.chest(FUEL, 'charcoal'), 4)
-  assert.strictEqual(w.chest(CHARCOAL, 'charcoal'), 10)
+  assert.match(await host.runQueued(), /Restock stocked: delivered 6/)
+  assert.strictEqual(w.chest(FUEL, 'charcoal'), 6)
+  assert.strictEqual(w.chest(CHARCOAL, 'charcoal'), 8)
   assert.strictEqual(bot.count('charcoal'), STARTER_FUEL, 'the bag reserve was not delivered as warehouse stock')
   assert.deepStrictEqual(census(), W.afterCharcoal)
   host.chat('warehouse start')
@@ -326,7 +326,7 @@ test('4. warehouse transfer: earned charcoal moves from the charcoal output ches
   assert.ok(!w.since(again).some(a => a[0] === 'withdraw' || a[0] === 'deposit'))
 })
 
-test('5. stone brick order: fixture cobblestone, smelted with bag fuel then the transferred charcoal, crafted in the bag and stored to the target', async () => {
+test('5. stone brick order uses transferred charcoal without spending restart fuel', async () => {
   const { bot, host, census, furnace } = w
   host.chat(`bricks input ${INPUT.join(' ')}`); host.chat(`bricks output ${BRICKS.join(' ')}`)
   host.chat(`bricks furnace ${FURNACE.join(' ')}`); host.chat(`bricks fuel ${FUEL.join(' ')}`)
@@ -336,11 +336,11 @@ test('5. stone brick order: fixture cobblestone, smelted with bag fuel then the 
   assert.match(said, /Bricks target/)
   const st = w.modules.bricks.status()
   assert.strictEqual(st.open, true, 'the order stays open for new demand')
-  assert.deepStrictEqual({ ...st.totals }, { fetchedStone: 0, fetchedCobble: 48, fetchedFuel: 4, smelted: 48, fuelUsed: 6, crafted: 48, stoneUsed: 48, deposited: 48, returned: 0 })
+  assert.deepStrictEqual({ ...st.totals }, { fetchedStone: 0, fetchedCobble: 48, fetchedFuel: 6, smelted: 48, fuelUsed: 6, crafted: 48, stoneUsed: 48, deposited: 48, returned: 0 })
   assert.strictEqual(w.chest(BRICKS, 'stone_bricks'), 48, 'earned: the order, in the output chest')
   assert.strictEqual(w.chest(INPUT, 'cobblestone'), 0)
   assert.strictEqual(w.chest(FUEL, 'charcoal'), 0, 'the transferred charcoal was burnt')
-  assert.strictEqual(bot.count('charcoal'), 0, 'the charcoal job\'s restart reserve in the bag was burnt first')
+  assert.strictEqual(bot.count('charcoal'), STARTER_FUEL)
   assert.ok(!bot.count('stone') && !bot.count('cobblestone') && !bot.count('stone_bricks'), 'no job input or output left in the bag')
   assert.deepStrictEqual(furnace.smelted, { birch_log: 16, cobblestone: 48 }); assert.deepStrictEqual(furnace.burnt, { charcoal: 8 })
   assert.ok(w.since(mark).filter(a => a[0] === 'craft').every(a => a[1] === 'stone_bricks'))
@@ -376,20 +376,34 @@ test('6. satisfied: no job does more work; the census balances against the suppl
     earned: { logsInChamberChest: w.r.state.chamber.ledger.logsDeposited, charcoalStored: w.modules.charcoal.status().totals.deposited, bricksStored: w.modules.bricks.status().totals.deposited }
   }
   assert.deepStrictEqual(ledger.earned, { logsInChamberChest: W.harvested, charcoalStored: 14, bricksStored: 48 })
-  host.chat('charcoal start 14')
-  const restart = bot.actions.length
-  assert.match(await host.runQueued(), /Charcoal no-fuel/, 'known gap: the brick order burnt the charcoal restart reserve, so charcoal cannot resume on its own')
-  assert.ok(!w.since(restart).some(a => a[0] === 'withdraw' || a[0] === 'furnace-put'), 'and it stops before taking logs')
 })
 
-test('7. the body skills verified every step against the world; only charcoal-fuelled charcoal smelts score below their claim', () => {
+test('7. skills verify gross pickup separately from net gain', () => {
   const records = w.bot._ap.S.contract.history()
   const tally = {}
-  for (const x of records) { const k = `${x.skill}:${x.status}`; tally[k] = (tally[k] || 0) + 1 }
-  assert.deepStrictEqual(tally, { 'fetch:success': 9, 'store:success': 7, 'craft:success': 3, 'smelt:success': 3, 'smelt:partial': 2 })
-  assert.ok(records.every(x => x.verified === 'checked'))
-  for (const x of records.filter(x => x.status === 'partial')) {
-    assert.strictEqual(x.evidence.out, 'charcoal')
-    assert.deepStrictEqual(x.evidence.inv, { birch_log: -8, charcoal: 7 }, 'known gap: 8 made, 1 of them burnt as fuel; the contract scores the bag gain')
+  for (const record of records) tally[record.skill] = (tally[record.skill] || 0) + 1
+  assert.deepStrictEqual(tally, { fetch: 10, store: 7, craft: 3, smelt: 5 })
+  assert.ok(records.every(record => record.status === 'success' && record.verified === 'checked'))
+  const batches = records.filter(record => record.skill === 'smelt' && record.evidence.out === 'charcoal')
+  assert.strictEqual(batches.length, 2)
+  for (const batch of batches) {
+    assert.strictEqual(batch.evidence.gain, 8)
+    assert.deepStrictEqual(batch.evidence.inv, { birch_log: -8, charcoal: 7 })
   }
+})
+
+test('8. restart on the remaining harvest without new starter fuel', async () => {
+  const { host, bot, census } = w
+  host.chat(`restock drop ${FUEL.join(' ')} charcoal`)
+  host.chat(`warehouse forget ${CHARCOAL.join(' ')}`)
+  host.chat(`warehouse chest ${CHAMBER_CHEST.join(' ')}`)
+  host.chat(`restock ${LOGS.join(' ')} birch_log 8`)
+  host.chat('warehouse start')
+  assert.match(await host.runQueued(), /delivered 8/)
+  host.chat('charcoal start 15')
+  assert.match(await host.runQueued(), /Charcoal target/)
+  assert.strictEqual(w.chest(CHARCOAL, 'charcoal'), 15)
+  assert.strictEqual(bot.count('charcoal'), STARTER_FUEL)
+  assert.deepStrictEqual(census(), { ...W.afterBricks, birch_log: W.afterBricks.birch_log - 8, charcoal: W.afterBricks.charcoal + 7 })
+  assert.deepStrictEqual(w.lateFixtures, [])
 })

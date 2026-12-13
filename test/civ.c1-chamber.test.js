@@ -31,7 +31,7 @@ test('the stage: ladders from the room to the surface with a wall behind each, t
   for (let y = L.shaft.y0; y <= SN.SURF; y++) assert.equal(sim.get(L.shaft.x, y, L.shaft.z), 'ladder')
   assert.equal(sim.get(L.shaft.x, SN.FEET, L.shaft.z), 'air', 'the shaft top is open')
   const exp = sc.expect().blocks
-  assert.deepEqual(exp, { 'minecraft:ladder': SN.SURF - L.shaft.y0 + 1, 'minecraft:red_bed': 4, 'minecraft:chest': 4, 'minecraft:crafting_table': 1, 'minecraft:furnace': 1 })
+  assert.deepEqual(exp, { 'minecraft:ladder': SN.SURF - L.shaft.y0 + 1, 'minecraft:red_bed': 4, 'minecraft:chest': 4, 'minecraft:crafting_table': 1, 'minecraft:furnace': 1, 'minecraft:torch': L.torches.length })
   // the verify step the bed runs on the saved world reads these counts
   assert.equal(Fx.verify(Fx.plan(sc, FLAT), exp).ok, true)
   assert.equal(Fx.verify(Fx.plan(sc, FLAT), { ...exp, 'minecraft:chest': 3 }).ok, false)
@@ -66,6 +66,7 @@ const probesWith = (left, delivered = {}) => {
   const out = {}
   for (const p of sc.probes()) {
     const m = /^c1\.(stock)\.(\d)\.(.+)$/.exec(p.id) || /^c1\.(delivered)\.(.+)$/.exec(p.id)
+    if (!m) { out[p.id] = 'Test passed'; continue }                     // c1.infra.* (#730): the built blocks still stand
     if (m[1] === 'stock') { const name = m[3], n = +m[2] === 0 ? (left[name] ?? C1.DEFAULT_STOCK[name]) : 0; out[p.id] = n ? `Test passed, count: ${n}` : 'Test failed' }
     else out[p.id] = delivered[m[2]] ? `Test passed, count: ${delivered[m[2]]}` : 'Test failed'
   }
