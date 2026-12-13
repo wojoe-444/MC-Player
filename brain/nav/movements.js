@@ -9,9 +9,91 @@
 //     of more than half a block can turn it back into dirt (Walter 2026-11-11: "a bot lands on farmland and turns it back into regular dirt")
 // configure() patches the instance in place and returns { restore(), index, ... } so tests (and stop()) can undo it.
 const { Vec3 } = require('vec3')
+const nbt = require('prismarine-nbt')
 const B = require('./blocks')
 
 const KEY = (x, y, z) => `${x},${y},${z}`
+// Pack integer coordinates relative to an anchor into a 29-bit non-negative V8 SMI
+// (dx,dz in [-512, 511], dy in [-256, 255]) to avoid HeapNumber and string allocations.
+function packRel(x, y, z, ax, ay, az) {
+  const rx = x - ax + 512
+  const rz = z - az + 512
+  const ry = y - ay + 256
+  if ((rx | 0) === rx && (rx >>> 0) < 1024 &&
+      (rz | 0) === rz && (rz >>> 0) < 1024 &&
+      (ry | 0) === ry && (ry >>> 0) < 512) {
+    return (rx << 19) | (rz << 9) | ry
+  }
+  return `${x},${y},${z}`
+}
+
+const NEAR_OFFSETS = [
+  [1, 0, 'orth'], [-1, 0, 'orth'], [0, 1, 'orth'], [0, -1, 'orth'],
+  [1, 1, 'diag'], [1, -1, 'diag'], [-1, 1, 'diag'], [-1, -1, 'diag']
+]
+const CARDINAL_6 = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+const COMPUTE_SCOPE = Symbol('navComputeScope')
+const pathfinderWrappers = new WeakMap()
+
+function attachComputeHook(bot) {
+  const pf = bot && bot.pathfinder
+  if (!pf || typeof pf.getPathFromTo !== 'function') return () => {}
+  let entry = pathfinderWrappers.get(pf)
+  if (!entry) {
+    const orig = pf.getPathFromTo
+    const wrappedCompute = new WeakSet()
+    const wrapped = function (movements, startPos, goal, options) {
+      const scope = movements && movements[COMPUTE_SCOPE]
+      if (!scope) return orig.call(this, movements, startPos, goal, options)
+      const gen = orig.call(this, movements, startPos, goal, options)
+      const search = scope.createSearch(startPos)
+      return (function* () {
+        let keepForPartial = false
+        try {
+          while (true) {
+            keepForPartial = false
+            const step = scope.runCompute(search, () => gen.next())
+            if (step.done) return step.value
+            const val = step.value
+            const isPartial = val && val.result && val.result.status === 'partial'
+            const ctx = val && val.astarContext
+            if (isPartial && ctx && typeof ctx.compute === 'function' && !wrappedCompute.has(ctx)) {
+              wrappedCompute.add(ctx)
+              const origCompute = ctx.compute
+              ctx.compute = function () {
+                const s = this.movements && this.movements[COMPUTE_SCOPE]
+                if (!s) return origCompute.call(this)
+                const res = s.runCompute(search, () => origCompute.call(this))
+                if (!res || res.status !== 'partial') s.releaseSearch(search)
+                return res
+              }
+            }
+            if (isPartial) keepForPartial = true
+            else scope.releaseSearch(search)
+            yield val
+          }
+        } finally {
+          if (!keepForPartial) scope.releaseSearch(search)
+          if (typeof gen.return === 'function') { try { gen.return() } catch { /* ignore */ } }
+        }
+      })()
+    }
+    entry = { orig, wrapped, count: 0 }
+    pf.getPathFromTo = wrapped
+    pathfinderWrappers.set(pf, entry)
+  }
+  entry.count++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    entry.count--
+    if (entry.count === 0) {
+      if (pf.getPathFromTo === entry.wrapped) pf.getPathFromTo = entry.orig
+      pathfinderWrappers.delete(pf)
+    }
+  }
+}
 
 function configure(bot, mv, opts = {}) {
   const reg = bot.registry
@@ -44,6 +126,15 @@ function configure(bot, mv, opts = {}) {
 
   // ---- doors index: where doors/gates are (refreshed by the nav core), used to keep door moves on the door's axis ----
   const doorCells = new Map()        // "x,y,z" -> axis ('x'|'z') for every hand-openable door/gate cell (both halves of doors)
+  const doorCellsFast = new Map()    // SMI-keyed mirror for allocation-free doorOk checks
+  let dax = 0, day = 0, daz = 0, doorAnchored = false
+  const doorKey = (x, y, z) => {
+    if (!doorAnchored) {
+      if (Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z)) { dax = x; day = y; daz = z; doorAnchored = true }
+      else return `${x},${y},${z}`
+    }
+    return packRel(x, y, z, dax, day, daz)
+  }
   const index = {
     cells: doorCells,
     add(block) {
@@ -51,10 +142,17 @@ function configure(bot, mv, opts = {}) {
       const axis = B.passAxis(block.getProperties ? block.getProperties() : {})
       const p = block.position
       doorCells.set(KEY(p.x, p.y, p.z), axis)
+      doorCellsFast.set(doorKey(p.x, p.y, p.z), axis)
     },
-    remove(pos) { doorCells.delete(KEY(pos.x, pos.y, pos.z)) },
+    remove(pos) {
+      doorCells.delete(KEY(pos.x, pos.y, pos.z))
+      if (doorAnchored) doorCellsFast.delete(packRel(pos.x, pos.y, pos.z, dax, day, daz))
+      if (!doorCellsFast.size) doorAnchored = false
+    },
     rescan(radius = 32) {   // was 96: a 96-block findBlocks on every goal change froze the event loop ~1.2 s (lag module)
       doorCells.clear()
+      doorCellsFast.clear()
+      doorAnchored = false
       const ids = [...doorLike].filter(id => !trapdoorIds.has(id))
       let found = []
       try { found = bot.findBlocks({ matching: ids, maxDistance: radius, count: 600 }) } catch { /* not ready */ }
@@ -65,17 +163,31 @@ function configure(bot, mv, opts = {}) {
 
   const stats = { farmlandDropsPriced: 0 }
 
-  // ---- hazard proximity costs (cached; cleared whenever the world changes) ----
+  // ---- hazard proximity costs (cached; invalidated locally on blockUpdate, cleared on chunk/respawn) ----
   let costCache = new Map()
   // Adjacent hazard checks overlap. Retain only names, never mutable Blocks,
-  // entity costs, break permissions or penalties across expansions.
+  // entity costs, break permissions or penalties across searches.
   const names = new Map()
-  let expansion
+  let hax = 0, hay = 0, haz = 0, hazardAnchored = false
+  const hazardKey = (x, y, z) => {
+    if (!hazardAnchored) {
+      if (Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z)) { hax = x; hay = y; haz = z; hazardAnchored = true }
+      else return `${x},${y},${z}`
+    }
+    return packRel(x, y, z, hax, hay, haz)
+  }
+  let activeSearch = null
+  let computeScope = null
+  let expansion = null
+  const activeBlockScope = () => (computeScope ? computeScope.search : expansion)
+
   function nameAt(x, y, z) {
-    const k = KEY(x, y, z)
+    const k = hazardKey(x, y, z)
     const cached = names.get(k)
     if (cached !== undefined) return cached
-    const name = bot.blockAt(new Vec3(x, y, z))?.name ?? null
+    const bs = activeBlockScope()
+    const b = bs && bs.blocks.get(packRel(x, y, z, bs.ax, bs.ay, bs.az))
+    const name = b ? (b.name ?? null) : (bot.blockAt(new Vec3(x, y, z))?.name ?? null)
     if (names.size >= 60000) names.clear()
     names.set(k, name)
     return name
@@ -83,18 +195,54 @@ function configure(bot, mv, opts = {}) {
   function clearCaches() {
     names.clear()
     costCache.clear()
-    expansion?.blocks.clear()
+    hazardAnchored = false
+    if (expansion) expansion.blocks.clear()
+    if (activeSearch) {
+      activeSearch.blocks.clear()
+      activeSearch.safeBreak.clear()
+    }
+    if (computeScope && computeScope.search !== activeSearch) {
+      computeScope.search.blocks.clear()
+      computeScope.search.safeBreak.clear()
+    }
+  }
+  function invalidateSearchAt(s, bx, by, bz) {
+    s.blocks.delete(packRel(bx, by, bz, s.ax, s.ay, s.az))
+    s.blocks.delete(packRel(bx, by + 1, bz, s.ax, s.ay, s.az))
+    if (s.safeBreak && s.safeBreak.size) {
+      for (let i = 0; i < CARDINAL_6.length; i++) {
+        const off = CARDINAL_6[i]
+        s.safeBreak.delete(packRel(bx + off[0], by + off[1], bz + off[2], s.ax, s.ay, s.az))
+      }
+    }
+  }
+  function invalidateAt(pos) {
+    const bx = pos.x, by = pos.y, bz = pos.z
+    if (hazardAnchored) {
+      names.delete(packRel(bx, by, bz, hax, hay, haz))
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          costCache.delete(packRel(bx + dx, by, bz + dz, hax, hay, haz))
+          costCache.delete(packRel(bx + dx, by - 1, bz + dz, hax, hay, haz))
+        }
+      }
+      costCache.delete(packRel(bx, by + 1, bz, hax, hay, haz))
+    }
+    if (expansion) invalidateSearchAt(expansion, bx, by, bz)
+    if (activeSearch) invalidateSearchAt(activeSearch, bx, by, bz)
+    if (computeScope && computeScope.search !== activeSearch) invalidateSearchAt(computeScope.search, bx, by, bz)
   }
   function nearCost(x, y, z) {
-    const k = KEY(x, y, z)
+    const k = hazardKey(x, y, z)
     let c = costCache.get(k)
     if (c !== undefined) return c
     c = 0
-    for (const dy of [0, 1]) {
-      for (const [dx, dz, kind] of [[1, 0, 'orth'], [-1, 0, 'orth'], [0, 1, 'orth'], [0, -1, 'orth'], [1, 1, 'diag'], [1, -1, 'diag'], [-1, 1, 'diag'], [-1, -1, 'diag']]) {
-        const n = nameAt(x + dx, y + dy, z + dz)
+    for (let dy = 0; dy <= 1; dy++) {
+      for (let i = 0; i < NEAR_OFFSETS.length; i++) {
+        const off = NEAR_OFFSETS[i]
+        const n = nameAt(x + off[0], y + dy, z + off[1])
         const w = n && B.NEAR_COST[n]
-        if (w) c += w[kind]
+        if (w) c += w[off[2]]
       }
     }
     const here = nameAt(x, y - 1, z)                // what we would stand on
@@ -108,7 +256,13 @@ function configure(bot, mv, opts = {}) {
     return c
   }
   const onBlockUpdate = (oldB, newB) => {
-    clearCaches()
+    const p1 = oldB && oldB.position
+    const p2 = newB && newB.position
+    if (!p1 && !p2) clearCaches()
+    else {
+      if (p1) invalidateAt(p1)
+      if (p2 && (!p1 || p1.x !== p2.x || p1.y !== p2.y || p1.z !== p2.z)) invalidateAt(p2)
+    }
     try {
       if (oldB && B.isHandOpenable(oldB.name)) index.remove(oldB.position)
       if (newB && B.isHandOpenable(newB.name)) index.add(newB)
@@ -126,25 +280,186 @@ function configure(bot, mv, opts = {}) {
     restore.push(() => { const i = mv.exclusionAreasStep.lastIndexOf(fn); if (i >= 0) mv.exclusionAreasStep.splice(i, 1) })
   }
 
+  // ---- entity intersection fast path ----
+  let hasEntities = Object.keys(mv.entityIntersections || {}).length > 0
+  let lastEntityMap = mv.entityIntersections
+  patch(mv, 'clearCollisionIndex', (orig) => function () {
+    const r = orig.call(mv)
+    hasEntities = false
+    lastEntityMap = mv.entityIntersections
+    return r
+  })
+  patch(mv, 'updateCollisionIndex', (orig) => function () {
+    const r = orig.call(mv)
+    lastEntityMap = mv.entityIntersections
+    hasEntities = false
+    for (const _ in lastEntityMap) { hasEntities = true; break }
+    return r
+  })
+  patch(mv, 'getNumEntitiesAt', (orig) => function (pos, dx, dy, dz) {
+    if (mv.allowEntityDetection === false || !pos) return 0
+    if (mv.entityIntersections !== lastEntityMap) {
+      lastEntityMap = mv.entityIntersections
+      hasEntities = false
+      for (const _ in lastEntityMap) { hasEntities = true; break }
+    }
+    if (!hasEntities) return 0
+    return orig.call(mv, pos, dx, dy, dz)
+  })
+
+  // ---- search-scoped classified block cache & per-burst tool digTime cache ----
+  mv[COMPUTE_SCOPE] = {
+    createSearch(startPos) {
+      const p = startPos || (bot.entity && bot.entity.position) || { x: 0, y: 0, z: 0 }
+      const search = {
+        blocks: new Map(),
+        safeBreak: new Map(),
+        ax: Math.floor(p.x) || 0,
+        ay: Math.floor(p.y) || 0,
+        az: Math.floor(p.z) || 0
+      }
+      if (activeSearch && activeSearch !== search) {
+        activeSearch.blocks.clear()
+        activeSearch.safeBreak.clear()
+      }
+      activeSearch = search
+      return search
+    },
+    runCompute(search, fn) {
+      const prev = computeScope
+      if (activeSearch !== search) {
+        // Only the active search receives every terrain update. A paused
+        // generator may have missed changes while a different one ran.
+        search.blocks.clear()
+        search.safeBreak.clear()
+        activeSearch = search
+      }
+      computeScope = {
+        search,
+        labor: new Map(),
+        digCost: mv.digCost
+      }
+      try { return fn() } finally { computeScope = prev }
+    },
+    releaseSearch(search) {
+      if (search) {
+        search.blocks.clear()
+        search.safeBreak.clear()
+      }
+      if (activeSearch === search) activeSearch = null
+    }
+  }
+  restore.push(() => {
+    if (activeSearch) { activeSearch.blocks.clear(); activeSearch.safeBreak.clear(); activeSearch = null }
+    delete mv[COMPUTE_SCOPE]
+  })
+  restore.push(attachComputeHook(bot))
+
   // ---- block classification ----
   let hatchUp = false
   patch(mv, 'getBlock', (orig) => function (pos, dx, dy, dz) {
-    // The stock moves repeatedly classify the same blocks. Share them only
-    // within this synchronous expansion. A hatch can change meaning on ascent.
-    if (!expansion || !pos || hatchUp) return classify(orig, pos, dx, dy, dz)
-    const { node, blocks } = expansion
-    const x = pos.x + dx - node.x, y = pos.y + dy - node.y, z = pos.z + dz - node.z
-    // Only pack integer offsets in the local cube. Long drops still use
-    // the original lookup without wrapping into a different cell.
-    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) ||
-        Math.abs(x) > 7 || Math.abs(y) > 7 || Math.abs(z) > 7) return classify(orig, pos, dx, dy, dz)
-    const k = x * 256 + y * 16 + z
+    // Share classified blocks within an active A* search (or a standalone
+    // getNeighbors() call). Only a trapdoor at (0,+2,0) during getMoveUp
+    // changes meaning under hatchUp.
+    const bs = activeBlockScope()
+    if (!bs || !pos) return classify(orig, pos, dx, dy, dz)
+    const x = pos.x + dx, y = pos.y + dy, z = pos.z + dz
+    const rx = x - bs.ax + 512
+    const rz = z - bs.az + 512
+    const ry = y - bs.ay + 256
+    let k
+    if ((rx | 0) === rx && (rx >>> 0) < 1024 &&
+        (rz | 0) === rz && (rz >>> 0) < 1024 &&
+        (ry | 0) === ry && (ry >>> 0) < 512) {
+      k = (rx << 19) | (rz << 9) | ry
+    } else if (Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z)) {
+      k = `${x},${y},${z}`
+    } else {
+      return classify(orig, pos, dx, dy, dz)
+    }
+    const isHatchCheck = hatchUp && dx === 0 && dz === 0 && dy === 2
+    const blocks = bs.blocks
     const cached = blocks.get(k)
-    if (cached) return cached
+    if (cached) {
+      if (!isHatchCheck || !trapdoorIds.has(cached.type)) return cached
+      return classify(orig, pos, dx, dy, dz)
+    }
     const b = classify(orig, pos, dx, dy, dz)
-    if (b?.position) blocks.set(k, b)
+    if (b?.position) {
+      b._baseHeight = b.height
+      if (!isHatchCheck || !trapdoorIds.has(b.type)) {
+        if (blocks.size >= 120000) blocks.clear()
+        blocks.set(k, b)
+      }
+    }
     return b
   })
+  // Stock getMoveJumpUp mutates blockC.height += 1 when placing a scaffold block;
+  // restore the cached height immediately so later moves/nodes never see a shifted height.
+  patch(mv, 'getMoveJumpUp', (orig) => function (node, dir, neighbors) {
+    try { return orig.call(mv, node, dir, neighbors) } finally {
+      const bs = activeBlockScope()
+      if (bs) {
+        const c = bs.blocks.get(packRel(node.x + dir.x, node.y, node.z + dir.z, bs.ax, bs.ay, bs.az))
+        if (c && c._baseHeight !== undefined) c.height = c._baseHeight
+      }
+    }
+  })
+
+  // ---- dig planning fast paths (safeToBreak & safeOrBreak) ----
+  patch(mv, 'safeToBreak', (orig) => function (block) {
+    if (!mv.canDig) return false
+    if (!block || !block.type || mv.blocksCantBreak.has(block.type)) return false
+    if (!computeScope || !block.position) return orig.call(mv, block)
+    if (mv.dontMineUnderFallingBlock && mv.getNumEntitiesAt(block.position, 0, 1, 0) > 0) return false
+    const p = block.position
+    const s = computeScope.search
+    const k = packRel(p.x, p.y, p.z, s.ax, s.ay, s.az)
+    let staticOk = s.safeBreak.get(k)
+    if (staticOk === undefined) {
+      let ok = true
+      if (mv.dontCreateFlow) {
+        if (mv.getBlock(p, 0, 1, 0).liquid ||
+            mv.getBlock(p, -1, 0, 0).liquid ||
+            mv.getBlock(p, 1, 0, 0).liquid ||
+            mv.getBlock(p, 0, 0, -1).liquid ||
+            mv.getBlock(p, 0, 0, 1).liquid) ok = false
+      }
+      if (ok && mv.dontMineUnderFallingBlock && mv.getBlock(p, 0, 1, 0).canFall) ok = false
+      if (s.safeBreak.size >= 120000) s.safeBreak.clear()
+      staticOk = ok
+      s.safeBreak.set(k, staticOk)
+    }
+    // Only flow and falling-block checks are terrain facts. The autopilot
+    // can change protection without emitting a block update.
+    return staticOk && mv.exclusionBreak(block) < 100
+  })
+  patch(mv, 'safeOrBreak', (orig) => function (block, toBreak) {
+    if (!computeScope) return orig.call(mv, block, toBreak)
+    let cost = 0
+    cost += mv.exclusionStep(block)
+    cost += mv.getNumEntitiesAt(block.position, 0, 0, 0) * mv.entityCost
+    if (block.safe) return cost
+    if (!mv.safeToBreak(block)) return 100
+    toBreak.push(block.position)
+    if (block.physical) cost += mv.getNumEntitiesAt(block.position, 0, 1, 0) * mv.entityCost
+    if (computeScope.digCost !== mv.digCost) {
+      computeScope.labor.clear()
+      computeScope.digCost = mv.digCost
+    }
+    let laborCost = computeScope.labor.get(block.type)
+    if (laborCost === undefined) {
+      const tool = mv.bot.pathfinder.bestHarvestTool(block)
+      const enchants = (tool && tool.nbt) ? nbt.simplify(tool.nbt).Enchantments : []
+      const effects = mv.bot.entity.effects
+      const digTime = block.digTime(tool ? tool.type : null, false, false, false, enchants, effects)
+      laborCost = (1 + 3 * digTime / 1000) * mv.digCost
+      computeScope.labor.set(block.type, laborCost)
+    }
+    cost += laborCost
+    return cost
+  })
+
   function classify(orig, pos, dx, dy, dz) {
     const b = orig.call(mv, pos, dx, dy, dz)
     if (!b || b.type === undefined) return b
@@ -167,29 +482,50 @@ function configure(bot, mv, opts = {}) {
   }
 
   // Moves through a door/gate cell only along the door's axis (a leaf swings across the other one); never diagonally past one.
+  function doorCellBlocked(x, y, z, dx, dz, diag) {
+    const a0 = doorCellsFast.get(packRel(x, y, z, dax, day, daz))
+    if (a0 && (diag || (dx === 0 && dz === 0) || (a0 === 'x' && dz !== 0) || (a0 === 'z' && dx !== 0))) return true
+    const a1 = doorCellsFast.get(packRel(x, y + 1, z, dax, day, daz))
+    if (a1 && (diag || (dx === 0 && dz === 0) || (a1 === 'x' && dz !== 0) || (a1 === 'z' && dx !== 0))) return true
+    return false
+  }
   function doorOk(node, n) {
     const dx = n.x - node.x, dz = n.z - node.z
     const diag = dx !== 0 && dz !== 0
-    const cells = [[node.x, node.y, node.z], [n.x, n.y, n.z]]
-    if (diag) cells.push([n.x, node.y, node.z], [node.x, node.y, n.z])
-    for (const [x, y, z] of cells) {
-      for (const yy of [y, y + 1]) {
-        const axis = doorCells.get(KEY(x, yy, z))
-        if (!axis) continue
-        if (diag || (dx === 0 && dz === 0)) return false
-        if ((axis === 'x' && dz !== 0) || (axis === 'z' && dx !== 0)) return false
-      }
+    if (doorCellBlocked(node.x, node.y, node.z, dx, dz, diag)) return false
+    if (doorCellBlocked(n.x, n.y, n.z, dx, dz, diag)) return false
+    if (diag) {
+      if (doorCellBlocked(n.x, node.y, node.z, dx, dz, true)) return false
+      if (doorCellBlocked(node.x, node.y, n.z, dx, dz, true)) return false
     }
     return true
   }
   // No climbing out of the top of a ladder into thin air: the library lets a path rise from a climbable cell into the empty cell above it and carry on from
   // there, but in the physics nothing holds the bot in that cell (the rung ends below it, and the 0.4 block of momentum does not reach a ledge). That
   // phantom move is what sent the bot up a ladder that stopped one short of the ledge, off its end, down, and up again ("ladder bobbing").
-  const climbAt = (x, y, z) => { const b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))); return !!b && (climbableIds.has(b.type) || !!b.climbable) }
+  const blockAtCached = (x, y, z) => {
+    const bs = activeBlockScope()
+    const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z)
+    if (bs) {
+      const cached = bs.blocks.get(packRel(fx, fy, fz, bs.ax, bs.ay, bs.az))
+      if (cached) return cached
+    }
+    return bot.blockAt(new Vec3(fx, fy, fz))
+  }
+  const climbAt = (x, y, z) => {
+    const bs = activeBlockScope()
+    const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z)
+    if (bs) {
+      const cached = bs.blocks.get(packRel(fx, fy, fz, bs.ax, bs.ay, bs.az))
+      if (cached) return climbableIds.has(cached.type)
+    }
+    const b = bot.blockAt(new Vec3(fx, fy, fz))
+    return !!b && (climbableIds.has(b.type) || !!b.climbable)
+  }
   const noAirRise = (node, n) => {
     if (n.x !== node.x || n.z !== node.z || n.y !== node.y + 1) return true
     if (!climbAt(node.x, node.y, node.z) || climbAt(n.x, n.y, n.z)) return true
-    const b = bot.blockAt(new Vec3(Math.floor(n.x), Math.floor(n.y), Math.floor(n.z)))
+    const b = blockAtCached(n.x, n.y, n.z)
     return !b || b.liquid || (b.name || '').includes('water') || trapdoorIds.has(b.type)   // swimming up out of water, or up through a hatch above the ladder, is not this
   }
   // A move that ends on farmland through the air (a drop, or a parkour jump over a gap) lands with a fall of 1 or more blocks. That is not forbidden, since a
@@ -198,17 +534,20 @@ function configure(bot, mv, opts = {}) {
   const landsHardOnFarmland = (node, n) => {
     if (farmlandId === undefined) return false
     if (!(n.y < node.y || Math.max(Math.abs(n.x - node.x), Math.abs(n.z - node.z)) >= 2)) return false
-    const f = bot.blockAt(new Vec3(n.x, n.y - 1, n.z))
+    const f = blockAtCached(n.x, n.y - 1, n.z)
     return !!f && f.type === farmlandId
   }
   patch(mv, 'getNeighbors', (orig) => function (node) {
     const previous = expansion
-    expansion = { node, blocks: new Map() }
-    let all
-    try { all = orig.call(mv, node) } finally { expansion = previous }
-    const out = all.filter(n => noAirRise(node, n) && (!doorCells.size || doorOk(node, n)))
-    if (farmlandDropCost > 0) for (const n of out) if (landsHardOnFarmland(node, n)) { n.cost += farmlandDropCost; stats.farmlandDropsPriced++ }
-    return out
+    if (!computeScope) expansion = { blocks: new Map(), ax: Math.floor(node.x) || 0, ay: Math.floor(node.y) || 0, az: Math.floor(node.z) || 0 }
+    try {
+      const all = orig.call(mv, node)
+      const out = all.filter(n => noAirRise(node, n) && (!doorCellsFast.size || doorOk(node, n)))
+      if (farmlandDropCost > 0) for (const n of out) if (landsHardOnFarmland(node, n)) { n.cost += farmlandDropCost; stats.farmlandDropsPriced++ }
+      return out
+    } finally {
+      expansion = previous
+    }
   })
 
   // Hatch contexts for the two vertical moves.

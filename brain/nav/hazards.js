@@ -4,8 +4,11 @@
 // Both are driven by `physicsTick` and own no timers.
 const { Vec3 } = require('vec3')
 const B = require('./blocks')
+const los = require('../los')
 
 const BURNING = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'campfire', 'soul_campfire', 'cactus'])
+const EXIT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+const EXIT_DY = [0, 1, -1]
 
 class HazardGuard {
   constructor({ bot, penalties, log = () => {}, onHazard = () => {} }) {
@@ -22,12 +25,25 @@ class HazardGuard {
   attach() { this.bot.on('physicsTick', this._onTick); return this }
   detach() { this.bot.removeListener('physicsTick', this._onTick); this.escape = null }
 
-  nameAt(x, y, z) { const b = this.bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))); return b ? b.name : null }
+  nameAt(x, y, z) {
+    const defAt = los.fastDefReader(this.bot)
+    if (defAt) { const d = defAt(Math.floor(x), Math.floor(y), Math.floor(z)); return d ? d.name : null }
+    const b = this.bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)))
+    return b ? b.name : null
+  }
   inDanger() {
     const p = this.bot.entity.position
     if (this.bot.entity.isInLava) return 'lava'
-    for (const dy of [0, 1]) { const n = this.nameAt(p.x, p.y + dy, p.z); if (n === 'lava' || n === 'fire' || n === 'soul_fire') return n }
-    const under = this.nameAt(p.x, p.y - 0.2, p.z)
+    const fx = Math.floor(p.x), fz = Math.floor(p.z)
+    const defAt = los.fastDefReader(this.bot)
+    const readName = defAt
+      ? (y) => { const d = defAt(fx, Math.floor(y), fz); return d ? d.name : null }
+      : (y) => { const b = this.bot.blockAt(new Vec3(fx, Math.floor(y), fz)); return b ? b.name : null }
+    const n0 = readName(p.y)
+    if (n0 === 'lava' || n0 === 'fire' || n0 === 'soul_fire') return n0
+    const n1 = readName(p.y + 1)
+    if (n1 === 'lava' || n1 === 'fire' || n1 === 'soul_fire') return n1
+    const under = readName(p.y - 0.2)
     if (under === 'magma_block' || under === 'campfire' || under === 'soul_campfire') return under
     return null
   }
@@ -36,16 +52,21 @@ class HazardGuard {
   pickExit() {
     const p = this.bot.entity.position
     const fx = Math.floor(p.x), fy = Math.floor(p.y + 1e-3), fz = Math.floor(p.z)
+    const defAt = los.fastDefReader(this.bot)
+    const read = defAt ? (x, y, z) => defAt(x, y, z) : (x, y, z) => this.bot.blockAt(new Vec3(x, y, z))
     let best = null
     for (let r = 1; r <= 3 && !best; r++) {
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        for (const dy of [0, 1, -1]) {
+      for (let i = 0; i < EXIT_DIRS.length; i++) {
+        const dx = EXIT_DIRS[i][0], dz = EXIT_DIRS[i][1]
+        for (let j = 0; j < EXIT_DY.length; j++) {
+          const dy = EXIT_DY[j]
           const x = fx + dx * r, y = fy + dy, z = fz + dz * r
-          const feet = this.nameAt(x, y, z), head = this.nameAt(x, y + 1, z), floor = this.nameAt(x, y - 1, z)
-          const bf = this.bot.blockAt(new Vec3(x, y, z)), bh = this.bot.blockAt(new Vec3(x, y + 1, z)), bg = this.bot.blockAt(new Vec3(x, y - 1, z))
-          if (!bf || !bh || !bg) continue
-          if (BURNING.has(feet) || BURNING.has(head) || BURNING.has(floor)) continue
-          if (bf.boundingBox !== 'empty' || bh.boundingBox !== 'empty' || bg.boundingBox !== 'block') continue
+          const bf = read(x, y, z)
+          if (!bf || bf.boundingBox !== 'empty' || BURNING.has(bf.name)) continue
+          const bh = read(x, y + 1, z)
+          if (!bh || bh.boundingBox !== 'empty' || BURNING.has(bh.name)) continue
+          const bg = read(x, y - 1, z)
+          if (!bg || bg.boundingBox !== 'block' || BURNING.has(bg.name)) continue
           const d = Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) + Math.abs(dy) * 0.5
           if (!best || d < best.d) best = { d, x: x + 0.5, y, z: z + 0.5 }
         }

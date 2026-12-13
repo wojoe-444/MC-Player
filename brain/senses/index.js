@@ -24,13 +24,39 @@ module.exports = function register(api) {
     const home = st.home ? new Vec3(...st.home) : null
     const c = home && me.distanceTo(home) < 48 ? home : me
     const x0 = c.x - N / 2, z0 = c.z - N / 2, cells = new Array(N * N).fill(null)
-    const air = (s) => { const b = bot.registry.blocksByStateId[s]; return !b || b.name === 'air' || b.name === 'cave_air' || b.boundingBox === 'empty' && !/water|lava/.test(b.name) }
+    const byState = bot.registry.blocksByStateId
+    const airCache = new Map()
+    const air = (s) => {
+      let v = airCache.get(s)
+      if (v !== undefined) return v
+      const b = byState[s]
+      v = !b || b.name === 'air' || b.name === 'cave_air' || (b.boundingBox === 'empty' && !/water|lava/.test(b.name))
+      airCache.set(s, v)
+      return v
+    }
+    const useCol = !!(bot.world && typeof bot.world.getColumnAt === 'function')
+    const cur = new Vec3(0, 0, 0)
     for (let i = 0; i < N; i++) {
+      const wz = z0 + i
       for (let j = 0; j < N; j++) {
+        const wx = x0 + j
+        let col = null
+        if (useCol) {
+          cur.x = wx; cur.y = c.y; cur.z = wz
+          try { col = bot.world.getColumnAt(cur) } catch { col = null }
+        }
+        const lx = wx & 15, lz = wz & 15
         for (let y = c.y + 30; y >= c.y - 30; y--) {
-          let s; try { s = bot.world.getBlockStateId(new Vec3(x0 + j, y, z0 + i)) } catch { break }
+          let s
+          if (useCol) {
+            if (!col) break
+            cur.x = lx; cur.y = y; cur.z = lz
+            try { s = col.getBlockStateId(cur) } catch { break }
+          } else {
+            try { s = bot.world.getBlockStateId(new Vec3(wx, y, wz)) } catch { break }
+          }
           if (s == null) break
-          if (!air(s)) { cells[i * N + j] = [bot.registry.blocksByStateId[s].name, y]; break }
+          if (!air(s)) { cells[i * N + j] = [byState[s].name, y]; break }
         }
       }
       if (i % 8 === 7) await yieldNow()

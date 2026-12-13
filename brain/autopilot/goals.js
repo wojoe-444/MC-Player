@@ -484,6 +484,13 @@ module.exports = function makeGoals(S, M, api, log) {
         delete S.woodProbe
       }
     }
+    // A verified empty return for food interrupts extraction. Keep the
+    // provisional cooldown and prior failures without charging a new one.
+    if (s.id === 'iron' && r === 'retreated') {
+      stepEnd(s.id, 'aborted', t0)
+      G.save()
+      return
+    }
     stepEnd(s.id, out || (r === 'explore' ? 'explore' : r ? 'ok' : 'fail'), t0)
     // a hand-over to explore is judged by its walk: one that got somewhere passes (picked again in 2 s); one that walked nowhere fails like any
     // failed run, so its cooldown grows. Counted as a pass, a stuck explore re-picked the food step every 2 s (autopilot-stalled:food, smeo 16:04)

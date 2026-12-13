@@ -171,7 +171,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     }
     return false
   }
-  async function mineOre(ctx, b, lk) {
+  async function mineOre(ctx, b, lk, { checkHazard = true } = {}) {
     if (lk.liquids.some(l => sight.cheb(l.pos, b.position) <= 1)) { skip('ore-beside-liquid'); return { ok: false } }
     if (protectedAt(b.position)) { skip('protected'); return { ok: false } }
     if (sight.supportsLadder(b.position)) { skip('ladder-wall'); return { ok: false } }
@@ -184,7 +184,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const r = await digBlock(ctx, fresh)
     if (!r.ok) { skip(r.why); return { ok: false } }
     state.stats.ores++
-    return { ok: true, hazard: !!hazardAt(floorVec(bot.entity.position)) }
+    return { ok: true, hazard: checkHazard ? !!hazardAt(floorVec(bot.entity.position)) : false }
   }
   // Mine every ore that is in view right now (and what the holes reveal), then pick up the drops. { ok } | { stop }
   async function harvest(ctx) {
@@ -197,9 +197,14 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (!o) break
       tried.add(k3(o.block.position))
       if (isFloor(o.block.position)) { floors.set(k3(o.block.position), o.block.position.clone()); continue }     // digging it would open a hole in a walkable floor: later, from the side
-      const r = await mineOre(ctx, o.block, lk)
-      if (r.hazard) return { stop: 'liquid' }
-      if (r.ok) tried.delete(k3(o.block.position))
+      const r = await mineOre(ctx, o.block, lk, { checkHazard: false })
+      if (r.ok) {
+        tried.delete(k3(o.block.position))
+        // The next iteration immediately rescans ores + liquids unless the loop ends here.
+        if (goalMet() || i === 39) {
+          if (hazardAt(floorVec(bot.entity.position))) return { stop: 'liquid' }
+        }
+      }
     }
     await collectDrops(ctx)
     return { ok: true }

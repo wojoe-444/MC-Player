@@ -8,7 +8,10 @@ const { holderOf, markPlacing } = require('../reflexes')
 const { isSoil } = require('../treefarm/trees')
 
 const AIR = /^(air|cave_air|void_air)$/
+const WATERISH_RE = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
+const SCULK_RE = /^sculk|^reinforced_deepslate/
 const { LOG_RE } = require('./timber')
+const { minimumTool } = require('../motor/tooltier')
 const PLANK_RE = /_planks$/
 const ORE_RE = /_ore$/
 const CANT_BREAK = /planks|brick|glass|_door|fence|slab|stairs|chest|barrel|furnace|_bed$|crafting_table|_wall$|lantern|banner|sign|bookshelf|rail|obsidian|bedrock|spawner|torch|ladder|scaffolding|sea_lantern|beacon|shulker|anvil|enchanting|brewing|cauldron|campfire|hopper|piston|lever|button|pressure_plate|trapdoor|concrete|terracotta|carpet|wool/
@@ -83,6 +86,9 @@ module.exports = function makeSkills({ bot, api, log }) {
     return best
   }
 
+  const waterloggableIds = new Set(mcData.blocksArray.filter(b => Array.isArray(b.states) && b.states.some(s => s.name === 'waterlogged')).map(b => b.id))
+  const blockIdCache = new Map()
+
   // ---------- world queries ----------
   S.block = (p) => { try { return bot.blockAt(p instanceof Vec3 ? p : v(p.x, p.y, p.z)) } catch { return null } }
   S.name = (p) => { const b = S.block(p); return b ? b.name : null }
@@ -92,23 +98,52 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.solid = (b) => !!b && b.boundingBox === 'block' && !S.isLiquid(b)
   S.eye = () => los.eyeOf(bot)
   S.canSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
-  S.exposed = (p) => { // a face of this block touches open space (air-like, not liquid)
-    for (const [dx, dy, dz] of SIX) { const b = S.block(v(p.x + dx, p.y + dy, p.z + dz)); if (b && b.boundingBox === 'empty' && !S.isLiquid(b)) return true }
+  const exposedWith = (p, defAt) => {
+    for (let i = 0; i < SIX.length; i++) {
+      const off = SIX[i]
+      const b = defAt ? defAt(p.x + off[0], p.y + off[1], p.z + off[2]) : S.block(v(p.x + off[0], p.y + off[1], p.z + off[2]))
+      if (b && b.boundingBox === 'empty' && !S.isLiquid(b)) return true
+    }
     return false
   }
+  S.exposed = (p) => exposedWith(p, los.fastDefReader(bot))
   // water a tunnel must not open into: the liquid, bubble columns, underwater plants (always water-filled) and any waterlogged block
-  S.isWaterish = (b) => !!b && (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name) || (typeof b.getProperties === 'function' && b.getProperties().waterlogged === true))
+  S.isWaterish = (b) => !!b && (WATERISH_RE.test(b.name) || ((b.type === undefined || waterloggableIds.has(b.type)) && typeof b.getProperties === 'function' && b.getProperties().waterlogged === true))
   S.hazardNear = (p, r = 1) => { // lava (or water for tunnels) next to a cell
     let lava = false, water = false, sculk = false
+    const defAt = los.fastDefReader(bot)
+    const px = p.x, py = p.y, pz = p.z
     for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
-      const b = S.block(v(p.x + dx, p.y + dy, p.z + dz)); if (!b) continue
-      if (b.name === 'lava') lava = true
-      else if (S.isWaterish(b)) water = true
-      else if (/^sculk|^reinforced_deepslate/.test(b.name)) sculk = true
+      if (defAt) {
+        const def = defAt(px + dx, py + dy, pz + dz)
+        if (!def) continue
+        const name = def.name
+        if (name === 'lava') lava = true
+        else if (!water && (WATERISH_RE.test(name) || (waterloggableIds.has(def.id) && S.isWaterish(S.block(v(px + dx, py + dy, pz + dz)))))) water = true
+        else if (!sculk && SCULK_RE.test(name)) sculk = true
+      } else {
+        const b = S.block(v(px + dx, py + dy, pz + dz)); if (!b) continue
+        if (b.name === 'lava') lava = true
+        else if (!water && S.isWaterish(b)) water = true
+        else if (!sculk && SCULK_RE.test(b.name)) sculk = true
+      }
+      if (lava && water && sculk) return { lava, water, sculk }
     }
     return { lava, water, sculk }
   }
-  S.blockIds = (re) => mcData.blocksArray.filter(b => (re instanceof RegExp ? re.test(b.name) : re.includes(b.name))).map(b => b.id)
+  S.blockIds = (re) => {
+    if (re instanceof RegExp) {
+      const k = re.source + '\0' + re.flags
+      let ids = blockIdCache.get(k)
+      if (!ids) {
+        ids = mcData.blocksArray.filter(b => re.test(b.name)).map(b => b.id)
+        if (blockIdCache.size >= 128) blockIdCache.clear()
+        blockIdCache.set(k, ids)
+      }
+      return ids.slice()
+    }
+    return mcData.blocksArray.filter(b => re.includes(b.name)).map(b => b.id)
+  }
 
   // Blocks of a kind that the bot can actually SEE from where it stands (exposed face + clear ray). Never an x-ray list.
   // spawners the bot has actually seen (an exposed face in line of sight, the same rule as ores: never through rock). Kept for good in
@@ -129,11 +164,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     try { ps = bot.findBlocks({ matching: ids, maxDistance: Math.min(radius, 40), count: Math.min(120, max * 4) }) } catch { return [] }
     const me = bot.entity.position
     const out = []; let losChecks = 0
-    ps.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    const defAt = los.fastDefReader(bot)
+    ps.sort((a, b) => a.distanceSquared(me) - b.distanceSquared(me))
     for (const p of ps) {
       if (out.length >= max) break
       if (S.banned('b' + key(p))) continue
-      if (!S.exposed(p)) continue
+      if (!exposedWith(p, defAt)) continue
       const b = S.block(p); if (!b) continue
       if (needSight && ++losChecks > 40) break
       if (needSight && !S.canSee(b)) continue
@@ -296,7 +332,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.toolFor = (block) => {
     let hand = Infinity
     try { hand = block.digTime(null, false, false, false, [], []) } catch {}
-    const best = require('../motor/tooltier').minimumTool(block, bot.inventory.items())      // the one definition of "minimum tool" (brain/motor/tooltier.js)
+    const best = minimumTool(block, bot.inventory.items())      // the one definition of "minimum tool" (brain/motor/tooltier.js)
     let bt = Infinity
     if (best) { try { bt = block.digTime(best.type, false, false, false, [], []) } catch {} }
     return { best, bt, hand }
@@ -319,8 +355,9 @@ module.exports = function makeSkills({ bot, api, log }) {
     const eye = S.eye(), c = v(target.x + 0.5, target.y + 0.5, target.z + 0.5)
     const d = c.minus(eye), dist = d.norm()
     if (dist < 1e-6) return null
-    try { return bot.world.raycast(eye, d.scaled(1 / dist), dist + 0.5) || null } catch { return null }
+    try { return los.fastRayWorld(bot).raycast(eye, d.scaled(1 / dist), dist + 0.5) || null } catch { return null }
   }
+  S.lookAtGoal = (pos, reach = 4.2) => new goals.GoalLookAtBlock(pos, los.fastRayWorld(bot), { reach })
 
   // Use the same policy when selecting a target and again when about to dig.
   function digRefusal(b, force = false) {
@@ -369,7 +406,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         }
       }
       const before = blocked && bot.entity.position.clone()
-      const r = await S.goto(new goals.GoalLookAtBlock(b.position, bot.world, { reach: 4.2 }), { dig, ms: escalate ? 30000 : 12000, escalate })
+      const r = await S.goto(S.lookAtGoal(b.position, 4.2), { dig, ms: escalate ? 30000 : 12000, escalate })
       // A protected obstruction needs a different sightline. Don't replay
       // the same stationary walk if the ray still hits that block.
       if (blocked && before.distanceTo(bot.entity.position) < 0.1 && !S.canSee(b) &&
@@ -602,14 +639,16 @@ module.exports = function makeSkills({ bot, api, log }) {
       }
       const tree = []
       const seen = new Set([key(start.position)]), q = [start.position]
+      const defAt = los.fastDefReader(bot)
       while (q.length && tree.length < 40) {
         const p = q.shift(); const b = S.block(p)
         if (b && LOG_RE.test(b.name)) tree.push(b)
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-          const np = v(p.x + dx, p.y + dy, p.z + dz), k = key(np)
+          const nx = p.x + dx, ny = p.y + dy, nz = p.z + dz, k = `${nx},${ny},${nz}`
           if (seen.has(k)) continue
           seen.add(k)
-          const nb = S.block(np); if (nb && LOG_RE.test(nb.name)) q.push(np)
+          const nb = defAt ? defAt(nx, ny, nz) : S.block(v(nx, ny, nz))
+          if (nb && LOG_RE.test(nb.name)) q.push(v(nx, ny, nz))
         }
       }
       tree.sort((a, b) => a.position.y - b.position.y)
@@ -799,7 +838,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     let t = S.tableNear(4)
     if (t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)) return t
     t = S.knownTable(48)
-    if (t) { const r = await S.goto(new goals.GoalLookAtBlock(t.position, bot.world, { reach: 3.5 }), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
+    if (t) { const r = await S.goto(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
     const placed = await S.placeWork('crafting_table')
     return placed
@@ -848,7 +887,7 @@ module.exports = function makeSkills({ bot, api, log }) {
         if (noTable) continue
         table = await S.ensureTable()
         if (!table) continue
-        if (!reachOk(table)) { await S.goto(new goals.GoalLookAtBlock(table.position, bot.world, { reach: 3.5 }), { ms: 20000 }) }
+        if (!reachOk(table)) { await S.goto(S.lookAtGoal(table.position, 3.5), { ms: 20000 }) }
       }
       try {
         const useTable = table || S.tableNear(4.5) || undefined
@@ -873,7 +912,7 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (!useTable && /updateSlot/.test(String(e.message)) && !noTable) {
             const tb = await S.ensureTable()
             if (!tb) throw e
-            if (!reachOk(tb)) await S.goto(new goals.GoalLookAtBlock(tb.position, bot.world, { reach: 3.5 }), { ms: 20000 })
+            if (!reachOk(tb)) await S.goto(S.lookAtGoal(tb.position, 3.5), { ms: 20000 })
             await craftBatch(r, times, tb)
           } else throw e
           }
@@ -922,7 +961,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     let f = S.furnaceNear(4)
     if (f && S.canSee(f)) return f
     f = bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })
-    if (f) { const r = await S.goto(new goals.GoalLookAtBlock(f.position, bot.world, { reach: 3.5 }), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff) return ff }
+    if (f) { const r = await S.goto(S.lookAtGoal(f.position, 3.5), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff) return ff }
     if (!S.has('furnace')) { if (!(await S.craft('furnace', 1))) return null }
     return await S.placeWork('furnace')
   }

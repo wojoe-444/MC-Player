@@ -70,3 +70,30 @@ Fixtures: [`test/audit-iron-injured-no-food.test.js`](../test/audit-iron-injured
 ## Commands run
 
 `node --test test/audit-iron-injured-no-food.test.js` (5/5 pass), `node --test test/fix-flag-custom-shaft-round-trip.test.js` (72/72 pass, unchanged), and one targeted existing test (`mining.shaft2`, "parked shaft job leaves", pass). No broad suite was run.
+
+## Review of #628: does the bot recover after it turns back? (2026-12-13)
+
+This was an independent review of 94e2394. I read the code and ran small offline fixtures in [`test/review-iron-retreat-liveness.test.js`](../test/review-iron-retreat-liveness.test.js). No production code was changed. No server, bed or live state was used.
+
+**Proven offline (fixture 1).** The fixture puts a bot on an empty trip at the bottom of a 32-block ladder shaft. It has 11 hp, a food bar of 16 and no food in the bag. The only bread is in a home chest. These parts run for real: plan.js, ladder.js and the expedition route. Then the actual picker with missions on chooses `restock`, the real restock step takes bread from the chest, and the real `eat` step eats it. The ladder physics, the chest and the bite itself are simulated. The bot climbs to the surface and comes home with the trip reset to `prepare`. The next picks are `restock`, then `eat`, then `iron`. While the bot is injured, the iron step's need gate keeps it out of the mine. Once there is usable food in the bag, the gate opens again.
+
+**Checked by reading only.**
+- *Loaded trips.* `need()` skips the injury gate when cargo is aboard, and every retreat point sends a loaded trip through `route.exit`. The gate never blocks a loaded return.
+- *A climb that fails during the retreat.* The step fails with `blocked ladder on return` and the trip stays in `extract`. `restock` is an ally of the mission and a surface step, so the picker climbs out through `M.goSurface` first: the ladder, then a digging go-to, then `M.surface`, then the reset. This is the same route a foodless bot had before #628. Before #628 the iron step was not due without food either, because `need()` already required 6 food points.
+- *Restart.* The trip is checkpointed, and the same surface-step climb applies.
+
+**Finding (reachable, low to moderate): a retreat that works is charged as a failed run.** `retreat()` ends with `route.fail`, so the step ends `fail` and `missions.stepEnded` adds one to the root's consecutive failures. The budget is 3. The restock and eat that follow are allies, not mission steps, so they do not reset the count. Two ordinary failed iron runs followed by one retreat close the mission as `failed: impossible for now: 3 failures in a row`, and the kind then rests for 30 min (fixture 2, pinned as `known defect`). Before #628 the same bot kept tunnelling, and that run usually ended `ok`. Missions have ended this way in trials before ([OFFLINE-IRON-446-TRIALS](OFFLINE-IRON-446-TRIALS.md)). A possible fix, not made here: report the food retreat as an interruption the mission resumes from, as an abort is, rather than as a failure.
+
+**Minor, not fixed.** These are design limits I noticed, not regressions.
+- `cannotHeal` does not count raw meat or golden carrots. The default auto-eat plugin (`brain/plugins`) eats both when health is under 14, so a bot carrying them may turn back even though it could have healed.
+- On the plain path with missions off, an injury while the first laddered shaft is being dug registers that shaft at its partial depth as finished (`digging` is set only for expeditions). The same happens with the existing `no ladders` stop.
+
+**Transferable lesson (generic; for the hands-off loop guide, not edited here).** A give-up budget should count failed runs only. When a job safely backs off to recover, such as retreating to eat, charging the back-off as a failure spends the budget that is meant to detect an impossible goal, and a well-behaved job can then be cancelled for being careful.
+
+Commands: `node --test test/review-iron-retreat-liveness.test.js test/audit-iron-injured-no-food.test.js test/fix-flag-custom-shaft-round-trip.test.js` (94/94 pass).
+
+## Follow-up on mission accounting
+
+The finding above describes the original #628 behavior. A verified empty expedition return for food now saves the prepare stage and reports an interruption through the ordinary step runner. The existing cooldown and earlier failures remain. No ingots, successful steps or progress are awarded. A blocked climb still counts as a failure. Loaded returns follow the normal delivery checks. This change applies only to missions with a shipment.
+
+The regression runs the step with two prior failures, verifies that the mission remains open, then checks that another genuine failure still ends it. A separate failed-climb control checks the failure counter. These are offline fixtures with simulated movement and inventory.
