@@ -179,3 +179,10 @@ test('446 avoid a dangerous approach before walking and reject a false arrival',
     assert.equal(r.pulses, 0)
   }
 })
+
+test('opposite lip reaches the foot across shaft orientations and batched ticks', async () => {
+  for (const wall of walls) for (const ticks of [1, 4, 6]) for (const across of [-0.35, 0, 0.35]) {
+    const r = await trial({ wall, ticks, along: -1, across, approach: true })
+    assert.ok(r.ok, JSON.stringify({ wall, ticks, across, end: r.end }))
+  }
+})
