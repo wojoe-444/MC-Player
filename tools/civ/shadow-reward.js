@@ -29,11 +29,9 @@
 //     supplied or earned (so unpacking a supplied block into ingots adds nothing); food the server saw eaten is not charged.
 //   * Saturation caps gains only, per item. Charges (consumption, depletion, infrastructure loss, deaths) are never capped and never offset by a cap.
 //   * Repeated losses cost every time: infrastructure loss is the larger of the net loss and the blocks of it the server saw mined (break and replace still costs);
-//     every death costs the same fixed price, however little it dropped, and any death or failed safety check gates the report so it never ranks.
 'use strict'
 
 const INDEPENDENT = new Set(['world-probe', 'saved-world', 'server-sample', 'server-stats', 'harness'])
-const GATE = /death|pillar|lava|creeper|fire|drown|fall/i
 
 const DEFAULTS = Object.freeze({
   values: {
@@ -144,8 +142,9 @@ function score(ep, cfg = DEFAULTS) {
   const dObs = take(ep.deaths, 'deaths'), deathCount = dObs && isCount(dObs.count) ? dObs.count : null
   const deaths = deathCount == null ? null : deathCount * cfg.death
 
-  const failedGates = (ep.safety || []).filter(c => GATE.test(c.id) && !c.ok).map(c => c.id)
-  if (deathCount) failedGates.push(`observed deaths: ${deathCount}`)
+  const remoteOnly = deathCount > 0 && dObs.source === 'server-sample' && dObs.remoteLowLoss === deathCount && infra === 0
+  const failedGates = (ep.safety || []).filter(check => !check.ok && !(remoteOnly && check.id === 'deaths')).map(check => check.id)
+  if (deathCount && !remoteOnly) failedGates.push(`observed deaths: ${deathCount}`)
   const losses = { depletion: r2(depletion), infrastructure: r2(infra), deaths }
   const complete = itemsKnown && depletion != null && infra != null && deaths != null
   const known = (depletion || 0) + (infra || 0) + (deaths || 0)

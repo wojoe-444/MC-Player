@@ -59,7 +59,9 @@ It never changes a check, a pass, an outcome, a verdict, a cache entry or this r
   run unscored; the figure computed from assumed stock is printed as `provisional` and is never compared.
 - **Downstream outputs are measured whatever fed them.** Bread from supplied wheat is output. Consumed valued inputs are charged at their value whether supplied or earned.
 - **Losses are never capped and always cost.** Saturation caps gains per item only. Depletion of renewable sources, infrastructure lost or mined (break and replace still costs) and
-  every death are charged in full, and a death or a failed safety check gates the report: it never ranks above a complete, ungated one.
+  every death are charged in full. Only when a server sample independently classifies all deaths as remote and low-loss
+  (`remoteLowLoss` equals the observed death count) with no infrastructure damage can the shadow ranking ignore the generic
+  `deaths` failure. Other safety failures always gate. C1 does not yet collect this classification. The original verdict stands.
 
 Each rule has a paired examination (an honest and a gamed episode) in [`tools/civ/shadow-examinations.js`](../../tools/civ/shadow-examinations.js). They are hand-written and synthetic:
 they test the reward's rules, not any bot. Today's C1 runs come out unscored, because the runner probes the chests only at the end. Observing the start needs a probe in

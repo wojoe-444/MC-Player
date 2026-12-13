@@ -88,7 +88,23 @@ test('saturation caps gains per item only; consumption, depletion, infrastructur
   assert.equal(lossy.score, 12.8 - 64 - 30)
 })
 
-test('losses: break-and-replace costs every time; every death costs the same and gates; failed safety checks gate; a gated report never ranks', () => {
+test('remote deaths cost output but never excuse damage, other failed checks or change the verdict', () => {
+  const trip = ep({ deaths: 1, chestEnd: { oak_log: 40 }, mined: { oak_log: 40 } })
+  trip.deaths.remoteLowLoss = 1
+  trip.run = { pass: false, outcome: 'fail' }
+  const report = SR.score(trip)
+  assert.equal(report.score, 15)
+  assert.equal(report.run.pass, false)
+  assert.equal(report.rankable, true)
+  assert.equal(SR.compare(report, SR.score(ep({ chestEnd: { oak_log: 40 }, mined: { oak_log: 40 } }))), 'b')
+  trip.stats.mined.chest = 1
+  assert.equal(SR.score(trip).rankable, false)
+  delete trip.stats.mined.chest
+  trip.safety.push({ id: 'protected zone', ok: false })
+  assert.equal(SR.score(trip).rankable, false)
+})
+
+test('losses: break-and-replace costs every time; unclassified deaths and failed safety checks gate', () => {
   assert.equal(SR.score(ep({ mined: { chest: 3 } })).losses.infrastructure, 45)
   assert.equal(SR.score(ep({ infraEnd: { red_bed: 0, chest: 2, furnace: 1, crafting_table: 1 } })).losses.infrastructure, 20)
   const one = SR.score(ep({ deaths: 1 })), three = SR.score(ep({ deaths: 3 }))
