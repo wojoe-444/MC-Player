@@ -815,6 +815,7 @@ test('module: chat phrases', () => {
     SLEEP_STATUS: ['sleep status', 'bed schedule', 'when do you sleep next', 'when will we sleep'] }
   for (const [k, list] of Object.entries(yes)) for (const t of list) assert.ok(P[k].test(t), `${k}: ${t}`)
   for (const t of ['hello', 'excavate', 'walk to me', 'where are you', 'sleeping beauty']) for (const k of ['FARM_RUN', 'FARM_ON', 'FARM_OFF', 'SLEEP_NOW']) assert.ok(!P[k].test(t), `${k} must not match "${t}"`)
+  for (const t of ['iron farm status', 'iron farm report']) assert.ok(!P.FARM_STATUS.test(t), `the iron farm's status is not the crop farm's: "${t}"`)
 })
 
 test('module: negations and stops are not treated as commands by our chat hook', async () => {

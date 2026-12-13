@@ -92,7 +92,22 @@
     "A played stop before a real hazard (lava or a cave) with nothing past it dug."
    ]
   },
-  { "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "provisional", "unlocks": ["civ-23", "civ-30"],
+   "assumptions": [
+    "The spawning half of the golem farm is a declared prerequisite built by a person: three or more villagers with beds and workstations, a spawn platform and the walled pit over the floor. The bot observes the villagers and the pit and never builds them.",
+    "Chests, hoppers and campfires come from a stocked materials chest (supplied, not renewable input).",
+    "A golem dying on the campfires drops iron that falls through the campfire into the hopper below; two chests side by side form one double chest; a hopper placed on a side face points into the block it was placed against."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/ironfarm.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock world: floor built from stocked materials with facings verified; observed prerequisites; never digs; baseline and the bot's own iron never credited; partial storage credits baseline first; two refills after an observed empty chest unlock renewable iron; measured output equals the mock's golem drops; dry and broken floors; stop and restart; commands; live io sneak, zone and sight" }
+   ],
+   "remaining": [
+    "One played run on the offline bed: a villager pod spawning golems over the built floor, golems dying on the campfires and the drops reaching the collection chest.",
+    "Server checks: sneak placement of hoppers and campfires against containers, hopper facing from the clicked face, the chest opening under hoppers, walking beside lit campfires.",
+    "A bounded played run (runs and minutes stated) on observed, unsupplied iron: nothing seeded in any chest, the output chest read at both ends, and golem kills counted by the server to separate drops from iron put in by hand."
+   ]
+  },
   { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
   {
    "id": "civ-22", "issue": 737, "title": "Manufacture bulk building materials", "status": "provisional", "unlocks": [],
