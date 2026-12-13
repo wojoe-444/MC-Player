@@ -259,13 +259,51 @@ test('run: both arms of every pair play the same frozen build from forks of one 
   const md = R.renderMarkdown(rep); assert.match(md, /## Validity/); assert.match(md, /Null, negative and inconclusive readings/); assert.match(md, /Noise floor/); assert.match(md, /Missing, excluded or invalid pairs/)
 })
 
+// A finished run can still have failed forks. Only the runner knows why a fork was never made.
+function checkControl(effect, run, rep, sources) {
+  const counts = rep.probes.map(p => {
+    const m = primary(rep, p.id)
+    return `${p.id}: ${p.complete}/${p.planned} pairs, ${m.clusters}/${sources} primary clusters, ${m.verdict} (${m.why})`
+  })
+  const details = [
+    `${effect}: ${run.status} ${run.reason || run.suspended || ''} arms=${run.ran} integrity=${run.integrity}`,
+    ...counts,
+    ...(run.forkFailures || []).map(f => `${f.pairId} [${f.code || 'source'}] ${f.reason}`),
+    ...rep.incomplete.map(i => `${i.pairId} ${i.reason}`)
+  ].join('\n')
+  assert.strictEqual(run.status, 'done', details)
+  assert.ok(run.integrity, details)
+  assert.strictEqual(run.forkFailures.length, 0, details)
+  assert.strictEqual(rep.incomplete.length, 0, details)
+  assert.strictEqual(run.ran, 2 * sources * rep.probes.length, details)
+  for (const p of rep.probes) assert.strictEqual(primary(rep, p.id).clusters, sources, details)
+  return details
+}
+
+test('run: synthetic control diagnostics retain failed fork and excluded arm reasons', async () => {
+  const w = setup(1), { expDir } = plan(w, { plan: { probes: ['route-revisit', 'depleted-site'] } })
+  let calls = 0
+  const executor = Y.syntheticExecutor({ effect: 'negative', fault: { kind: 'abort', arm: 'reset' } })
+  const run = await R.run(expDir, { executor, freeBytes: () => ++calls === 1 ? null : 1e12 })
+  const rep = R.analyze(expDir)
+  assert.strictEqual(run.status, 'done')
+  assert.throws(() => checkControl('negative', run, rep, 1), err => {
+    assert.match(err.message, /route-revisit\.camp-1-1\.r1 \[disk-unknown\] could not read the free disk space/)
+    assert.match(err.message, /depleted-site\.camp-1-1\.r1 arm-reset aborted \(synthetic abort\)/)
+    assert.match(err.message, /0\/1 primary clusters, inconclusive/)
+    return true
+  })
+})
+
 test('run: a null effect reads as null and a negative effect reads as hurt; neither is hidden or promoted', async () => {
   const w = setup(8), probes = ['route-revisit', 'depleted-site', 'false-belief', 'terrain-transfer']
   for (const [effect, want] of [['null', ['null', 'null', 'null', 'null']], ['negative', ['hurt', 'hurt', 'hurt', 'hurt']], ['positive', ['helped', 'helped', 'hurt', 'null']]]) {
     const { expDir } = plan(w, { plan: { probes } })
-    await R.run(expDir, { executor: Y.syntheticExecutor({ effect }), log: quiet })
+    // Match the synthetic store's disk budget for these tiny temp forks. Disk refusals are tested separately.
+    const run = await R.run(expDir, { executor: Y.syntheticExecutor({ effect }), freeBytes: () => 1e12, log: quiet })
     const rep = R.analyze(expDir)
-    assert.deepStrictEqual(probes.map(id => primary(rep, id).verdict), want, effect)
+    const details = checkControl(effect, run, rep, w.sources.length)
+    assert.deepStrictEqual(probes.map(id => primary(rep, id).verdict), want, details)
     const md = R.renderMarkdown(rep)
     if (effect !== 'positive') assert.ok(!/\*\*helped\*\*/.test(md.split('## Null')[0].split('## Results')[1].split('\n').filter(l => /\| primary \|/.test(l)).join('\n')), effect + ': no primary reads helped')
     assert.match(md.split('## Null')[1], effect === 'positive' ? /false-belief.*secondsToGoalCapped \(primary\): \*\*hurt\*\*/ : /\*\*(null|hurt)\*\*/, 'the negative or null readings are listed')
