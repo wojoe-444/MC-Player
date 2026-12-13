@@ -27,8 +27,7 @@ second trip. Advance virtual time 31 minutes before the third refill.
 | Ending logs / planks | 11 / 0 | 11 / 0 |
 
 The middle trip already skipped the grove via the failed-walk cache.
-A fourth request with only protected wood left must fail without walking,
-cutting or writing an unreachable-tree record.
+The original fourth request skipped all protected wood. A [later regression test](2026-12-13-wood-stock-protection-review.md) showed that one scouting walk can reveal other timber. The job now allows that walk when all candidates are protected.
 
 ## Limits and falsifiers
 

@@ -22,7 +22,7 @@ const Physics = upstream('./lib/physics')
 const nbt = upstream('prismarine-nbt')
 const interactableBlocks = upstream('./lib/interactable.json')
 
-function inject (bot) {
+function inject (bot, { waitForClearance = true } = {}) {
   const waterType = bot.registry.blocksByName.water.id
   const ladderId = bot.registry.blocksByName.ladder.id
   const vineId = bot.registry.blocksByName.vine.id
@@ -33,7 +33,7 @@ function inject (bot) {
   let dynamicGoal = false
   let path = []
   let pathUpdated = false
-  // Aim and confirmation share one placement deadline.
+  // Clearance, aim and confirmation share one placement deadline.
   // Only settlement frees the hand, even after a reset or deadline.
   let tick = 0
   let pendingHand = null
@@ -54,12 +54,30 @@ function inject (bot) {
     // Mineflayer 4.39.0 generic_place, default center of the selected face.
     const held = bot.heldItem
     if (held?.type !== type || !(held.count > 0)) throw new Error('Scaffold unavailable')
+    const checkPlacement = () => {
+      if (bot.heldItem !== held || held.type !== type || !(held.count > 0)) throw new Error('Scaffold changed')
+      if (!attempt.tower) return
+      if (!attempt.clear() ||
+          bot.blockAt(ref.position, false)?.stateId !== attempt.support ||
+          !stateMovements.replaceables.has(bot.blockAt(ref.position.plus(face), false)?.type)) {
+        throw new Error('Tower placement invalidated')
+      }
+    }
+    if (attempt.tower) {
+      // A late equip can miss the ascent. Keep jumping for the next one.
+      attempt.clear = () => bot.entity.position.y >= ref.position.y + 2 && bot.entity.velocity.y > 0
+      if (!attempt.clear()) {
+        await new Promise(resolve => { attempt.resume = resolve })
+        if (buildAttempt !== attempt) return
+      }
+      checkPlacement()
+    }
     // Match join.js forcePlaceLook when installed, otherwise retain the
     // plugin's slow turn. Even an instant aim yields before dispatch.
     const point = ref.position.offset(0.5 + face.x / 2, 0.5 + face.y / 2, 0.5 + face.z / 2)
     await bot.lookAt(point, bot._placeForced ? true : undefined)
     if (buildAttempt !== attempt) return
-    if (bot.heldItem !== held || held.type !== type || !(held.count > 0)) throw new Error('Scaffold changed')
+    checkPlacement()
     // No second await before generic_place writes. Keep stock confirmation.
     attempt.dispatched = true
     return bot._placeBlockWithOptions(ref, face, { swingArm: 'right', forceLook: 'ignore' })
@@ -195,6 +213,8 @@ function inject (bot) {
     const interrupt = digAttempt?.started
     releasePlacementControl('back')
     releasePlacementControl('sneak')
+    releasePlacementControl('jump')
+    buildAttempt?.resume?.()
     digAttempt = buildAttempt = null
     digging = placing = false
     placingBlock = returningPos = null
@@ -241,6 +261,7 @@ function inject (bot) {
   }
 
   bot.pathfinder.stop = () => {
+    if (buildAttempt?.tower && !buildAttempt.dispatched) return stop()
     stopPathing = true
   }
 
@@ -524,7 +545,13 @@ function inject (bot) {
 
     // Wait for settlement before planning against a possibly missing scaffold
     // or starting another edit with the same hand.
-    if (buildAttempt?.placing && handBlocked()) return
+    if (buildAttempt?.placing && handBlocked()) {
+      if (buildAttempt?.resume && buildAttempt.clear()) {
+        buildAttempt.resume()
+        buildAttempt.resume = null
+      }
+      return
+    }
 
     if (astarContext && astartTimedout) {
       const results = astarContext.compute()
@@ -643,13 +670,20 @@ function inject (bot) {
       }
       let canPlace = true
       if (placingBlock.jump) {
-        bot.setControlState('jump', true)
+        if (waitForClearance) holdPlacementControl('jump')
+        else bot.setControlState('jump', true)
         canPlace = placingBlock.y + 1 < bot.entity.position.y
       }
       if (canPlace) {
         // Hold through placement so another tick cannot replace this owner.
         if (!lockEquipItem.tryAcquire()) return
         const attempt = {}
+        if (waitForClearance && placingBlock.jump) {
+          attempt.tower = true
+          const support = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
+          if (support?.boundingBox !== 'block') return resetPath('place_error')
+          attempt.support = support.stateId
+        }
         buildAttempt = attempt
         const scaffoldType = block.type
         equipHand(block)
@@ -666,6 +700,7 @@ function inject (bot) {
               .then(function () {
                 if (buildAttempt !== attempt) return
                 releasePlacementControl('sneak')
+                releasePlacementControl('jump')
                 if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
               })
               .catch(_ignoreError => {
