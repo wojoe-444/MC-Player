@@ -8,6 +8,10 @@ const cp = require('child_process')
 const { EventEmitter } = require('events')
 const { gzipSync } = require('zlib')
 const E = require('../tools/offline/lib/experience-route')
+const { protocol } = require('../tools/offline/proximity-field')
+const { createDetourTrace } = require('../tools/offline/lib/detour-trace')
+const asyncFs = require('node:fs/promises')
+const { setTimeout: sleep } = require('node:timers/promises')
 const W = require('../tools/offline/lib/experience-walker')
 const K = require('../tools/offline/lib/experience-fork')
 const R = require('../tools/offline/lib/experience-run')
@@ -186,7 +190,7 @@ test('IPC worker success needs RCON arrival, and an inventory mismatch refuses p
   await assert.rejects(play('wrong-bag', 7, 28.5), /bread/)
 })
 
-test('detour sampling writes a per-interval timing split after play without changing the trace', async t => {
+function detourProbe(t, onPosition, verify) {
   const ctx = fixture(t), { root, build } = ctx
   const write = (rel, content) => {
     const f = path.join(build.dir, rel)
@@ -207,7 +211,8 @@ test('detour sampling writes a per-interval timing split after play without chan
   const field = { env: {}, installed() {}, ready() {}, expect() {}, command() {}, send() {}, finish() {} }
   let positions = 0
   const dir = path.join(root, 'probe')
-  const result = await E.session({ ...ctx, detour: true, deadline: performance.now() + 60000, field }, dir, spec, {
+  const run = () => E.session({ ...ctx, detour: true, deadline: performance.now() + 60000, field }, dir, spec, {
+    verify,
     preflight: async () => ({ ok: true }), worldUp: () => ({ up: false }),
     async launch(o) {
       const server = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
@@ -217,15 +222,54 @@ test('detour sampling writes a per-interval timing split after play without chan
         if (c === 'stop') { server.stdin.end(); return 'Stopping the server' }
         if (c.endsWith(' Inventory')) return '[{id: "minecraft:bread", count: 8}]'
         if (c.endsWith(' Pos')) {
-          if (++positions === 3) await new Promise(r => setTimeout(r, 300)) // the second probe sample answers late
+          await onPosition(++positions)
           return '[-27.5d, 64.0d, 0.5d]'
         }
         return 'Test passed'
       } }
       return { rcon, log: () => '[Server thread/INFO]: Stopping server\nSaving players\nSaving worlds\nThreadedAnvilChunkStorage: All dimensions are saved',
-        async stop() { if (server.exitCode == null) { server.stdin.end(); await new Promise(resolve => server.once('exit', resolve)) } } }
+        async stop() {
+          if (server.exitCode == null && server.signalCode == null) {
+            server.stdin.end()
+            await new Promise(resolve => server.once('exit', resolve))
+          }
+        } }
     }
   })
+  return { run, dir, build }
+}
+
+function interceptTrace(t, before) {
+  const append = asyncFs.appendFile
+  t.mock.method(asyncFs, 'appendFile', async (file, line, ...options) => {
+    if (path.basename(file) === 'trace.jsonl') await before(JSON.parse(line))
+    return append(file, line, ...options)
+  })
+}
+
+test('detour samples continue through a slow write and all events drain before verification', async t => {
+  let writing = false, overlapped = false, verified
+  interceptTrace(t, async e => {
+    if (e.kind === 'sample' && !overlapped) {
+      writing = true
+      await sleep(1100)
+      writing = false
+    }
+    if (e.kind === 'obstacle') await sleep(150)
+  })
+  const { run, dir, build } = detourProbe(t, async n => {
+    if (n === 3) {
+      overlapped = writing
+      await sleep(300)
+    }
+  }, () => {
+    verified = fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8')
+    return build.digest
+  })
+  const result = await run()
+  assert.ok(overlapped)
+  assert.equal(verified, result.trace.map(e => JSON.stringify(e) + '\n').join(''))
+  protocol.timing(dir, result.trace)
   const samples = result.trace.filter(e => e.kind === 'sample')
   assert.ok(samples.length >= 3)
   assert.equal(fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8'), result.trace.map(e => JSON.stringify(e) + '\n').join(''))
@@ -241,4 +285,76 @@ test('detour sampling writes a per-interval timing split after play without chan
     assert.equal(r.sleepMs == null, i === 0)
   })
   assert.ok(rows[1].rttMs >= 280 && rows[1].loopMaxMs < 250, JSON.stringify(rows[1]))
+  // A wall-clock change still fails even with continuous elapsed coverage.
+  rows[1].atMs += 200
+  fs.writeFileSync(path.join(dir, 'timing.jsonl'), [...rows, end].map(r => JSON.stringify(r) + '\n').join(''))
+  assert.throws(() => protocol.timing(dir, result.trace), /wall clock drift/)
+})
+
+test('failed play drains the accepted prefix and matching timing before rejection', async t => {
+  interceptTrace(t, e => e.kind === 'sample' && sleep(800))
+  const { run, dir } = detourProbe(t, n => {
+    if (n === 3) throw new Error('synthetic position failure')
+  })
+  await assert.rejects(run(), /synthetic position failure/)
+  const trace = fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.deepEqual(trace.map(e => e.kind), ['ready', 'sample'])
+  assert.equal(protocol.timing(dir, trace).samples, 1)
+  assert.ok(!fs.existsSync(path.join(dir, 'bot/node_modules')))
+})
+
+test('late append failure aborts before verification and leaves prior records', async t => {
+  let verified = false
+  interceptTrace(t, async e => {
+    if (e.kind === 'obstacle') { await sleep(100); throw new Error('synthetic disk failure') }
+  })
+  const { run, dir } = detourProbe(t, () => {}, () => { verified = true })
+  await assert.rejects(run(), /synthetic disk failure/)
+  assert.equal(verified, false)
+  const trace = fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(trace.at(-1).kind, 'sample')
+  protocol.timing(dir, trace)
+  assert.ok(!fs.existsSync(path.join(dir, 'bot/node_modules')))
+})
+
+test('a failed write aborts immediately and no later record crosses the hole', async t => {
+  const { root } = fixture(t)
+  const file = path.join(root, 'trace.jsonl')
+  interceptTrace(t, e => { if (e.n === 2) throw new Error('disk error') })
+  let abort
+  const aborted = new Promise(resolve => { abort = resolve })
+  const writer = createDetourTrace(file, abort)
+  const event = { n: 1 }
+  writer.append(event)
+  event.n = 2
+  writer.append(event)
+  writer.append({ n: 3 })
+  const error = await aborted
+  assert.match(error.message, /disk error/)
+  assert.throws(() => writer.append({ n: 4 }), error)
+  await assert.rejects(writer.close(), error)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"n":1}\n')
+})
+
+test('both queue limits reject further events but drain accepted UTF-8 lines', async t => {
+  const { root } = fixture(t)
+  for (const options of [{ maxLines: 1 }, { maxBytes: 6 }]) {
+    const file = path.join(root, Object.keys(options)[0])
+    const writer = createDetourTrace(file, assert.fail, options)
+    writer.append('界')
+    assert.throws(() => writer.append(1), /overflow/)
+    await assert.rejects(writer.close(), /overflow/)
+    assert.equal(fs.readFileSync(file, 'utf8'), '"界"\n')
+    assert.throws(() => writer.append(2), /closed/)
+  }
+})
+
+test('a real pause between samples still fails the proximity coverage audit', async t => {
+  const { run, dir } = detourProbe(t, n => {
+    if (n === 3) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3100)
+  })
+  const result = await run()
+  const samples = result.trace.filter(e => e.kind === 'sample')
+  assert.ok(samples[1].t - samples[0].t > 3)
+  assert.throws(() => protocol.timing(dir, result.trace), /sample order or gap/)
 })

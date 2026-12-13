@@ -21,6 +21,7 @@ const R = require('./experience-run')
 const St = require('./store')
 const M = require('./manifest')
 const { createSampleTiming } = require('./sample-timing')
+const { createDetourTrace } = require('./detour-trace')
 const { SINGLE_NAME: name, offlineUuid } = require('./agents')
 const seed = 453001, scenario = 'route-wall-v1', bag = { bread: 8 }
 const uuid = offlineUuid(name)
@@ -136,11 +137,17 @@ async function play(rc, installed, ctx, spec, monitor) {
   } finally { fs.closeSync(out) }
   let zero, ready, done, survey
   const events = [], trace = []
+  const traceFile = path.join(path.dirname(bot), 'trace.jsonl')
+  if (detour) monitor.writer = createDetourTrace(traceFile, e => monitor.abort(e))
   const elapsed = () => zero == null ? 0 : (performance.now() - zero) / 1000
   const note = m => {
-    const e = { ...m, t: elapsed() }
+    const t = elapsed()
+    const atMs = detour && m.kind === 'sample' ? Date.now() : null
+    const e = { ...m, t }
+    if (detour) monitor.writer.append(e)
+    else fs.appendFileSync(traceFile, JSON.stringify(e) + '\n')
     trace.push(e)
-    fs.appendFileSync(path.join(path.dirname(bot), 'trace.jsonl'), JSON.stringify(e) + '\n')
+    if (atMs !== null) timing.sample(t, atMs)
     if (!['decision', 'ready', 'done', 'sample', 'dispatch', 'settled', 'survey'].includes(m.kind)) events.push(e)
   }
   child.on('message', m => {
@@ -211,7 +218,6 @@ async function play(rc, installed, ctx, spec, monitor) {
         const target = survey?.target
         const pos = await position(cmd)
         note({ kind: 'sample', action, pos, during: !done, target })
-        timing?.sample(trace.at(-1).t)
         if (target) {
           assert.ok(near(pos, target), 'survey endpoint missed')
           survey = null
@@ -225,7 +231,6 @@ async function play(rc, installed, ctx, spec, monitor) {
     assert.equal(done.action, action)
     const pos = await position(cmd)
     note({ kind: 'sample', action, pos })
-    timing?.sample(trace.at(-1).t)
     const arrived = near(pos, action === 'return' ? A : B)
     if (action === 'encounter') {
       assert.ok(!arrived && D.qualifies(trace), 'training needs a real first hit')
@@ -336,9 +341,14 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
     result = await run(srv.rcon, installed, ctx, spec, monitor)
     monitor.check()
   } finally {
-    monitor.timing?.flush()
     try {
-      await monitor.bot?.dispose()
+      // Keep accepting IPC until the walker closes, including on failed play.
+      try {
+        await monitor.bot?.dispose()
+      } finally {
+        monitor.timing?.flush()
+        try { await monitor.writer?.close() } catch (e) { monitor.abort(e) }
+      }
       if (srv && result) await shutdown(srv, monitor)
       else if (srv) { srv.rcon.close(); await srv.stop() }
     } finally {

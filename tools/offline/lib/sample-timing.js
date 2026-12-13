@@ -6,7 +6,7 @@
 // could not say whether the runner's timer fired late, its event loop was held, or the RCON answer was
 // slow (docs/ROUTE-FIELD-GAP-2026-12-12.md). Each row splits one sample interval, on the same clock
 // as the trace's t, into the parts the loop passes through in order:
-//   after   previous sample stamp -> sleep start (trace append of the previous sample, survey ack)
+//   after   previous sample stamp -> sleep start (trace enqueue, survey ack)
 //   sleep   the fixed sleep as it actually lasted; timerLate = sleep minus the requested sleep
 //   pre     sleep end -> RCON command sent (monitor checks)
 //   rtt     RCON command sent -> answer received (server thread, RCON listener and loopback socket,
@@ -47,7 +47,7 @@ function createSampleTiming({ file, sleepMs = 450, maxRows = 1500, now = () => p
     // zero is the trace clock origin (performance.now at gameplay start)
     start(z) { zero = z; prev = z; marks = {}; n = 0; cpuMs(); loopMax() },
     mark(name) { if (zero != null) marks[name] = now() },
-    sample(t) {
+    sample(t, atMs = wall()) {
       if (zero == null || !Number.isFinite(t)) return
       const stamp = zero + t * 1000
       // Only marks taken inside this interval, in loop order, count. Missing parts stay null, never zero.
@@ -61,7 +61,7 @@ function createSampleTiming({ file, sleepMs = 450, maxRows = 1500, now = () => p
       const span = (a, b) => a != null && b != null ? round(b - a) : null
       const slept = at.sleep != null && at.wake != null
       const row = {
-        n: ++n, t, atMs: wall(), intervalMs: round(stamp - prev),
+        n: ++n, t, atMs, intervalMs: round(stamp - prev),
         afterMs: slept ? span(prev, at.sleep) : null,
         sleepMs: slept ? span(at.sleep, at.wake) : null,
         timerLateMs: slept ? round(at.wake - at.sleep - sleepMs) : null,
