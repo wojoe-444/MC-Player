@@ -123,7 +123,9 @@ async function runScenario(o) {
     if (!sup || base.relaunches) return
     const report = sup.report()
     base.relaunches = {}
+    base.clientLag = {}
     for (const { id, botDir } of A) {
+      base.clientLag[id] = require('./client-lag').capture(botDir)
       let bytes = null
       try {
         bytes = fs.readFileSync(path.join(botDir, 'join.log'))

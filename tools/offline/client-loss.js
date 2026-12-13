@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+'use strict'
+// Why did a saved two-player run lose its clients? Reads one run folder the bed kept (read-only) and prints, per server-side disconnect, the client,
+// server and host evidence side by side, with base rates. Prints derived numbers only, never raw log lines. See tools/offline/lib/client-loss.js.
+// Usage: node tools/offline/client-loss.js <run folder> [--json]
+const fs = require('fs')
+const path = require('path')
+const L = require('./lib/client-loss')
+
+function load(runDir) {
+  const read = (...p) => fs.readFileSync(path.join(runDir, ...p), 'utf8')
+  const result = JSON.parse(read('result.json'))
+  const life = (result.campaign && result.campaign.lifecycle) || result.lifecycle || []
+  const ids = Object.keys(result.players || {}).length ? Object.keys(result.players) : fs.readdirSync(path.join(runDir, 'players'))
+  const players = ids.map(id => ({ id, lag: result.clientLag?.[id], username: (result.players && result.players[id] && result.players[id].username) || id, lives: L.parseJoinTail(read('players', id, 'join-tail.log')) }))
+  const anchor = life.find(e => Number.isFinite(e.at) && Number.isFinite(e.t))
+  const t0 = anchor ? anchor.at - anchor.t * 1000 : Math.min(...players.flatMap(p => p.lives.map(l => l.start)))
+  return { t0, seconds: result.seconds, server: L.parseServerLog(read('server.log'), t0), players, samples: L.parseSamples(read('players', ids[0], 'samples.jsonl')) }
+}
+
+if (require.main === module) {
+  const dir = process.argv[2]
+  if (!dir) { console.error('usage: node tools/offline/client-loss.js <run folder> [--json]'); process.exit(2) }
+  const { rows, summary } = L.analyze(load(dir))
+  if (process.argv.includes('--json')) { console.log(JSON.stringify({ rows, summary }, null, 1)); process.exit(0) }
+  const hhmmss = (ms) => new Date(ms).toISOString().slice(11, 19)
+  console.log('player  kind        UTC       life_s  noticed_s  late6s  next_startup_s  overload_after  pre:max_loop_s tick_loss canary_s')
+  for (const r of rows) console.log([r.id.padEnd(7), r.kind.padEnd(10), hhmmss(r.at), String(r.lifeS ?? '-').padStart(7), String(r.noticedS ?? '-').padStart(9), (r.lateTimer ? 'yes' : '-').padStart(6),
+    String(r.nextStartupS ?? '-').padStart(15), (r.overloadAfter ? `+${r.overloadAfter.afterS}s ${r.overloadAfter.lagMs}ms` : '-').padStart(15), String(r.pre.maxLoopS ?? '-').padStart(14), String(r.pre.tickLoss ?? '-').padStart(9), String(r.pre.canaryS).padStart(8)].join(' '))
+  console.log(JSON.stringify(summary, null, 1))
+}
+
+module.exports = { load }
