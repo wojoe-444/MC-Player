@@ -257,27 +257,32 @@ async function unload(io, cfg, trip, save) {
     if (!count) continue
     if (trip.old[item] == null) trip.old[item] = tally(before, item)
     const bagBefore = io.count(item)
-    await io.store(box, item, count)
-    const out = Math.max(0, Math.min(count, bagBefore - io.count(item)))
-    const fromUnverified = Math.min(entry.unverified, out)
-    entry.unverified -= fromUnverified
-    entry.verified -= out - fromUnverified
-    moved[item] = { out, verified: out - fromUnverified }
-    save()
+    try { await io.store(box, item, count) } finally {
+      const out = Math.max(0, Math.min(count, bagBefore - io.count(item)))
+      const fromUnverified = Math.min(entry.unverified, out)
+      entry.unverified -= fromUnverified
+      entry.verified -= out - fromUnverified
+      moved[item] = { out, verified: out - fromUnverified }
+      add(trip.stored, item, out)
+      add(trip.uncredited, item, out)
+      save()
+    }
   }
   const after = await io.readChest(box)
   const readBack = after && !after.error
   if (!readBack) trip.notes.push(`the store chest was not read back (${after ? after.error : 'no read'}): nothing stored on this visit is credited`)
   if (!trip.crossedBack) trip.notes.push('the return crossing was not verified: nothing stored on this trip is credited')
   for (const [item, { out, verified }] of Object.entries(moved)) {
-    add(trip.stored, item, out)
     const gain = readBack ? tally(after, item) - tally(before, item) : 0
     if (gain > out) add(trip.gained, item, gain - out)
     const seen = Math.max(0, Math.min(out, gain))
     const settledUnverified = Math.min(out - verified, seen)
     const earned = trip.crossedBack ? Math.max(0, Math.min(verified, seen - settledUnverified)) : 0
     add(trip.earned, item, earned)
-    add(trip.uncredited, item, out - earned)
+    if (earned) {
+      trip.uncredited[item] -= earned
+      if (!trip.uncredited[item]) delete trip.uncredited[item]
+    }
   }
   save()
   if (hasCarry(trip)) return { ok: false, status: 'store-full', why: `the store chest took only part of the cargo; I still carry ${Object.keys(trip.carry).filter(item => carried(trip, item) > 0).map(item => `${carried(trip, item)} ${item}`).join(', ')}` }

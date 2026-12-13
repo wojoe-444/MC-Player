@@ -187,4 +187,4 @@ async function giveBack(io, book, st, c, save, log, spare = (item) => io.count(i
   record(arrived, moved - arrived)
 }
 
-module.exports = { runRestock, normalizeConfig, roomFor, tally, DEFAULTS }
+module.exports = { runRestock, normalizeConfig, roomFor, tally, put, spread, giveBack, DEFAULTS }

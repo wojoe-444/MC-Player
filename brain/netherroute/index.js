@@ -97,6 +97,7 @@ module.exports = function register(api) {
       match: (user, text) => ALL.some(pattern => pattern.test(text)),
       run(user, raw, norm) {
         const text = norm || String(raw || '').toLowerCase()
+        if (api.ownerName && user !== api.ownerName && ![STATUSRE, REPORTRE, STOPRE].some(pattern => pattern.test(text))) return say(`Only ${api.ownerName} can change or run the supply route.`)
         let match
         const at = (found, from) => [Number(found[from]), Number(found[from + 1]), Number(found[from + 2])]
         if ((match = PORTALRE.exec(text))) {

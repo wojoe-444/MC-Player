@@ -23,8 +23,7 @@ module.exports = function register(api) {
   let st = { active: false, config: { warehouse: [], keep: {}, requests: [] }, run: {} }
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); st = { ...st, ...saved, config: { ...st.config, ...(saved.config || {}) } } } catch {}
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
-  // the expedition kit job (brain/kits) reserves in the same book under requests named kit:...; its reservations are its own to release
-  const ours = (h) => !String(h.request || '').startsWith('kit:')
+  const ours = ownsWarehouseHold
   // the named warehouse chests (permission to take from them) and the protected reserve, for jobs that draw on the same warehouse (brain/kits)
   if (bot) bot.warehouseConfig = () => { const c = normalizeConfig(st.config); return { warehouse: c.warehouse, keep: c.keep } }
   const releaseHeld = (why) => { try { return book.release(by(), why, ours).length } catch (e) { log('release failed: ' + e.message); return 0 } }
@@ -115,5 +114,7 @@ module.exports = function register(api) {
     book
   }
 }
+function ownsWarehouseHold(hold) { return !/^(kit|coord|trade):/.test(hold.request || '') }
+module.exports.ownsWarehouseHold = ownsWarehouseHold
 module.exports.meta = require('./meta.json')
 module.exports.BOOK = BOOK

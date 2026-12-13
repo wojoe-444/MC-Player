@@ -437,19 +437,36 @@ function bodySkills(bot, dir) {
   }
   return skills
 }
+test('interrupted deposit stays uncredited and cannot consume personal quartz on resume', async () => {
+  const world = makeWorld()
+  const body = traveller(world, { bag: { quartz: 2 } })
+  const state = {}
+  const order = CONFIG([{ item: 'quartz', count: 40 }])
+  const store = body.io.store
+  body.io.store = async (...args) => { await store(...args); throw abortError() }
+  await assert.rejects(run(body, order, state), { name: 'AbortError' })
+  assert.strictEqual(state.trip.uncredited.quartz, 40)
+  assert.strictEqual(carriedOf(state.trip), 0)
+  body.io.store = store
+  await run(body, order, state, { mode: 'home' })
+  assert.strictEqual(world.count(OW, STORE, 'quartz'), 50)
+  assert.strictEqual(body.bag.quartz, 2)
+  assert.strictEqual(state.earned.quartz || 0, 0)
+})
+
 function moduleHost(bot, dir) {
   const said = [], submitted = [], cmds = [], handChecks = { count: 0 }
   const api = {
-    bot, goals: bot.goals, PRIORITY: { FURNACE: 30, FURNACE_IDLE: 9 },
+    bot, ownerName: 'Player', goals: bot.goals, PRIORITY: { FURNACE: 30, FURNACE_IDLE: 9 },
     scheduler: { submit: (task) => { submitted.push(task); return task }, cancel: () => {}, routine: () => {} },
     say: (text) => said.push(text), log: () => {}, statePath: (file) => path.join(dir, file), now: () => 1e9,
     safehand: { ensureSafeForMove: async () => { handChecks.count++ } },
     commands: { add: (command) => cmds.push(command) }
   }
-  const chat = (text) => {
-    const command = cmds.find(candidate => candidate.match('Player', text))
+  const chat = (text, user = 'Player') => {
+    const command = cmds.find(candidate => candidate.match(user, text))
     assert.ok(command, `no module answers "${text}"`)
-    command.run('Player', text, text)
+    command.run(user, text, text)
     return said.at(-1)
   }
   const runQueued = async (ctx = fakeCtx()) => {
@@ -474,6 +491,8 @@ test('module: declared by chat, two trips over the real fetch and store skills, 
     bot._ap = { S: bodySkills(bot, dir) }
     const host = moduleHost(bot, dir)
     const mod = require('../brain/netherroute')(host.api)
+    for (const command of ['supply ok', 'supply start', 'supply portal home 1 2 3']) assert.match(host.chat(command, 'Visitor'), /Only Player/)
+    assert.strictEqual(host.submitted.length, 0)
     assert.match(host.chat('supply start'), /not ready: name it first: "supply portal home X Y Z"/)
     host.chat(`supply portal home ${M_HOME_PORTAL.join(' ')}`)
     host.chat(`supply landing home ${M_HOME_LANDING.join(' ')}`)

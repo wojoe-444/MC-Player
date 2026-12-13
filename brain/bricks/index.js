@@ -34,7 +34,7 @@ function makeIo({ bot, S, ctx }) {
   return {
     checkpoint: () => ctx.checkpoint(),
     count: (name) => S.count(name),
-    charcoalReserve: () => bot.charcoalReserve?.() || 0,
+    charcoalReserve: () => Math.max(bot.charcoalReserve?.() || 0, bot.coordCharcoalReserve?.() || 0),
     freeSlots: () => bot.inventory.emptySlotCount(),
     goto: async (pos) => {
       if (!S.inZone(vec(pos))) return false
