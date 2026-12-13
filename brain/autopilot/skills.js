@@ -1006,7 +1006,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       !canSpend(mcData.items[d.id].name, -d.count * times))) throw Error('reserved project ingredients')
     return bot.craft(recipe, times, table)
   }
-  S.craft = async (name, count = 1, { noTable = false, depth = 0, tableWalk = S.goto } = {}) => {
+  S.craft = async (name, count = 1, { noTable = false, onHandOnly = false, depth = 0, tableWalk = S.goto } = {}) => {
     const item = mcData.itemsByName[name]
     if (!item) return false
     if (S.count(name) >= count) return true
@@ -1029,6 +1029,9 @@ module.exports = function makeSkills({ bot, api, log }) {
         const want = -d.count * times
         const ing = mcData.items[d.id]
         if (have(d.id) >= want) continue
+        // A bounded fuel craft must not convert more logs trying alternate
+        // stick recipes after the first recipe failed.
+        if (onHandOnly) { okAll = false; break }
         if (!(await S.craft(ing.name, want, { noTable, depth: depth + 1, tableWalk }))) { okAll = false; break }
       }
       if (!okAll) continue

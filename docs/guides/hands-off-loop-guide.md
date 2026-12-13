@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Interrupt a conversion between steps.** Check whether the picker can resume with the intermediate inventory. Two steps can price the same stock in different units and each expect the other to act.
+
 **Test both sides of a rounded boundary.** A planner can reach an integer coordinate while the actuator settles just short. Measure the final position under load and include a similar-looking surface that really does reach the threshold.
 
 **Test what a failed action changes before skipping it.** In the offline lighting benchmark, 70 sites generated 140 empty path failures including fallback walks. In a second world, even adding the fallback goals to the combined search missed a useful walk. A future shortcut could reuse the first expansion only if the navigator confirms zero legal moves from the start. Recheck that fact at each ordinary attempt after permission, cancellation and deadline checks. Keep per-goal arrival checks, ladder handling and opportunities for world updates.
@@ -183,6 +185,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| Cancelling after one log became four planks left both refill and torch preparation idle. | Refill counted 48 wood units while torches required 12 raw logs. | [Resume with prepared planks](../experiments/2026-12-13-low-stock-fuel.md) and recheck the reserve. | Test the next decision after each interruptible conversion. *(Transfers.)* |
 | Crafting searched for a place to use a table even when the bag held none. | A placement guard queried the world before checking stock. | [Checking stock first](../experiments/2026-12-13-workbench-search.md) saved 12 searches for 8 extra bag reads. | Count both sides of a reordered check across complete jobs. Fewer queries alone cannot establish a time saving. *(Transfers.)* |
 | A timber detour disappeared on the second refill and returned on the third. | A failed walk suppressed the target for 30 minutes. The fallback had lost the chopper's protection decision. | [Carried the refused cells through one job](../experiments/2026-12-13-wood-stock-protection.md). | Measure repeated work both before and after retry state expires, with equal delivered output and ending inventory. *(Transfers.)* |
 | Iron preparation and loaded return repeated a walk from the same spot. | A dirt path left the player 1/16 block below the required height. Stairs reached it. | Kept the path traversable and moved the endpoint to a grounded landing. See [offline measurements](../OFFLINE-IRON-HOME-SLAB.md#other-surfaces-and-loaded-return). | Compare the planner's coordinates with settled execution before excluding a class of targets. *(Transfers.)* |
