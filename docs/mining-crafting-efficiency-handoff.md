@@ -25,3 +25,18 @@ Constraints respected throughout:
   - `recipebook.find (12 recipes / ~990)`: **0.601 ms -> 0.003 ms (200x)** (`sha=34902419096738d1`)
 - **Verification**: 64/64 pass across `test/crafting-queries-opt.test.js` (7/7 new exact-parity & adverse-control tests), `test/crafting.test.js`, `test/crafting.bulk.test.js`, `test/crafting.silent.test.js`, and `test/crafting.stuck.test.js`.
 - **Honest limits**: `chests.entries()` intentionally still reads `chest-index.json` live from disk on every call to guarantee zero stale cross-tick cache; `planner.js` `obtainMemo` remains scoped to a single `plan()` call to preserve exact decision parity with the reference planner.
+
+## Pass 2 — Skill-contract craft feasibility (`brain/skillcontract/craftplan.js`)
+
+- **Files**: `brain/skillcontract/craftplan.js`, `tools/craftplan-bench.js`, `test/craftplan-opt.test.js`
+- **What changed**:
+  - Replaced per-node full-bag object spreads (`{ ...inv, [name]: ... }`) with a single mutable null-prototype ledger and a lightweight undo log that rolls back both modified keys and an inventory state-version ID on failed branches.
+  - Added per-`planCraft` call filtered recipe caching and stack-independent failed-subgoal memoization (`failMemo`, keyed by `(stateId, depth, n, name)` and gated on `minLoop >= myDepth` so ancestor-dependent cycle results are never mis-memoized).
+  - Hoisted regexes and eliminated per-ingredient `miss.concat(...)` reallocations.
+- **Measured impact** (`tools/craftplan-bench.js`, real 1.21.6 recipes + `withPlankVariants`, exact SHA-256 parity on all 3 workloads):
+  - `planCraft ordinary mix (30 cases)`: **10.397 ms -> 2.581 ms (4.03x)** (`sha=72e4e611bd08ec66`)
+  - `planCraft missing-wood tools (10 cases)`: **7.347 ms -> 0.604 ms (12.16x)** (`sha=e45deca7a9fbed09`)
+  - `planCraft feasible mining kit (10 cases)`: **0.228 ms -> 0.061 ms (3.74x)** (`sha=63dae7982891169d`)
+- **Verification**: 3/3 in `test/craftplan-opt.test.js` (including 1,372 reference-parity comparisons across 49 items x 7 bags x 4 table/allowTable flags, synthetic ancestor-cycle guard, caller non-mutation, dynamic `recipesOf` liveness, and `MAX_NODES` fail-open `unknown: true`), plus `test/skillcontract.test.js` (28/28) and `test/skillcontract.trace.test.js` (10/10). (Pre-existing failure in `test/skillcontract.skills.test.js` test 17 on base `d47cf9b` from `S.exposed` stub bypass in `#629`; addressed in Pass 3.)
+- **Honest limits**: `failMemo` is strictly scoped to a single `planCraft()` invocation (zero cross-call caching) and only memoizes stack-independent failed subgoals.
+
