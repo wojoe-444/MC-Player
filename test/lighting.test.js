@@ -239,7 +239,55 @@ function holdWrites(t) {
   return writes
 }
 
-test('lighting saves coalesce during a delayed write and include craft, speech and run timestamps', async t => {
+test('samples during one save interval stay dirty without queuing another write', async t => {
+  const bot = world(), l = lapi(bot), writes = holdWrites(t)
+  bot.emit('move')
+  await turn()
+  for (let i = 0; i < 30; i++) { l.clock.t += 2000; bot.emit('move') }
+  writes[0].finish()
+  await turn()
+  await turn()
+  assert.strictEqual(writes.length, 1)
+  assert.strictEqual(readState(l).routes[0][3], 1)
+  l.handle.stop()
+  assert.strictEqual(readState(l).routes[0][3], 31)
+})
+
+test('slow publication does not postpone the next route snapshot by another minute', async t => {
+  const bot = world(), l = lapi(bot), writes = holdWrites(t)
+  bot.emit('move')
+  await turn()
+  l.clock.t += 59000
+  bot.emit('move')
+  writes[0].finish()
+  await turn()
+  assert.strictEqual(writes.length, 1)
+  l.clock.t += 2000
+  bot.emit('move')
+  await turn()
+  assert.strictEqual(writes.length, 2)
+  writes[1].finish()
+  await turn()
+  assert.strictEqual(readState(l).routes[0][3], 3)
+  l.handle.stop()
+})
+
+test('a write spanning another interval queues one periodic follow-up', async t => {
+  const bot = world(), l = lapi(bot), writes = holdWrites(t)
+  bot.emit('move')
+  await turn()
+  for (let i = 0; i < 3; i++) { l.clock.t += 61000; bot.emit('move') }
+  writes[0].finish()
+  await turn()
+  await turn()
+  assert.strictEqual(writes.length, 2)
+  writes[1].finish()
+  await turn()
+  assert.strictEqual(readState(l).routes[0][3], 4)
+  l.handle.stop()
+})
+
+test('lighting forced saves coalesce inside one interval and include craft, speech and run timestamps', async t => {
   const bot = world(), l = lapi(bot)
   const writes = holdWrites(t)
   bot.emit('move')
@@ -249,7 +297,7 @@ test('lighting saves coalesce during a delayed write and include craft, speech a
   assert.strictEqual(l.handle.darkSpots()[0].n, 1)
   await turn()
   assert.strictEqual(writes.length, 1)
-  for (let i = 0; i < 20; i++) { l.clock.t += 61000; bot.emit('move') }
+  for (let i = 0; i < 20; i++) { l.clock.t += 2000; bot.emit('move') }
   await runIdle(l)
   await turn()
   assert.strictEqual(writes.length, 1)
@@ -265,6 +313,62 @@ test('lighting saves coalesce during a delayed write and include craft, speech a
   assert.deepStrictEqual(saved.routes, [[X0, BASE_Y + 1, Z0, 21, l.clock.t]])
   for (const field of ['lastCraftAskAt', 'lastNoTorchSayAt', 'lastRunAt']) assert.strictEqual(saved[field], l.clock.t)
   l.handle.stop()
+})
+
+test('offline lighting timing separates serialization, promise latency and delayed rename from lag', async t => {
+  const { capture, overlap } = require('../tools/offline/lib/client-lag')
+  const bot = world(), l = lapi(bot), writes = holdWrites(t)
+  const start = Date.UTC(2026, 0, 1)
+  let now = start
+  const proc = { env: {}, pid: 42, hrtime: { bigint: () => BigInt(now) * 1000000n } }
+  const preload = fs.readFileSync(require.resolve('../tools/bench/offline-preload'), 'utf8')
+  require('node:vm').runInNewContext(preload, {
+    process: proc, Date: class extends Date { constructor() { super(now) } },
+    require: name => name === 'module' ? {} : {
+      appendFile(file, data) { fs.appendFileSync(path.join(l.dir, file), data) }
+    }
+  })
+  process._offlineLightingSave = proc._offlineLightingSave
+  t.after(() => { delete process._offlineLightingSave })
+  const rename = fs.renameSync
+  let delay = 1100
+  t.mock.method(fs, 'renameSync', (...args) => { now += delay; rename(...args) })
+  const entries = l.handle.routes.entries.bind(l.handle.routes)
+  t.mock.method(l.handle.routes, 'entries', () => { now += 5; return entries() })
+  fs.writeFileSync(path.join(l.dir, 'idle.log'), '')
+  for (const latency of [7, 2000, 999]) {
+    l.clock.t += 61000
+    bot.emit('move')
+    await turn()
+    now += latency
+    writes.at(-1).finish()
+    await turn()
+    delay = 0
+  }
+  l.handle.stop()
+  const lag = capture(l.dir)
+  assert.deepStrictEqual(lag.rows, [])
+  assert.strictEqual(lag.truncated, false)
+  assert.strictEqual(lag.lightingTruncated, false)
+  assert.deepStrictEqual(lag.lighting, [
+    { start, at: start + 1112, pid: 42, snapshotMs: 5, asyncWriteMs: 7, renameSyncMs: 1100, phase: 'rename', status: 'ok' },
+    { start: start + 1112, at: start + 3117, pid: 42, snapshotMs: 5, asyncWriteMs: 2000, renameSyncMs: 0, phase: 'rename', status: 'ok' }
+  ])
+  assert.deepStrictEqual(overlap(lag, start + 1200, { start, pid: 41 }).lighting, [])
+  assert.deepStrictEqual(overlap(lag, start + 1200, { start, pid: 42 }).lighting, lag.lighting)
+  for (let i = 0; i < 130; i++) {
+    const mark = proc._offlineLightingSave()
+    now += 1000
+    mark?.('failed')
+  }
+  const file = path.join(l.dir, 'offline-lighting.log')
+  assert.strictEqual(fs.readFileSync(file, 'utf8').trim().split('\n').length, 129)
+  fs.appendFileSync(file, 'private error text\n')
+  const capped = capture(l.dir)
+  assert.strictEqual(capped.lighting.length, 128)
+  assert.strictEqual(capped.lightingTruncated, true)
+  assert.strictEqual(capped.truncated, false)
+  assert.ok(!JSON.stringify(capped).includes('private'))
 })
 
 test('failed write and rename preserve the last file and retry on the next sample', async t => {
