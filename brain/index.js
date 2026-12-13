@@ -532,14 +532,28 @@ module.exports = function attach(deps, startup) {
   }
   bot._brain = { reload, modules: () => handles.map(h => h._folder || h.name) }
   const reloadFile = statePath('reload.txt'), reloadOut = statePath('reload-out.txt')
-  const reloadPoll = setInterval(() => {
+  let reloadStopped = false, checkingReload = false, reloadDue = false
+  function pollReload() {
+    if (reloadStopped) return
+    if (checkingReload) { reloadDue = true; return }
+    checkingReload = true
+    fs.stat(reloadFile, (err, stat) => {
+      checkingReload = false
+      if (reloadStopped) return
+      // Metadata is only a hint. Read and claim the current command in one turn.
+      if (!err && stat.size > 0) consumeReload()
+      if (reloadDue) { reloadDue = false; pollReload() }
+    })
+  }
+  function consumeReload() {
     let t = ''; try { t = fs.readFileSync(reloadFile, 'utf8').trim() } catch { return }
     if (!t) return
-    try { fs.writeFileSync(reloadFile, '') } catch {}
+    try { fs.writeFileSync(reloadFile, '') } catch { return }
     const names = t === 'all' ? 'all' : t.split(/[\s,]+/).filter(Boolean)
     const out = reload(names)
     try { fs.writeFileSync(reloadOut, new Date().toISOString() + '\n' + out.join('\n') + '\n') } catch {}
-  }, 2000)
+  }
+  const reloadPoll = setInterval(pollReload, 2000)
   if (reloadPoll.unref) reloadPoll.unref()
 
   // module meta.json: a module whose "requires" is not loaded (disabled or failed) is logged once; never fatal
@@ -567,7 +581,15 @@ module.exports = function attach(deps, startup) {
     scheduler.start()
     log('BRAIN', `started; modules: ${handles.map(h => h.name).join(', ') || 'none'}; routines: ${scheduler.status().routines.map(r => r.name + (r.enabled ? '+' : '-')).join(' ')}`)
   }
-  function stop() { clearTimeout(newsTimer); clearTimeout(focusTimer); for (const h of handles) { try { h.stop && h.stop() } catch {} } clearInterval(eatGate); clearInterval(reflexTimer); bot._reflexes = null; bot.removeListener('messagestr', onMsg); bot.noAutoEat = false; scheduler.stop(); safehand.stop() }
+  function stop() {
+    reloadStopped = true
+    clearInterval(reloadPoll)
+    clearTimeout(newsTimer); clearTimeout(focusTimer)
+    for (const h of handles) { try { h.stop && h.stop() } catch {} }
+    clearInterval(eatGate); clearInterval(reflexTimer)
+    bot._reflexes = null; bot.removeListener('messagestr', onMsg); bot.noAutoEat = false
+    scheduler.stop(); safehand.stop()
+  }
 
   start()
   return { route, navigate, userStop: () => scheduler.userStop(), scheduler, safehand, furnace, commands, api, status: statusAll, stop, normalize }
