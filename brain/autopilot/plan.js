@@ -1398,17 +1398,16 @@ module.exports = function plan(G, S, M, api, log) {
           if (owner !== S.ctx || S.aborted()) throw Object.assign(Error('ladder return interrupted'), { name: 'AbortError' })
           S.check()
           if (route.trip() !== trip) return route.fail('shipment changed returning for ladders')
-          if (adaptive && !up) return route.fail('blocked returning for ladders')
           // LD.up walks back from the branch. A late drop here would
           // otherwise become part of the next descent's baseline.
-          if (up) {
-            route.pickup(trip)
-            if (trip.cargo) {
-              st.mineEmpty = 0
-              // Leave any remaining walk to the next picker turn.
-              return route.atHome() ? route.exit(trip, shaft) : true
-            }
+          route.pickup(trip)
+          if (trip.cargo) {
+            st.mineEmpty = 0
+            // Charge the failed climb. Leave retries and walks to the picker.
+            if (!up) return route.fail('blocked ladder on return')
+            return route.atHome() ? route.exit(trip, shaft) : true
           }
+          if (adaptive && !up) return route.fail('blocked returning for ladders')
           route.mark(trip, 'prepare', 'need eight ladders before extending')
           return route.fail('short of ladders for extension')
         }
