@@ -5,7 +5,37 @@
 const path = require('path')
 const fs = require('fs')
 const xyz = p => p && [p.x, p.y, p.z]
-function observe(api, emit, los) {
+
+// Origin diagnostics (2026-12-13 changed arm: two window_click packets with no
+// recorded owner). Code sites only: repo-relative file:line and the function
+// name. Frames outside the code root are dropped, so no absolute path, argument,
+// item data or chat text is kept. Recording never changes or drops a packet.
+const MAX_FRAMES = 8
+const RING = 8
+const RING_US = 3e6
+function originOf(root) {
+  const limit = Error.stackTraceLimit
+  let stack = ''
+  try { Error.stackTraceLimit = 32; stack = String(new Error().stack || '') } catch { return [] } finally { Error.stackTraceLimit = limit }
+  const base = path.resolve(root).toLowerCase() + path.sep
+  const sites = []
+  for (const line of stack.split('\n').slice(1)) {
+    const m = /^\s*at (async )?(?:(.*?) \()?(.+?):(\d+):\d+\)?$/.exec(line)
+    if (!m || path.resolve(m[3]) === __filename) continue
+    const file = path.resolve(m[3])
+    if (!path.isAbsolute(m[3]) || !file.toLowerCase().startsWith(base)) continue
+    const fn = String(m[2] || '').replace(/[^\w.$<> ]/g, '').slice(0, 48)
+    sites.push(`${m[1] ? 'async ' : ''}${fn ? fn + '@' : ''}${file.slice(base.length).split(path.sep).join('/')}:${m[4]}`)
+    if (sites.length === MAX_FRAMES) break
+  }
+  return sites
+}
+const num = v => Number.isSafeInteger(v) ? v : null
+// Only the slot coordinates of a click; never the item stacks it carries.
+const clickOf = d => ({ windowId: num(d?.windowId), slot: num(d?.slot), mode: num(d?.mode), button: num(d?.mouseButton),
+  changed: Array.isArray(d?.changedSlots) ? d.changedSlots.length : null })
+
+function observe(api, emit, los, { root = path.dirname(process.argv[1] || '.') } = {}) {
   const { bot, scheduler: s, nav } = api
   const board = bot._board
   const survey = 'board.teaching'
@@ -65,11 +95,27 @@ function observe(api, emit, los) {
     if (walking && Date.now() - lastMove >= 100) { record('move'); lastMove = Date.now() }
   })
   const write = bot._client.write
+  // Recent window clicks outside the survey window, so a burst that straddles
+  // dispatch can be read whole. Bounded by count and age; never emitted alone.
+  const recent = []
   bot._client.write = function (name, data) {
-    if ((walking || s.running?.name === survey) &&
-        /^(block_dig|block_place|use_item|use_entity|window_click|creative_inventory_action|trade_select|select_trade)$/.test(name)) {
-      record('interaction', { name, location: xyz(data?.location) })
-    }
+    try {
+      const inWindow = walking || s.running?.name === survey
+      if (inWindow && /^(block_dig|block_place|use_item|use_entity|window_click|creative_inventory_action|trade_select|select_trade)$/.test(name)) {
+        const now = Number(process.hrtime.bigint() / 1000n)
+        const extra = { origin: originOf(root), hotbar: num(bot.quickBarSlot) }
+        if (name === 'window_click') {
+          Object.assign(extra, clickOf(data))
+          const before = recent.filter(r => now - r.us <= RING_US)
+          if (before.length) extra.before = before
+          recent.length = 0
+        }
+        record('interaction', { name, location: xyz(data?.location), ...extra })
+      } else if (name === 'window_click') {
+        recent.push({ us: Number(process.hrtime.bigint() / 1000n), task: s.running?.name || null, hotbar: num(bot.quickBarSlot), ...clickOf(data), origin: originOf(root) })
+        if (recent.length > RING) recent.shift()
+      }
+    } catch { record('error') }
     return write.apply(this, arguments)
   }
   return mem => {
@@ -111,7 +157,7 @@ function preload() {
   require.cache[file].exports = Object.assign(function (api) {
     const handle = register(api)
     try {
-      bind = observe(api, emit, local('./brain/los'))
+      bind = observe(api, emit, local('./brain/los'), { root: path.resolve(path.dirname(file), '..', '..') })
       if (api.bot._memory.world) bind(api.bot._memory.world)
     } catch { emit({ type: 'error' }) }
     return handle
