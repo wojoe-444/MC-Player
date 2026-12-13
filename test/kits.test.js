@@ -219,7 +219,7 @@ test('a restart releases only the job\'s own reservations: a kit run keeps the w
   }
 })
 
-test('interrupted after the withdrawal: the next run delivers what it carries first and still never hands over its own bread', async () => {
+for (const eaten of [0, 3]) test(`interrupted withdrawal: preserve personal bread after eating ${eaten} while paused`, async () => {
   const w = world([[W1, chest({ bread: 32 })], [KIT, chest()]])
   const book = tmpBook()
   let fetchedOnce = false
@@ -229,11 +229,12 @@ test('interrupted after the withdrawal: the next run delivers what it carries fi
   openRequest(st, 'start', b.now)
   await assert.rejects(run(), /aborted/)
   assert.deepStrictEqual([b.bag.bread, st.restock.carry.map(c => c.n)], [21, [16]])
+  b.add('bread', -eaten)
   const mark = b.calls.length
   const r = await run()
   assert.strictEqual(r.status, 'ready', r.why)
-  assert.deepStrictEqual(fetched(b, mark), {}, 'nothing fetched twice: the carried bread was delivered')
-  assert.deepStrictEqual([w.count(KIT, 'bread'), b.bag.bread, w.count(W1, 'bread')], [16, 5, 16])
+  assert.deepStrictEqual(fetched(b, mark), eaten ? { bread: eaten } : {}, 'only missing cargo is fetched again')
+  assert.deepStrictEqual([w.count(KIT, 'bread'), b.bag.bread, w.count(W1, 'bread')], [16, 5, 16 - eaten])
   assert.strictEqual(r.record.attempt, 2)
 })
 

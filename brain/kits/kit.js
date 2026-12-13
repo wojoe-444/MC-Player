@@ -71,7 +71,14 @@ async function runKit(io, config, st, { book, by, source = {}, save = () => {}, 
 
   // the bot's own items of each kit line: what the bag holds beyond what it carries for the warehouse (an earlier, interrupted run)
   const carried = (item) => (st.restock.carry || []).filter(c => c.item === item).reduce((a, c) => a + c.n, 0)
-  const own = Object.fromEntries(cfg.loadout.map(l => [l.item, Math.max(0, io.count(l.item) - carried(l.item))]))
+  const items = new Set([...cfg.loadout, ...(st.restock.carry || [])].map(line => line.item))
+  const own = {}
+  for (const item of items) {
+    const cargo = carried(item)
+    const protectedCount = cargo ? st.restock.own?.[item] || 0 : 0
+    own[item] = Math.max(protectedCount, io.count(item) - cargo)
+  }
+  st.restock.own = own
 
   const finish = (status, why, lines = [], passes = 0) => {
     const t1 = totals()
