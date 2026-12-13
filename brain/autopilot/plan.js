@@ -281,7 +281,15 @@ module.exports = function plan(G, S, M, api, log) {
       const n = torchFuel(); if (!n) return false
       // one batch (1 fuel + 1 stick = 4 torches) at a time: asking for 24 at once fails when coal and charcoal are split across two recipe variants
       let ok = false
-      for (let i = 0; i < 16 && torchFuel() > 0 && cnt('torch') < 64; i++) { const before = cnt('torch'); await S.craft('torch', before + 4); if (cnt('torch') <= before) break; ok = true }
+      for (let i = 0; i < 16 && torchFuel() > 0 && cnt('torch') < 64; i++) {
+        const before = cnt('torch')
+        // Once this step's stock threshold is met, keep the last coal or
+        // charcoal for the expedition's next furnace load. Recheck after each craft.
+        if (before >= 24 && torchFuel() === 1 && route.trip()?.stage === 'prepare') break
+        await S.craft('torch', before + 4)
+        if (cnt('torch') <= before) break
+        ok = true
+      }
       note('torches now ' + cnt('torch'))
       return ok } },
 
