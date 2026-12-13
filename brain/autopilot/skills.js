@@ -1370,6 +1370,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     })
   }
 
+  require('./fastscan').registerSkills(S)
   return S
 }
 

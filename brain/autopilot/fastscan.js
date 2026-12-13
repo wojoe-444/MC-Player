@@ -18,74 +18,47 @@ try {
   OctahedronIterator = require('prismarine-world').iterators.OctahedronIterator
 } catch {}
 
-const STOCK_FB = new WeakMap()
-const STOCK_BA = new WeakMap()
-const STOCK_SB = new WeakMap()
-const STOCK_FN = new WeakMap()
+const STOCK = new WeakMap()
+const SKILLS = new WeakMap()
+let pluginSource, worldProto
+try {
+  pluginSource = Function.prototype.toString.call(require('mineflayer/lib/plugins/blocks'))
+  worldProto = require('prismarine-world/src/worldsync').prototype
+} catch {}
 const REGISTRY_CACHE = new WeakMap()
 const ID_ARRAY_MATCHER = new WeakMap()
 const POINT_SCRATCH = new Vec3(0, 0, 0)
 
-function isStockFindBlocks (bot) {
-  const fn = bot && bot.findBlocks
-  if (typeof fn !== 'function') return false
-  let ok = STOCK_FB.get(fn)
-  if (ok === undefined) {
+// Check the entire installed function, not a substring a wrapper could share.
+function stockReader (fn, name) {
+  if (typeof fn !== 'function' || !pluginSource) return false
+  if (!STOCK.has(fn)) {
     const src = Function.prototype.toString.call(fn)
-    ok = src.includes('OctahedronIterator') && src.includes('isBlockInSection')
-    STOCK_FB.set(fn, ok)
+    const marker = name === 'findBlocks' ? 'bot.findBlocks = ' + src : src
+    STOCK.set(fn, pluginSource.includes(marker) && src.startsWith(name === 'findBlocks' ? '(options) =>' : 'function ' + name + ' (') ? name : null)
   }
-  return ok
+  return STOCK.get(fn) === name
 }
 
-function isStockBlockAt (bot) {
-  const fn = bot && bot.blockAt
-  if (typeof fn !== 'function') return false
-  let ok = STOCK_BA.get(fn)
-  if (ok === undefined) {
-    const src = Function.prototype.toString.call(fn)
-    ok = src.includes('bot.world.getBlock(')
-    STOCK_BA.set(fn, ok)
-  }
-  return ok
+function registerSkills (S) {
+  SKILLS.set(S, { block: S.block, furnace: S.furnaceNear, table: S.knownTable, ids: S.blockIds })
 }
 
 function isStockSBlock (S) {
-  const fn = S && S.block
-  if (typeof fn !== 'function') return false
-  let ok = STOCK_SB.get(fn)
-  if (ok === undefined) {
-    const src = Function.prototype.toString.call(fn)
-    ok = src.includes('bot.blockAt(')
-    STOCK_SB.set(fn, ok)
-  }
-  return ok
-}
-
-function isStockSkillScan (fn, marker) {
-  if (typeof fn !== 'function') return false
-  let entry = STOCK_FN.get(fn)
-  if (!entry) {
-    const src = Function.prototype.toString.call(fn)
-    entry = {
-      furnace: src.includes('bot.findBlock(') && src.includes("'furnace'"),
-      table: src.includes('bot.findBlock(') && src.includes("'crafting_table'")
-    }
-    STOCK_FN.set(fn, entry)
-  }
-  return !!entry[marker]
+  return SKILLS.has(S) && SKILLS.get(S).block === S.block
 }
 
 function canFastScan (bot) {
   if (!OctahedronIterator || !bot || bot._disableFastScan) return false
   const w = bot.world
   if (!w || typeof w.getColumn !== 'function') return false
-  if (!w.constructor || w.constructor.name !== 'WorldSync') return false
+  if (!worldProto || Object.getPrototypeOf(w) !== worldProto || w.getBlock !== worldProto.getBlock ||
+      w.getColumn !== worldProto.getColumn || w.getColumnAt !== worldProto.getColumnAt) return false
   const g = bot.game
   if (!g || typeof g.minY !== 'number' || typeof g.height !== 'number') return false
   const reg = bot.registry
   if (!reg || !Array.isArray(reg.blocksArray) || !reg.blocks) return false
-  return isStockFindBlocks(bot) && isStockBlockAt(bot)
+  return stockReader(bot.findBlocks, 'findBlocks') && stockReader(bot.blockAt, 'blockAt')
 }
 
 function getRegistryCache (registry) {
@@ -112,7 +85,7 @@ function blockIds (bot, re) {
       : reg.blocksArray.filter(b => b.name === re).map(b => b.id)
     entry.byRe.set(key, out)
   }
-  return out
+  return out.slice()
 }
 
 // Build a compact stateId matcher { min, max, contiguous, table } for an array of block IDs.
@@ -169,9 +142,9 @@ function getStateMatcher (registry, matching) {
   }
   if (Array.isArray(matching)) {
     let byReg = ID_ARRAY_MATCHER.get(matching)
-    if (byReg && byReg.registry === registry && byReg.len === matching.length) return byReg.matcher
+    if (byReg && byReg.registry === registry && byReg.ids.length === matching.length && byReg.ids.every((id, i) => id === matching[i])) return byReg.matcher
     const m = buildStateMatcher(registry, matching)
-    if (m) ID_ARRAY_MATCHER.set(matching, { registry, len: matching.length, matcher: m })
+    if (m) ID_ARRAY_MATCHER.set(matching, { registry, ids: matching.slice(), matcher: m })
     return m
   }
   return null
@@ -392,7 +365,7 @@ function findBlocks (bot, options) {
 }
 
 function findBlock (bot, options) {
-  if (!options || options.useExtraInfo || !canFastScan(bot)) return bot.findBlock(options)
+  if (!options || options.useExtraInfo || !canFastScan(bot) || !stockReader(bot.findBlock, 'findBlock')) return bot.findBlock(options)
   const blocks = findBlocks(bot, options)
   if (!blocks.length) return null
   return bot.blockAt(blocks[0])
@@ -401,7 +374,7 @@ function findBlock (bot, options) {
 // Fast drop-in wrappers for S.furnaceNear(r) and S.knownTable(r) that preserve any mock/override on S.
 function furnaceNear (S, r = 4.5) {
   const bot = S && S.bot
-  if (bot && canFastScan(bot) && isStockSkillScan(S.furnaceNear, 'furnace')) {
+  if (bot && canFastScan(bot) && SKILLS.get(S)?.furnace === S.furnaceNear && SKILLS.get(S)?.ids === S.blockIds) {
     return findBlock(bot, { matching: blockIds(bot, 'furnace'), maxDistance: r }) || null
   }
   return S.furnaceNear(r)
@@ -409,7 +382,7 @@ function furnaceNear (S, r = 4.5) {
 
 function knownTable (S, r = 40) {
   const bot = S && S.bot
-  if (bot && canFastScan(bot) && isStockSkillScan(S.knownTable, 'table')) {
+  if (bot && canFastScan(bot) && SKILLS.get(S)?.table === S.knownTable && SKILLS.get(S)?.ids === S.blockIds) {
     return findBlock(bot, { matching: blockIds(bot, 'crafting_table'), maxDistance: r }) || null
   }
   return S.knownTable(r)
@@ -545,6 +518,7 @@ function hasAdjacentStateInRange (bot, x, y, z, min, max) {
 
 module.exports = {
   canFastScan,
+  registerSkills,
   isStockSBlock,
   blockIds,
   blockStateRange,

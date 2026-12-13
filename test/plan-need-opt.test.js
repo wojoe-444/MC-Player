@@ -327,3 +327,26 @@ test('custom overrides on bot.findBlocks, bot.blockAt, S.furnaceNear, and S.know
   assert.ok(FS.knownTable(fakeS, 48))
   assert.equal(fnCalls, 2)
 })
+
+test('reusing a mutable matching list respects replacements at the same length', () => {
+  const { bot, set } = makeRealBot(0)
+  set(2, 64, 2, registry.blocksByName.furnace.defaultState)
+  const matching = [registry.blocksByName.furnace.id]
+  const query = { matching, maxDistance: 4 }
+  assert.equal(FS.findBlocks(bot, query).length, 1)
+  matching[0] = registry.blocksByName.chest.id
+  assert.deepEqual(FS.findBlocks(bot, query), [])
+})
+
+test('custom single-block lookup is respected even when bulk lookup is stock', () => {
+  const { bot, set } = makeRealBot(0)
+  set(2, 64, 2, registry.blocksByName.furnace.defaultState)
+  bot.findBlock = () => null
+  assert.equal(FS.findBlock(bot, { matching: registry.blocksByName.furnace.id, maxDistance: 4 }), null)
+})
+
+test('a custom reader can filter a stock world without losing its policy', () => {
+  const { bot } = makeRealBot(0)
+  bot.blockAt = p => p.y < 64 ? null : bot.world.getBlock(p)
+  assert.equal(FS.canFastScan(bot), false)
+})

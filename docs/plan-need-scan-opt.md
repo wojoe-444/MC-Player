@@ -48,3 +48,7 @@ node --test test/plan-need-opt.test.js test/audit-iron-injured-no-food.test.js t
 ```
 
 Scope & limits: Synthetic offline 1.21.6 Prismarine chunks; no live server or gameplay trial. Parity covers stock Prismarine chunks (`SingleValueContainer`, `IndirectPaletteContainer`, `DirectPaletteContainer`), chunk unloads/reloads, dynamic block edits, and fallback when `bot.findBlocks`, `bot.blockAt`, `S.furnaceNear`, or `S.knownTable` are overridden.
+
+## Integration checks
+
+The initial timings above predate the integration fixes. The scanner now checks the installed Mineflayer function bodies and WorldSync methods before reading sections directly. Custom single-block lookups use their own method. Skill overrides are checked by identity. A reused array of block IDs is compared by content so a replacement at the same index takes effect immediately. The three regressions in test/plan-need-opt.test.js failed on the initial implementation and passed after repair. The offline timings do not measure server latency.
