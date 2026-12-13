@@ -170,11 +170,41 @@ module.exports = function plan(G, S, M, api, log) {
     const planks = Math.ceil(Math.max(0, sticks - cnt('stick')) / 4) * 2
     return Math.max(0, Math.ceil((planks - S.planks()) / 4))
   }
-  const shortWood = () => route.trip()?.stage === 'prepare' && st.ironLadders && S.logs() < ladderLogs(st.ironLadders)
+  function shaftEntry(h0, trip) {
+    // the entry: open flat ground 5-10 out from the bed, off the shelter, the farm and the grove, no water beside it
+    let entry = null
+    for (let r = 5; r <= 10 && !entry; r++) for (let a = 0; a < 16 && !entry; a++) {
+      const x = Math.round(h0.x + r * Math.cos(a * Math.PI / 8)), z = Math.round(h0.z + r * Math.sin(a * Math.PI / 8))
+      for (let yy = h0.y + 3; yy >= h0.y - 3; yy--) { const c = v(x, yy, z), g = S.block(c.offset(0, -1, 0)), a1 = S.block(c), a2 = S.block(c.offset(0, 1, 0))
+        if (!g || !a1 || !a2 || g.boundingBox !== 'block' || /leaves|log|wood|water|chest|bed|planks|farmland|torch/.test(g.name) || !S.isAir(a1) || !S.isAir(a2)) continue
+        if ((S.inShelter && S.inShelter(c)) || nearList(c, st.farm, 2) || nearList(c, st.grove, 2) || S.hazardNear(c.offset(0, -1, 0), 2).water) break
+        if (trip && (S.zoneRefuses?.(c) || S.isEstablished(g) || S.noDigAt?.(g.position, g.name) || inPen(c) ||
+          (st.avoidMines || []).some(q => Math.hypot(x - q[0], z - q[2]) < (q[3] || 48)))) break
+        entry = c; break }
+    }
+    return entry
+  }
+  const shaftLadders = entry => Math.min(64, Math.max(1, entry.y - 14))
+  // At home we can price the actual site before dispatching iron. Recheck
+  // the registry and terrain at execution, never reserve a site here.
+  function shortWood() {
+    const trip = route.trip()
+    if (trip?.stage !== 'prepare') return false
+    if (st.ironLadders) return S.logs() < ladderLogs(st.ironLadders)
+    if (st.mine?.ladder || injured() || !route.atHome()) return false
+    const h = home()
+    if (S.logs() >= ladderLogs(shaftLadders(h.offset(0, 3, 0)))) return false
+    const scope = G._pickScope
+    if (scope && 'shaftWood' in scope) return scope.shaftWood
+    const entry = !LD.nearestShaft(h, 250) && shaftEntry(h, trip)
+    const short = !!entry && S.logs() < ladderLogs(shaftLadders(entry))
+    if (scope) scope.shaftWood = short
+    return short
+  }
   const needsFuel = () => route.trip()?.stage === 'deliver' && S.fuelPlan?.(1) === null
   route.needsWood = () => shortWood() || needsFuel()
   async function stockLadders(trip, n) {
-    if (cnt('ladder') < n) await LD.ensureLadders(n)
+    if (cnt('ladder') < n) await LD.ensureLadders(n, { expedition: true })
     if (cnt('ladder') >= n) { delete st.ironLadders; return true }
     st.ironLadders = n
     route.mark(trip, 'prepare', 'ladder crafting short')
@@ -770,21 +800,11 @@ module.exports = function plan(G, S, M, api, log) {
           const depth = Math.max(10, h0.y - 14), woodLadders = Math.floor(S.logs() * 3.4 + S.planks() * 0.85 + S.count('stick') * 0.43)
           if (!trip && S.count('ladder') + woodLadders < depth) {
             note(`mine: a laddered shaft needs ${depth} ladders; have ${S.count('ladder')} and wood for ${woodLadders}, getting wood first`); st.wantLogs = Math.ceil((depth - S.count('ladder')) / 3.4) + 4; G.cool.iron = Date.now() + 3 * 60000; return false }
-          // the entry: open flat ground 5-10 out from the bed, off the shelter, the farm and the grove, no water beside it
-          let entry = null
-          for (let r = 5; r <= 10 && !entry; r++) for (let a = 0; a < 16 && !entry; a++) {
-            const x = Math.round(h0.x + r * Math.cos(a * Math.PI / 8)), z = Math.round(h0.z + r * Math.sin(a * Math.PI / 8))
-            for (let yy = h0.y + 3; yy >= h0.y - 3; yy--) { const c = v(x, yy, z), g = S.block(c.offset(0, -1, 0)), a1 = S.block(c), a2 = S.block(c.offset(0, 1, 0))
-              if (!g || !a1 || !a2 || g.boundingBox !== 'block' || /leaves|log|wood|water|chest|bed|planks|farmland|torch/.test(g.name) || !S.isAir(a1) || !S.isAir(a2)) continue
-              if ((S.inShelter && S.inShelter(c)) || nearList(c, st.farm, 2) || nearList(c, st.grove, 2) || S.hazardNear(c.offset(0, -1, 0), 2).water) break
-              if (trip && (S.zoneRefuses?.(c) || S.isEstablished(g) || S.noDigAt?.(g.position, g.name) || inPen(c) ||
-                (st.avoidMines || []).some(q => Math.hypot(x - q[0], z - q[2]) < (q[3] || 48)))) break
-              entry = c; break }
-          }
+          const entry = shaftEntry(h0, trip)
           if (!entry && trip) return route.fail('no safe shaft entry outside protected ground')
           if (!entry) { note('mine: no spot for a laddered shaft near home, a staircase this once'); }
           else {
-            const required = trip ? Math.min(64, Math.max(1, entry.y - 14)) : Math.min(64, depth)
+            const required = trip ? shaftLadders(entry) : Math.min(64, depth)
             if (!trip) await LD.ensureLadders(required)
             else if (!(await stockLadders(trip, required))) return false
             note(`mine: digging the laddered shaft at ${entry} (${S.count('ladder')} ladders)`)
