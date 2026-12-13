@@ -159,7 +159,23 @@
   },
   { "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "planned", "unlocks": [] },
   { "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "planned", "unlocks": [] },
-  { "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "planned", "unlocks": ["civ-32"] },
+  {
+   "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "provisional", "unlocks": ["civ-32"],
+   "assumptions": [
+    "Both portals, a landing beside each, the Nether source chest (in reach of the Nether landing) and the overworld store chest are declared by a person. The bot checks them by sight on every crossing but did not choose, build or light them.",
+    "The source chest stock is supplied by a person: the route shows that cargo can be moved through the portals into storage, not that the Nether produces it.",
+    "In the tests a portal sends the bot to its linked cell at once, and walking and the straight step are teleports; the work zone is read without the dimension (a Nether position is checked against the overworld zone)."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/netherroute.test.js", "at": "2026-12-13", "result": "pass", "summary": "two-dimension mock world: a 96 quartz order filled in two verified round trips (dimension and declared portal checked on arrival, both landings read safe), the store read before and after, only requested cargo taken, own quartz and old stock never stored or credited; lava, fire, a hole, a blocked or unloaded landing and hostiles refused; a stray arrival portal and an unsafe Nether landing left at once through the same portal; stranded, dead-portal and wrong-return cases block the route with the cargo kept; cancel in the Nether and \"supply home\" recovery, including a stop inside a fetch; lost cargo, another hand's units and an unread source chest never credited; two empty trips block; chat module over the real fetch and store skills and loading through brain/index.js" }
+   ],
+   "remaining": [
+    "One played run on the offline bed with two real lit portals: the bot walking into each portal, the dimension change, chunk loading at the arrival and the straight step onto each landing (the SegmentWalker step is replaced in the module test).",
+    "A played round trip twice in a row with every chest read at both ends, and a stop in the Nether followed by \"supply home\".",
+    "Server checks: portal linking when the declared portals are not an exact pair, the portal cooldown on a quick second entry, and hostile mobs and ghasts near the Nether landing.",
+    "A bounded played run (runs and minutes stated) on observed, unsupplied Nether stock (for example quartz the bot or a person mined in the same run), to separate production from moving supplied cargo."
+   ]
+  },
   { "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "planned", "unlocks": ["civ-33"] },
   { "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "planned", "unlocks": [] }
  ]

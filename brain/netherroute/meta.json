@@ -1,0 +1,13 @@
+{
+  "name": "netherroute",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in protected Nether supply route: crosses only through two declared portals, checks the dimension and both landings on every crossing, brings requested cargo from a Nether chest into a store chest, and credits only units seen at every step.",
+  "requires": [
+    "autopilot"
+  ],
+  "provides": [
+    "netherroute"
+  ],
+  "claims": []
+}
