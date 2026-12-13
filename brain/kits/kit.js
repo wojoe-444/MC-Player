@@ -27,7 +27,9 @@ const category = (item) => (CATEGORIES.find(([, re]) => re.test(item)) || ['othe
 const isPos = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger)
 const keyOf = (p) => p.join(',')
 const KIT = 'kit:'
-const ownsKitHold = (h) => String(h.request || '').startsWith(KIT)
+// a job that packs a kit through this loop reserves under its own request prefix, and a restart releases only the holds with that prefix
+const ownsHoldWith = (prefix) => (hold) => String(hold.request || '').startsWith(prefix)
+const ownsKitHold = ownsHoldWith(KIT)
 
 // -> { kitChest, loadout: [{ item, count, category }], refused: [{ item, why }], maxPasses }
 function normalizeKit(c = {}) {
@@ -53,7 +55,8 @@ function unblock(st) { st.blocked = null; st.failures = 0 }
 
 // st: persisted state, updated in place: { prov: { n, reason, requestedAt, attempts }, restock (the warehouse loop's own run state), failures, blocked, history, n }
 // source: the warehouse's named chests and protected reserve ({ warehouse, keep }), read when the run starts
-async function runKit(io, config, st, { book, by, source = {}, save = () => {}, log = () => {}, now = Date.now } = {}) {
+// holdPrefix: the request prefix of this job's reservations in the shared book (default kit:, the expedition kit job; brain/endprep uses end:)
+async function runKit(io, config, st, { book, by, source = {}, save = () => {}, log = () => {}, now = Date.now, holdPrefix = KIT } = {}) {
   const cfg = normalizeKit(config)
   st.history = st.history || []
   st.failures = st.failures || 0
@@ -101,14 +104,15 @@ async function runKit(io, config, st, { book, by, source = {}, save = () => {}, 
   if (!first || first.error) return finish('unreachable', `kit chest: ${first ? first.error : 'no read'}`)
   const before = Object.fromEntries(cfg.loadout.map(l => [l.item, tally(first, l.item)]))
 
-  const requests = cfg.loadout.map(l => ({ id: KIT + l.item, chest: cfg.kitChest, item: l.item, level: l.count }))
+  const ownsHold = ownsHoldWith(holdPrefix)
+  const requests = cfg.loadout.map(l => ({ id: holdPrefix + l.item, chest: cfg.kitChest, item: l.item, level: l.count }))
   let passes = 0, last = null
   while (passes < cfg.maxPasses) {
     io.checkpoint()
     passes++
     const d0 = totals().delivered
     last = await runRestock(io, { warehouse, keep: source.keep || {}, requests, maxTrip: 64 }, st.restock,
-      { book, by, save, log, keepBag: (item) => own[item] || 0, ownsHold: ownsKitHold })
+      { book, by, save, log, keepBag: (item) => own[item] || 0, ownsHold })
     if (last.status === 'stocked' || totals().delivered <= d0) break
   }
 
@@ -124,4 +128,4 @@ async function runKit(io, config, st, { book, by, source = {}, save = () => {}, 
   return finish('short', short.map(l => `${l.item} ${l.after}/${l.want}${whyOf(l.item) ? ` (${whyOf(l.item)})` : ''}`).join('; '), lines, passes)
 }
 
-module.exports = { runKit, normalizeKit, openRequest, unblock, category, IRREPLACEABLE, PRESET, DEFAULTS, MAX_FAILS, ownsKitHold }
+module.exports = { runKit, normalizeKit, openRequest, unblock, category, IRREPLACEABLE, PRESET, DEFAULTS, MAX_FAILS, ownsKitHold, ownsHoldWith }

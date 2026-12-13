@@ -28,7 +28,8 @@ under the board's exclusive lock (`brain/board/store.js` `acquire`: a lock of a 
 
 ## Other jobs on the same book
 
-The expedition kit job (`brain/kits`, CIV-23) draws on the same warehouse chests and book through `runRestock`. Its requests are named `kit:ITEM`; each
+The expedition kit job (`brain/kits`, CIV-23) draws on the same warehouse chests and book through `runRestock`. Its requests are named `kit:ITEM`
+(the End expedition kit of `brain/endprep`, CIV-32, uses `end:ITEM`); each
 job's restart releases only its own held reservations (`ownsHold`). `keepBag(item)` names the bot's own items of a kind (its food stack, restart fuel):
 a delivery or a return never hands those over, and carried items the bag no longer holds above them are booked as lost.
 
