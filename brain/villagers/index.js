@@ -32,6 +32,7 @@ function register(api) {
   const save = () => store.save(file, state, api.now, log)
 
   const trader = createTrader({ bot, say, gotoNear: api.gotoNear, tryGoto: api.tryGoto, goals: api.goals, safehand: api.safehand, stopNav: api.stopNav, canSee: api.canSee, config, state, save, now: api.now, log })
+  if (bot) bot.villagerTrader = trader
   const emeralds = () => bot.inventory.items().filter((i) => i.name === 'emerald').reduce((s, i) => s + i.count, 0)
 
   const job = (name, run) => scheduler.submit({ name: `villagers:${name}`, key: 'villagers', priority: PRIORITY.CHAT, onUserStop: 'cancel', abort: () => trader.abort(), run })

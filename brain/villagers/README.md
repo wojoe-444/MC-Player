@@ -28,6 +28,8 @@ Walks only after `safehand.ensureSafeForMove()`. Chat only when a command finish
 2. `api.gotoNear` must accept `reach` (it does: `brain/util.js`). The module uses `api.canSee`, `api.safehand`, `api.scheduler`, `api.commands`.
 3. The module needs `bot.openVillager` / `bot.trade` (mineflayer 4.39 has them); it relies on `villager_data` metadata for professions and tolerates
    it being absent (professions then come only from recorded trades).
+4. The trader is shared as `bot.villagerTrader` (with `known(id)`, `record(deal)` and `danger()`). The trade order job (`brain/supply`, CIV-30)
+   uses it to observe offers and buy equipment, so its line of sight, approach and window handling are the same; its deals go into this ledger.
 
 ## Not yet verified live (needs one real villager)
 Profession metadata shape on 1.21.6, `stored_enchantments` parsing of enchanted-book offers, and the 3-block reach used in `approach()`. The first

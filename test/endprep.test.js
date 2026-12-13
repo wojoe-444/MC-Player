@@ -309,12 +309,11 @@ test('reservations: a kit restart and a warehouse restart leave the End kit\'s h
   const courier = kitIo(sim, clock)
   await runKit(courier.io, { kitChest: FARM, loadout: [{ item: 'bread', count: 4 }] }, {}, { book, by: 'A', source: { warehouse: [WH] }, now: () => clock.clock })
   assert.strictEqual(held(), 1, 'the expedition kit job left the End kit hold alone')
-  const warehouseOwns = (hold) => !/^(kit|end|coord):/.test(hold.request || '')
+  const warehouseOwns = require('../brain/warehouse').ownsWarehouseHold
   await runRestock(courier.io, { warehouse: [WH], requests: [{ chest: FARM, item: 'bread', level: 8 }] }, {}, { book, by: 'A', ownsHold: warehouseOwns })
   assert.strictEqual(held(), 1, 'the warehouse job left it too')
   assert.ok(!ownsKitHold({ request: HOLD_PREFIX + 'ender_eye' }))
-  const source = fs.readFileSync(path.join(__dirname, '..', 'brain', 'warehouse', 'index.js'), 'utf8')
-  assert.match(source, /\^\(kit\|end\|coord\):/, 'the warehouse module keeps End kit holds out of its own releases')
+  for (const prefix of ['end:', 'kit:', 'coord:', 'trade:']) assert.strictEqual(warehouseOwns({ request: prefix + 'ender_eye' }), false)
   await runKit(courier.io, { kitChest: PICKUP, loadout: [{ item: 'ender_eye', count: 2 }] }, {}, { book, by: 'A', source: { warehouse: [WH] }, now: () => clock.clock, holdPrefix: HOLD_PREFIX })
   assert.strictEqual(held(), 0, 'the End kit\'s restart released its own stale hold and settled its new one')
   assert.deepStrictEqual(book.holds().filter(hold => hold.why === 'restart').map(hold => hold.request), [HOLD_PREFIX + 'ender_eye'])
@@ -386,16 +385,16 @@ function moduleHost(bot, dir, nav) {
   const said = [], submitted = [], cmds = []
   let clock = 1e9
   const api = {
-    bot, PRIORITY: { FURNACE: 30, FURNACE_IDLE: 9 }, goals, nav, safehand: { ensureSafeForMove: async () => {} },
+    bot, ownerName: 'Player', PRIORITY: { FURNACE: 30, FURNACE_IDLE: 9 }, goals, nav, safehand: { ensureSafeForMove: async () => {} },
     scheduler: { submit: (task) => { submitted.push(task); return task }, cancel: () => {}, routine: () => {} },
     say: (text) => said.push(text), log: () => {}, statePath: (name) => path.join(dir, name), now: () => clock,
     warehouseBook: path.join(dir, 'shared', 'warehouse-book.json'),
     commands: { add: (command) => cmds.push(command) }
   }
-  const chat = (text) => {
-    const command = cmds.find(entry => entry.match('Player', text))
+  const chat = (text, user = 'Player') => {
+    const command = cmds.find(entry => entry.match(user, text))
     assert.ok(command, `no module answers "${text}"`)
-    command.run('Player', text, text)
+    command.run(user, text, text)
     return said.at(-1)
   }
   const runQueued = async () => {
@@ -453,6 +452,10 @@ test('module: "end prepare" walks to a real ring of frames and back, sizes the e
     const records = bot._ap.S.contract.history().filter(record => record.skill === 'fetch' || record.skill === 'store')
     assert.ok(records.length > 0 && records.every(record => record.status === 'success' && record.verified === 'checked'))
     assert.deepStrictEqual(mods.endprep.book.active(), [], 'every reservation settled')
+    assert.match(host.chat('end prepare', 'Visitor'), /Only Player/)
+    assert.match(host.chat('end chest 2 64 4', 'Visitor'), /Only Player/)
+    host.chat('end chest 2 64 4')
+    assert.match(host.chat('end status'), /not ready: the route endpoints changed; the pickup chest has not been checked/)
   } finally {
     if (prevRegistry === undefined) delete process.env.BOT_REGISTRY; else process.env.BOT_REGISTRY = prevRegistry
     testRig.stop(); try { bot.emit('end') } catch {}

@@ -117,11 +117,13 @@ function readiness(config, st, now = Date.now) {
   const route = st.route || null
   if (!route) reasons.push('the route has not been walked')
   else if (route.status !== 'verified') reasons.push(`the last route check was ${route.status}`)
+  else if (route.from?.join() !== cfg.pickup?.join() || route.to?.join() !== cfg.portal?.join()) reasons.push('the route endpoints changed')
   else if (now() - route.finishedAt > cfg.routeMaxAgeMs) reasons.push(`the route check is ${Math.round((now() - route.finishedAt) / 3600000)} h old`)
   const kit = ((st.kit && st.kit.history) || []).at(-1) || null
   const sized = endLoadout(cfg, route && route.status === 'verified' ? route : null)
   if (!kit) reasons.push('the kit has not been packed')
   else if (kit.status !== 'ready') reasons.push(`the last packing was ${kit.status}`)
+  else if (kit.kitChest?.join() !== cfg.pickup?.join()) reasons.push('the pickup chest has not been checked')
   else {
     const read = new Map(kit.lines.map(line => [line.item, line.after]))
     const short = sized.loadout.filter(line => (read.get(line.item) || 0) < line.count)

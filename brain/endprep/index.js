@@ -236,6 +236,7 @@ module.exports = function register(api) {
       match: (user, text) => [CHESTRE, PORTALRE, KITSHOWRE, PRESETRE, ADDRE, DROPRE, SPARERE, RETRYRE, STOPRE, STATUSRE, DRAGONRE].some(re => re.test(text)),
       run(user, raw, norm) {
         const text = norm || String(raw || '').toLowerCase()
+        if (api.ownerName && user !== api.ownerName && ![STATUSRE, STOPRE, KITSHOWRE, DRAGONRE].some(pattern => pattern.test(text))) return say(`Only ${api.ownerName} can change End preparation.`)
         let match
         if (DRAGONRE.test(text)) return say('The dragon is yours to fight. I find the way, stage the kit and stay out of the End.')
         if ((match = CHESTRE.exec(text))) { st.config.pickup = [Number(match[1]), Number(match[2]), Number(match[3])]; unblock(kitState()); save(); return say(`End pickup chest set to ${st.config.pickup.join(' ')}. The route starts there and I only ever add to it.`) }
@@ -264,6 +265,7 @@ module.exports = function register(api) {
       match: (user, text) => TASKRE.test(text),
       run(user, raw, norm) {
         const match = TASKRE.exec(norm || String(raw || '').toLowerCase())
+        if (api.ownerName && user !== api.ownerName) return say(`Only ${api.ownerName} can start End preparation.`)
         return start(TASKS[match[1].toLowerCase()])
       } })
   } catch (error) { log('command not added: ' + error.message) }

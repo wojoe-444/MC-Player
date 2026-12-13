@@ -87,7 +87,7 @@ async function runKit(io, config, st, { book, by, source = {}, save = () => {}, 
     const t1 = totals()
     const moved = Object.fromEntries(['taken', 'delivered', 'returned', 'lost'].map(k => [k, (t1[k] || 0) - (t0[k] || 0)]))
     const at = now()
-    const rec = { n: prov.n, reason: prov.reason, attempt: prov.attempts, requestedAt: prov.requestedAt, finishedAt: at, status, why, passes, ...moved, lines }
+    const rec = { n: prov.n, kitChest: cfg.kitChest, reason: prov.reason, attempt: prov.attempts, requestedAt: prov.requestedAt, finishedAt: at, status, why, passes, ...moved, lines }
     if (status === 'ready') {
       rec.readinessMs = at - prov.requestedAt
       st.failures = 0; st.prov = null

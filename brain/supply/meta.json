@@ -1,0 +1,16 @@
+{
+  "name": "supply",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in trade order: keeps a number of one utility equipment item in an order chest by buying it from villagers with warehouse emeralds above the reserve, measured payment and verified delivery.",
+  "requires": [
+    "autopilot",
+    "charcoal",
+    "warehouse",
+    "villagers"
+  ],
+  "provides": [
+    "supply"
+  ],
+  "claims": []
+}
