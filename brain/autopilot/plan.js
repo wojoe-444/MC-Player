@@ -687,6 +687,9 @@ module.exports = function plan(G, S, M, api, log) {
           if (trip.cargo) return route.exit(trip, ladderShaft())
           if (!await route.returnHome(ladderShaft())) return false
           route.mark(trip, 'prepare', 'back for food')
+          G.stepWhy = 'injured without usable food'
+          G.note('iron: back home for food')
+          return 'retreated'
         } else await M.goSurface()
         return route.fail('injured without usable food')
       }

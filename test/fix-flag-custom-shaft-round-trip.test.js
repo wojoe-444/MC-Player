@@ -184,7 +184,7 @@ test('injury on the walk back to the foot cancels the next branch and climbs wit
     S.foodPoints = () => 0
     return result
   }
-  assert.equal(await iron.run(), false)
+  assert.equal(await iron.run(), 'retreated')
   assert.equal(branches, 1)
   assert.ok(G.ironRoute.atHome())
   assert.equal(trip.stage, 'prepare')
