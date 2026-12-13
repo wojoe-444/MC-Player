@@ -37,3 +37,34 @@ node --test --test-concurrency=1 test/iron-final-drop.test.js test/offline-iron-
 ```
 
 All 53 tests passed, including 14 paired scenarios. No production files changed.
+
+## Follow-up with ordinary autonomous gathering
+
+On 003cc3d the mixed-ore gather call already yielded once after mining. When it reported one block mined and the inventory showed no matching gain, the skill contract also requested an inventory sync. In the rig that gave the bot 50 ms plus the existing 500 ms sync before returning. I reproduced zero gain at +50 ms with the unmodified gather code.
+
+The new gather code watches for item spawns in the exact mined cell during this existing window. The next mining attempt discards the previous watch. On return it removes the listeners, checks the task and time left, and allows one ordinary pickup attempt targeting only the newly observed raw iron. No callback moves the bot. The attempt is capped at 1,250 ms and by both remaining budgets. The contract still records the inventory it saw before recovery. Gather still returns the number mined. Callers checking the bag after gather see any additional iron.
+
+The paired fixture uses the shaft's mixed-ore expression, radius 7 and count 6 unless testing a one-block quota. It substitutes 500 ms of simulated time for the inventory sync in an empty crafting grid. The control withholds only the entitySpawn notification. Both arms receive the same itemDrop and entity state. Times run from local dig completion. Values are control / observed.
+
+| Drop or condition | Return ms | Iron gained | Walks | Blocks |
+| --- | ---: | ---: | ---: | ---: |
+| Already visible | 750 / 750 | 1 / 1 | 1 / 1 | 2.52 / 2.52 |
+| +50, +150, +250, +300 or +550 ms | 550 / 1050 | 0 / 1 | 0 / 1 | 0 / 2.24 |
+| +50 ms with cobblestone or one-block quota | 550 / 1050 | 0 / 1 | 0 / 1 | 0 / 2.24 |
+| +600 ms, missing drop or cobblestone alone | 550 / 550 | 0 / 0 | 0 / 0 | 0 / 0 |
+| +150 ms with contract disabled | 50 / 50 | 0 / 0 | 0 / 0 | 0 / 0 |
+| +50 ms, 150 ms left after sync | 550 / 700 | 0 / 0 | 0 / 1 | 0 / 0.28 |
+
+The short-budget case started toward a confirmed item with 100 ms left at navigator entry. Either deadline stopped it before collection. A task handoff or changed item metadata during goto's scheduling turn cost one tick and started no walk. Other controls cover cancellation during sync, a competing collector before entity destruction, lost visibility, room and inventory gain, movement ownership, combat, hazards, permissions, stop conditions and a subsequent failed mine.
+
+The sync is conditional. A normal event-loop turn has no guaranteed duration, and at +550 ms the rig delivers the spawn before resolving the sync. Drops that scatter outside the cell or lack readable metadata can be missed. A different raw iron spawning in that same cell could match. These scripted results measure the opportunity, with no estimate of its frequency on a server.
+
+The following serial offline run passed all 182 tests with NODE_PATH as above.
+
+```powershell
+node --test --test-concurrency=1 test/iron-final-drop.test.js test/offline-iron-387c632-pickup.test.js test/pickup-navigation.test.js test/skillcontract.test.js test/skillcontract.skills.test.js test/skillcontract.trace.test.js test/audit-iron-injured-no-food.test.js test/review-iron-retreat-liveness.test.js test/skilllearn.skills.test.js test/fix-flag-no-tool-stone.test.js
+```
+
+## Integration checks
+
+A stop condition or adjacent lava appearing at 600 ms, during the yield before navigation starts, initially allowed the pickup walk in both cases. The focused pickup now rechecks both conditions during navigation as well as before it. Both cases start zero walks. The combined serial run passed 216 tests, including the two new cases, automatic lighting and navigation handoffs.
