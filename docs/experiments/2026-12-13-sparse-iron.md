@@ -39,14 +39,51 @@ full-length pass repeated the completed south corridor. Skipping it on
 history alone could miss newly accessible ore or a previously missed
 drop. This experiment establishes no safe replacement for that pass.
 
+## Seven ladders and a late drop during ascent
+
+At 2a18dec the picker could send the bot down with seven ladders.
+The completed shaft only requires eight in advance when two misses
+are already recorded. Here both misses occur on that descent. The
+shortage branch calls `LD.up` before the extension walk checked in
+#721. From the twelfth west cell, the climb itself requests the walk
+back to the foot. The single drop appears during that request.
+
+Both runs started with one unrelated raw iron and used 49 cuts through
+turn two. On the old plan, the shortage charged a failure and reset the
+shipment to prepare despite two raw iron in inventory. On turn three
+the bot crafted ladders, set its baseline to two, descended again and
+extended to y32. The new plan recorded the gain after the successful
+climb and the picker chose iron-smelt on turn three.
+
+| Through turn three | Descents | Cuts | Extension depth | Verified ingots |
+| --- | ---: | ---: | ---: | ---: |
+| 2a18dec | 2 | 81 | 8 | 0 |
+| With ascent check | 1 | 49 | 0 | 1 |
+
+Both walks to the foot retain the 20-second cap with digging and
+escalation disabled. A landing outside home leaves cargo in return
+for the picker. Injury with food selects eat first. A foreign dig
+opens no extension. Losing the drop or failing the ascent still charges
+one shortage failure, even when a blocked climber has gained raw iron.
+The latter case remains unresolved. Cancellation, task replacement and
+timeout prevent pickup accounting. A denied smelt, missing input debit
+or missing output earns zero.
+
+The shortage fixture runs the real ascent controller and repair checks
+on an intact synthetic column. It simulates the ride and landing one
+block beside the entry at y65. It cannot establish how often a late
+drop occurs or whether the extra descent would have found more ore
+on a different map. To compare, load the plan from 2a18dec and inspect
+the late case before its assertions.
+
 ## Reproduce offline
 
 ```powershell
 $env:NODE_PATH='C:/Users/walte/Downloads/MC-Player/node_modules'
-node --test --test-concurrency=1 --test-name-pattern='sparse iron' test/worn-pick-prep.test.js
+node --test --test-concurrency=1 --test-name-pattern='sparse iron|sparse shortage' test/worn-pick-prep.test.js
 ```
 
-For the comparison load the plan module from `git show 566a540:brain/autopilot/plan.js`
+For the original walk comparison load the plan module from `git show 566a540:brain/autopilot/plan.js`
 in place of the current module in memory and inspect costs before the
 new assertions. The fixture uses the cycle picker, mission, tunnel,
 cell clearing, tool selection, ladder extension and furnace accounting.

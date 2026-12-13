@@ -1394,8 +1394,21 @@ module.exports = function plan(G, S, M, api, log) {
       // not below y4: the deepslate caves under that killed the bot at y-8 (two skeleton arrows, 23:26), and iron is best around y16
       if ((st.mineEmpty || 0) >= 2 && st.mine && st.mine.ladder && st.mine.bottom && st.mine.bottom[1] - 8 >= 4) {
         if (trip && cnt('ladder') < 8) {
-          const up = await LD.up(ladderShaft())
+          const owner = S.ctx, up = await LD.up(ladderShaft())
+          if (owner !== S.ctx || S.aborted()) throw Object.assign(Error('ladder return interrupted'), { name: 'AbortError' })
+          S.check()
+          if (route.trip() !== trip) return route.fail('shipment changed returning for ladders')
           if (adaptive && !up) return route.fail('blocked returning for ladders')
+          // LD.up walks back from the branch. A late drop here would
+          // otherwise become part of the next descent's baseline.
+          if (up) {
+            route.pickup(trip)
+            if (trip.cargo) {
+              st.mineEmpty = 0
+              // Leave any remaining walk to the next picker turn.
+              return route.atHome() ? route.exit(trip, shaft) : true
+            }
+          }
           route.mark(trip, 'prepare', 'need eight ladders before extending')
           return route.fail('short of ladders for extension')
         }
