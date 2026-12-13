@@ -745,8 +745,24 @@ module.exports = function makeSkills({ bot, api, log }) {
     const choice = compareWood && S.chopNatural ? require('./wood-choice') : null
     const restricted = b => digRefusal(b) || (choice && !choice.permitted(S, b))
     const protectedLogs = new Set()
+    let stalledColumn = null
+    // Above the finisher's seven-block viewpoint search, an open vertical
+    // remnant needs scaffold. Only recognize an immediate repeat from the
+    // same spot, with the same supplies and no drops to walk to.
+    function highColumn(tree) {
+      const me = bot.entity.position, y = Math.floor(me.y), base = tree[0].position
+      if (tree.length < 2 || tree.length >= 40 || base.y <= me.y + 7 || base.y - y > 40 ||
+          !tree.every((b, i) => b.name === tree[0].name && b.position.equals(base.offset(0, i, 0)))) return null
+      const feet = v(base.x, y, base.z)
+      if (me.distanceTo(feet.offset(0.5, 0.5, 0.5)) > 4.6 || !isSoil(S.block(feet.offset(0, -1, 0)))) return null
+      for (let h = y; h < base.y; h++) if (!AIR.test(S.block(v(base.x, h, base.z))?.name)) return null
+      if (S.itemEntities(16).length) return null
+      return JSON.stringify([key(me), key(base), tree[0].name, tree.length, S.items().map(i => [i.name, i.count])])
+    }
     while (got < want && now() - t0 < ms) {
       S.check()
+      const previousColumn = stalledColumn
+      stalledColumn = null
       if (S.freeSlots() <= 1) { S.chopWhy = 'no free slot for a log'; break }
       if (S.inProjectField?.()) { S.chopWhy = 'project field'; return got }
       const logs = S.seen(LOG_RE, { radius: 48, needSight: true }).filter(b => !protectedLogs.has(key(b.position)))
@@ -835,8 +851,13 @@ module.exports = function makeSkills({ bot, api, log }) {
           // that does not stand on soil, so the logs above a cut are taken down rather than left hanging (work order flag-leftover-trees)
           const onSoil = (lg) => isSoil(S.block(lg.position.offset(0, -1, 0)))
           const low = left.slice().sort((a, b) => (onSoil(a) - onSoil(b)) || (a.position.y - b.position.y))[0]
+          const column = !cut && left.length === tree.length ? highColumn(left) : null
+          // The ordinary failed-start ban above advances the scan. Keep
+          // the result only for consecutive starts on this same column.
+          if (column && column === previousColumn) { stalledColumn = column; continue }
           let r = null
           try { r = await tf.finishRemnant(S.ctx, low.position) } catch (e) { if (S.isAbort && S.isAbort(e)) throw e; log('CHOP', 'finishing the tree failed: ' + e.message) }
+          if (r?.status === 'done' && r.noScaffold && !r.logs && r.left === left.length) stalledColumn = column
           if (r) { got += r.logs || 0; log('CHOP', `tree at ${key(low.position)}: ${left.length} log(s) stood after the ground pass, finishing: ${r.status}, cut ${r.logs || 0}, left ${r.left || 0}`) }
           tally.left = left.length; tally.finish = r ? r.status : 'error'
         }
