@@ -51,6 +51,21 @@ Tracks each independent, measured optimization commit on branch `t3/optimize-min
 - **Verification**: 4/4 in `test/autopilot-perception-opt.test.js`, plus 80/80 across `test/autopilot-movement-waste.test.js`, `test/nav.doors.test.js`, and `test/mining.test.js`.
 - **Honest limits**: `S.seen` wall time in `tools/autopilot-mining-bench.js` is bounded by the benchmark's linear `findBlocks` stub; in live Mineflayer `findBlocks` uses chunk section palettes, and `S.seen`'s own `exposed` + `canSee` work is cut 1.9-2.6x in full chunk reads.
 
-## Next hot spots to profile & optimize
+## Pass 4 — Base light flood / `spawnable` scans, `senses` top-down scan, and per-tick `HazardGuard`
 
-1. Check `brain/senses/index.js` (`findBlocks` scans), `brain/autopilot/plan.js` / `brain/autopilot/light.js` / `brain/autopilot/lightup.js`, and `brain/nav/stuck.js` / `brain/nav/hazards.js` / `brain/nav/farmland.js` per-tick overhead during active gameplay.
+- **Files**: `brain/autopilot/light.js`, `brain/nav/hazards.js`, `brain/senses/index.js`, `tools/light-hazard-bench.js`, `test/light-hazard-opt.test.js`
+- **What changed**:
+  - `brain/autopilot/light.js`: hoisted `SIX` and `FLUID_RE`; reused a single `Vec3` cursor + per-slice chunk-column lookup inside `compute()` (resetting the column pointer after every `setImmediate` yield); avoided full `Block` construction for non-campfire light sources; checked `level(p) !== 0` BEFORE any block read in `spawnable(p)` and used `los.fastDefReader(bot)` so dark-spot evaluation skips full `Block` allocation on stock 1.21.6 worlds while preserving unloaded-chunk and override semantics.
+  - `brain/nav/hazards.js`: used `los.fastDefReader(this.bot)` in per-tick `inDanger()` / `nameAt()` and eliminated duplicate `nameAt` + `bot.blockAt` reads in `pickExit()`.
+  - `brain/senses/index.js`: memoized `air(stateId)` classification and reused one `Vec3` cursor + per-column `getColumnAt` lookup across the 61-cell vertical scan in `collect()`.
+- **Measured impact** (`tools/light-hazard-bench.js`, exact SHA-256 parity vs `7a5d6c8`):
+  - `light.compute+spawnable(65x65)`: 15.072 ms -> **7.949 ms (1.90x)**, full chunk reads 12,690 -> **2 (6,345x fewer; only campfires check `.lit`)**
+  - `HazardGuard.inDanger(x200)+pickExit`: 0.261 ms -> **0.085 ms (3.08x)**, full chunk reads 889 -> **0**
+- **Verification**: 32/32 pass across `test/light-hazard-opt.test.js`, `test/lighting.test.js`, `test/lightup.plan.test.js`, `test/fix-step-light-home.test.js`, `test/fix-step-light-home-walk.test.js`, and `test/fix-step-mob-farm-light.test.js` (including lit/unlit campfire, unloaded chunk non-spawnable, and custom `bot.blockAt` override adverse controls).
+- **Honest limits**: `light.compute()` wall time is still partly governed by the BFS `Map` and bucket queues across ~17k lit cells (~7.9 ms split in 800-cell slices); `senses/index.js` `findBlocks` calls remain governed by Mineflayer's `findBlocks`.
+
+## Next candidate areas (for Astra if continuing)
+
+1. Audit `brain/nav/farmland.js`, `brain/nav/climb.js`, and `brain/nav/jump-guard.js` per-tick `bot.blockAt` reads (smaller per-tick counts than `DoorTender`/`HazardGuard`, easy to share `los.fastDefReader`).
+2. Profile `brain/autopilot/plan.js` periodic `need()` checks (some run `bot.findBlocks` over 32-48 block radii on every plan pick).
+3. Profile `brain/autopilot/lightup.js` `scan()` / greedy torch cover when lighting large dark bases (`r = 40+`).
