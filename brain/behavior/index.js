@@ -48,11 +48,11 @@ module.exports = function register(api) {
     log(`machine built: ${states.length} steps (${G.role || 'hillclimber'})`)
   }
   function stop() { clearInterval(timer); timer = null; try { view && view.stop() } catch {} view = null; tick = null }
-  let rebuild = null
+  let initial = null, rebuild = null
   return {
     name: 'behavior',
-    start() { setTimeout(() => { try { build() } catch (e) { log('not built: ' + e.message) } }, 3000); rebuild = setInterval(() => { try { build() } catch {} }, 30000) },
-    stop() { clearInterval(rebuild); stop() },
+    start() { initial = setTimeout(() => { try { build() } catch (e) { log('not built: ' + e.message) } }, 3000); rebuild = setInterval(() => { try { build() } catch {} }, 30000) },
+    stop() { clearTimeout(initial); clearInterval(rebuild); stop(); builtFor = null },
     status() { return { builtFor } }
   }
 }
