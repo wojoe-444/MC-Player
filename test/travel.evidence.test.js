@@ -60,6 +60,43 @@ function learnedArm(o = {}) {
   return { ...t, lines, r }
 }
 
+test('cross-cell recurrence retains baseline identity through failure, invalidation, restart and success', async () => {
+  const dir = H.tmp(), c = H.clock()
+  const first = { x: -31, y: 64, z: 1 }, again = { x: -31, y: 64, z: -3 }, target = { x: 28, y: 64, z: 0 }
+  const { net } = H.open({ dir, c })
+  learn(net, c, [[-31, 64, 1], [-31, 64, 36], [28, 64, 36], [28, 64, 0]])
+  net.noteObstacle({ from: first, to: target, err: 'timeout' })
+  net.obstacleTried(first, target, false)
+  const [fp] = EV.baselineOf(net.data, SALT).obstacleFps
+  async function probe(fail) {
+    const loaded = H.open({ dir, c, cfg: { obstacleProximity: true } }).net
+    const lines = [], r = rig({ net: loaded, c, lines, fail: () => fail })
+    r.bot.entity.position = again
+    await r.go({ target, goal: target, plain: { err: 'stuck' } })
+    const [e] = episodes(lines)
+    assert.deepEqual(e.obstacle, { fp, atBaseline: true })
+    assert.equal(Object.keys(loaded.data.obstacles).length, 1)
+    return { loaded, e, r }
+  }
+  const failed = await probe(true)
+  assert.equal(failed.e.hits, 2)
+  assert.equal(failed.e.outcome, 'route-failed')
+  assert.equal(failed.r.use.stats.invalidated, 1)
+  assert.ok(failed.loaded.segments()[0].blocked)
+  assert.ok(failed.loaded.obstacleCool(first, target) > 0)
+  const cooled = await probe(false)
+  assert.equal(cooled.e.outcome, 'cooling')
+  assert.equal(cooled.r.calls.length, 0)
+  c.adv(31 * 60000)
+  const success = await probe(false)
+  assert.equal(success.e.outcome, 'arrived')
+  const o = success.loaded.data.obstacles['-3,0>2,0']
+  assert.equal(o.solvedBy, 'verified-route')
+  assert.equal(o.fails, 0)
+  assert.equal(o.coolUntil, 0)
+  assert.equal(o.tries, 3)
+})
+
 // ---------------------------------------------------------------- the switch
 test('evidence is off unless explicitly requested in an offline run with an absolute file outside the bot state, and off writes nothing', () => {
   const { net } = H.open()

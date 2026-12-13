@@ -32,7 +32,7 @@ function attach({ api = {}, bot, nav, goals, dir, log = () => {}, env = process.
   const store = openStore({ dir, world, player, now, log })
   const recordingOn = () => api.travelNetwork !== false && env.BOT_TRAVELNET !== '0' && !exists('travelnet-off')
   const reviewing = () => env.BOT_PATH_REVIEW === 'on' && recordingOn() && !store.status.readOnly
-  const net = createNetwork({ store, now, log, cfg: cfg.network,
+  const net = createNetwork({ store, now, log, cfg: { obstacleProximity: env.BOT_ROUTE_OBSTACLE_PROXIMITY === 'on', ...cfg.network },
     pathObserver: () => reviewing() && require('./review').observe })
   // the decision mode: 'on' | 'shadow' | 'off'. Off always wins; a runtime override (setMode) beats the files and the environment.
   let override = null
