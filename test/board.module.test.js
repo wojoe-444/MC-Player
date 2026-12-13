@@ -77,9 +77,9 @@ test('two bot processes, each with the environment the runner built, reach one b
   assert.strictEqual(sum.world, WORLD)
 })
 
-test('a restart that the OS gives the pid of the process before it still says hello again; registering twice in one process still says it once', async () => {
+test('a restart that the OS gives the pid of the process before it still says hello again; reloading the module in one process still says it once', async () => {
   const { dir, envs } = setup()
-  const o = await runBot(childEnv(envs.ozo), { age: 100, registers: 2, calls: [] })
+  const o = await runBot(childEnv(envs.ozo), { age: 100, registers: 2, reload: true, calls: [] })
   const once = Bd.summarize(dir); assert.ok(once.ok, JSON.stringify(once)); assert.strictEqual(once.writers.ozo.hellos, 1, 'a reconnect in the same process is not a new process: ' + JSON.stringify({ once, o }))
   // the controlled interleaving: the restarted process reports the first one's pid, as Windows may hand it out again once the first has exited
   const o2 = await runBot(childEnv(envs.ozo), { age: 200, reusePid: o.pid, calls: [{ verb: 'view' }] })

@@ -18,7 +18,9 @@ const Store = require('./store')
 // This process's hello key, made once when the module is first loaded. A pid alone is not enough: the OS may give a restarted bot the pid of the process before it, and the
 // board then took the new hello for a retry of the old one and dropped it as a duplicate (hellos stayed 1, silently). The nonce tells two processes apart; registering again in
 // the SAME process (a reconnect) keeps the same key, so a process still says hello once.
-const PROCESS_KEY = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`
+// Module hot reload evicts the board from require.cache, but the process continues.
+const identity = Symbol.for('mc-player.board.hello')
+const PROCESS_KEY = process[identity] ??= `${process.pid}-${crypto.randomBytes(6).toString('hex')}`
 
 module.exports = function register(api) {
   const { bot } = api

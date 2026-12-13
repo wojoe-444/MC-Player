@@ -27,7 +27,7 @@ the restart's hello disappears without any error. The test asserted
 `hellos === 2` and `pids.length === 2`, and both assertions fail.
 
 The fix makes the key `hello-<pid>-<nonce>`. The nonce is created once
-when the module loads, so:
+when the module first loads and retained across hot reloads, so:
 
 - a new process always says hello, even with a reused PID;
 - registering again in the same process (a reconnect) reuses the key, so

@@ -11,7 +11,10 @@ const bot = new Proxy({ username: 'FakeBot', time: { age: spec.age }, on() {}, o
   inventory: { items: () => [{ name: 'diamond', count: 64 }] }, entity: { position: { x: 1, y: 2, z: 3 } }, blockAt: () => null }, { get: (t, k) => { touched.add(String(k)); return t[k] } })
 // what the module logs (its hello's outcome among it) goes back to the test, so a failure shows why; spec.registers > 1 registers again in this process, as a reconnect does
 const logs = []
-let handle; for (let i = 0; i < (spec.registers || 1); i++) handle = require('../brain/board')({ bot, log: (tag, m) => logs.push(`${tag}: ${m}`) })
+let handle; for (let i = 0; i < (spec.registers || 1); i++) {
+  if (i && spec.reload) delete require.cache[require.resolve('../brain/board')]
+  handle = require('../brain/board')({ bot, log: (tag, m) => logs.push(`${tag}: ${m}`) })
+}
 if (spec.go) { const t0 = Date.now(); while (!fs.existsSync(spec.go) && Date.now() - t0 < 20000) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1) } catch { /* spin */ } } }
 const out = []
 if (bot._board) for (const c of spec.calls || []) { bot.time.age = c.age != null ? c.age : spec.age; out.push({ verb: c.verb, ...bot._board[c.verb](c.args || {}) }) }
