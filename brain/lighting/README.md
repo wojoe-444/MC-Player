@@ -14,6 +14,10 @@ Walter authorized (2026-10-26) block placing for **torches** (this module), plus
   `lighting routine on|off`.
 - Never moves with lava selected (`safehand.ensureSafeForMove()` before each walk), stows the hand first, ctx checkpoints between spots, no timers (the listener is removed in `stop()`).
 
+Periodic saves reserve their interval when the deferred snapshot starts. Samples during the write stay dirty for the next interval or shutdown. A forced save or a sample past the interval can queue one follow-up. Shutdown publishes the latest snapshot synchronously before reload.
+
+The offline preload records up to 128 slow background saves per process in `offline-lighting.log` when any phase takes at least one second. The separate `clientLag.lighting` records include PID, estimated start and completion times, and phase durations. Snapshot and rename run synchronously. Async write latency includes waiting for the callback to run and cannot establish event-loop blockage. Capture is best effort and an abrupt exit can lose pending diagnostics.
+
 ## For the integrator
 
 Add `'lighting'` to `MODULES` in `brain/index.js` (after `'crafting'`). Nothing else; `torches.js` is also required by `brain/mining`. Light levels come from `bot.blockAt(p).light` (block light);
