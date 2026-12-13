@@ -10,6 +10,7 @@
 // Loaded by autopilot/index.js (plan(G, S, M, api, log)); hot-reloads with ap.reload().
 const fs = require('fs')
 const { LOG_RE } = require('./timber')
+const FS = require('./fastscan')
 
 module.exports = function plan(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -20,7 +21,11 @@ module.exports = function plan(G, S, M, api, log) {
   M.st = st                                                       // mining.js keeps seen spawners in the plan state
   const cobbleRe = /^(cobblestone|cobbled_deepslate)$/
   const IRONKIT = require('./ironkit')
-  const ids = (re) => bot.registry.blocksArray.filter(b => re.test(b.name)).map(b => b.id)
+  const ids = (re) => FS.blockIds(bot, re)
+  const findBlocks = (o) => FS.findBlocks(bot, o)
+  const findBlock = (o) => FS.findBlock(bot, o)
+  const furnaceNear = (r) => FS.furnaceNear(S, r)
+  const knownTable = (r) => FS.knownTable(S, r)
 
   // ---------- shared sleep status (both bots run this code; the file sits in the code folder they share) ----------
   const SLEEP_FILE = require('path').join(__dirname, '..', '..', 'bots-sleep.json')
@@ -32,19 +37,22 @@ module.exports = function plan(G, S, M, api, log) {
 
   // ---------- home ----------
   function home() {
+    const scope = G._pickScope
+    if (scope && 'home' in scope) return scope.home ? scope.home.clone() : null
+    const ret = (val) => { if (scope) scope.home = val; return val ? val.clone() : null }
     // home is stable: keep it while that bed still stands (or its chunk is not loaded). Re-picking 'the nearest bed' every minute moved home into a trial chamber at y-22.
-    if (st.home) { const hb = S.block(v(st.home[0], st.home[1], st.home[2])); if (!hb || /_bed$/.test(hb.name)) return v(st.home[0], st.home[1], st.home[2]) }
+    if (st.home) { const hb = S.block(v(st.home[0], st.home[1], st.home[2])); if (!hb || /_bed$/.test(hb.name)) return ret(v(st.home[0], st.home[1], st.home[2])) }
     // the bed is gone: the search costs half a second, and every step's need() asks for home, so it runs at most once a minute
     // (the rebed step puts a bed back at the old spot meanwhile)
-    if (st.home && Date.now() - (home.searchedAt || 0) < 60000) return v(st.home[0], st.home[1], st.home[2])
+    if (st.home && Date.now() - (home.searchedAt || 0) < 60000) return ret(v(st.home[0], st.home[1], st.home[2]))
     home.searchedAt = Date.now()
     const z = S.zone && S.zone(), c = z && z.workZone ? z.workZone : null
     const from = bot.entity.position
-    const beds = bot.findBlocks({ matching: ids(/_bed$/), maxDistance: 64, count: 8 })
+    const beds = findBlocks({ matching: ids(/_bed$/), maxDistance: 64, count: 8 })
       .filter(p => !c || Math.hypot(p.x - c.x, p.z - c.z) <= c.r)
       .sort((a, b) => a.distanceTo(from) - b.distanceTo(from))
     if (beds.length) { st.home = [beds[0].x, beds[0].y, beds[0].z]; st.homeAt = Date.now(); G.save() }
-    return st.home ? v(st.home[0], st.home[1], st.home[2]) : null
+    return ret(st.home ? v(st.home[0], st.home[1], st.home[2]) : null)
   }
   const nearHome = (r = 24) => { const h = home(); return h && bot.entity.position.distanceTo(h) <= r }
   const outdoorCell = (p) => { const b = S.block(p), a = S.block(p.offset(0, 1, 0)), g = S.block(p.offset(0, -1, 0)); return b && a && g && S.isAir(b) && S.passable(a) && S.solid(g) && !S.isLiquid(g) }
@@ -203,7 +211,7 @@ module.exports = function plan(G, S, M, api, log) {
       let r
       if (st.shelterDoor && G.role !== 'assistant') r = await G.enterShelter()
       else r = await S.goto(new goals.GoalNear(h.x, h.y, h.z, 2), { dig: false, ms: 90000 })
-      const bed = bot.findBlock({ matching: ids(/_bed$/), maxDistance: 4 })
+      const bed = findBlock({ matching: ids(/_bed$/), maxDistance: 4 })
       if (!bed) { st.noSleepUntil = Date.now() + 120000; return !!r.ok }
       try { await bot.sleep(bed); note('sleeping at home') } catch (e) { note('cannot sleep: ' + e.message); st.noSleepUntil = Date.now() + 5 * 60000; return true }
       // the night does not skip while another player is up, so stay in bed until morning: getting up after 2 minutes sent it out among the mobs
@@ -220,7 +228,7 @@ module.exports = function plan(G, S, M, api, log) {
       else st.noSleepUntil = Date.now() + 5 * 60000
       return true } },
 
-    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || (S.logs() >= 12 && (S.has('furnace') || S.furnaceNear(32) || cnt(cobbleRe) >= 8))), cool: 60000, run: async () => {
+    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || (S.logs() >= 12 && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
       if (!torchFuel()) {
         const ln = logName(); if (!ln) return false
         if (S.logs() < 12) return false          // keep a wood reserve: the last logs are the next pickaxe, not torches (it stranded itself with none)
@@ -241,7 +249,7 @@ module.exports = function plan(G, S, M, api, log) {
       const h = home()
       // the home chests at floor level only: two chests in the hollow under the shelter floor (188/191,68,-292) cannot be reached from the
       // house, and the walk for them ended on the shelter roof, stuck, three times (06:58-07:06)
-      const chests = bot.findBlocks({ matching: ids(/^chest$/), maxDistance: 16, count: 10, point: h }).filter(p => Math.abs(p.y - h.y) <= 1).slice(0, 6)
+      const chests = findBlocks({ matching: ids(/^chest$/), maxDistance: 16, count: 10, point: h }).filter(p => Math.abs(p.y - h.y) <= 1).slice(0, 6)
       if (!chests.length) return false
       const want = [[cobbleRe, 48], [/_log$/, 16], [/_planks$/, 8], [/^stick$/, 8], [/^torch$/, 64], [/^(coal|charcoal)$/, 32], [/^(bread|dried_kelp|cooked_[a-z_]+|baked_potato|apple|sweet_berries|carrot)$/, 32], [/_pickaxe$|_sword$|_axe$|^shield$/, 9], [/^crafting_table$/, 1], [/^furnace$/, 1], [/_sapling$/, 8], [/^(raw_iron|iron_ingot)$/, 64], [/^dirt$/, 16], [/^(string|fishing_rod)$/, 8]]
       let took = 0
@@ -271,11 +279,11 @@ module.exports = function plan(G, S, M, api, log) {
     { id: 'tool-kit', budget: 240000, need: () => {
       // the run crafts a table first when the bag has none (four planks), then the pickaxe; a stone pickaxe with no table in the bag is made at a remembered or known table
       const kitUnits = S.logs() * 4 + S.planks(), kitTable = S.has('crafting_table') ? 0 : 4, kitSticks = S.count('stick') >= 2 ? 0 : 2, kitCobble = cnt(cobbleRe) >= 3
-      const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && ((st.tables || []).length > 0 || !!S.knownTable(48)))
+      const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && ((st.tables || []).length > 0 || !!knownTable(48)))
       // the iron kit (ironkit.js) counts a log as eight sticks and a plank as two, but its craft needs a table (four planks when none is in the bag,
       // remembered or known) and the sticks as planks: two planks make four sticks. Due only when the planks cover the table and those sticks.
       const kitIron = () => {
-        const kitTableWood = (S.has('crafting_table') || (st.tables || []).length > 0 || !!S.knownTable(48)) ? 0 : 4
+        const kitTableWood = (S.has('crafting_table') || (st.tables || []).length > 0 || !!knownTable(48)) ? 0 : 4
         const kitStickWood = (n) => 2 * Math.ceil(Math.max(0, n - S.count('stick')) / 4)
         return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
       }
@@ -284,7 +292,7 @@ module.exports = function plan(G, S, M, api, log) {
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
         const known = (st.tables || []).map(q => v(q[0], q[1], q[2])).filter(q => { const b = S.block(q); return (!b || b.name === 'crafting_table') && (bot.entity.position.y < 56 || !home() || q.y >= home().y - 8) }).sort((a, b) => S.dist(a) - S.dist(b))[0]   // the nearest one; from the surface, not a table down in the caves.sort((a, b) => S.dist(a) - S.dist(b))[0]
-        const target = known || (home() && bot.findBlock({ matching: ids(/^crafting_table$/), maxDistance: 48, point: home() })?.position)
+        const target = known || (home() && findBlock({ matching: ids(/^crafting_table$/), maxDistance: 48, point: home() })?.position)
         // one plain walk: an escalating go-to digs, bridges and pillars for minutes past this step's time box (the idle stall; #376 and #382 did the same for the wood steps)
         if (target) { const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, escalate: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok) }
       }
@@ -330,7 +338,7 @@ module.exports = function plan(G, S, M, api, log) {
         const bad = (p) => st.badTrees.some(b => Math.abs(b[0] - p.x) <= 2 && Math.abs(b[2] - p.z) <= 2)
         const groveLogs = (st.grove || []).map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); return b && /_log$/.test(b.name) })
         const remembered = (st.treeSeen || []).map(q => v(q[0], q[1], q[2])).filter(p => { const blk = S.block(p); return !blk || /_log$/.test(blk.name) })   // unloaded = maybe still there
-        const trees = groveLogs.concat(bot.findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
+        const trees = groveLogs.concat(findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
         // up to four walks, and none to a trunk that an earlier walk in this run failed to reach: the logs of one trunk are the nearest to home
         // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
         candidates = trees.length
@@ -419,7 +427,7 @@ module.exports = function plan(G, S, M, api, log) {
       // an animal pen (brain/husbandry) and 2 blocks around it: fenced, lit by its own post torches, and a go-to onto its grass has no path
       // (Smeo444 paced 77 noPath a minute around his new pen at 08:10, the reviewer's HIGH finding)
       const avoid = (p) => nearList(p, st.grove, 1) || nearList(p, st.farm, 1) || inBox(p, homeBox()) || inPen(p)
-      const torchNear = (p, r) => bot.findBlocks({ matching: torchIds, point: p, maxDistance: r + 1, count: 6 }).some(t => Math.abs(t.x - p.x) <= r && Math.abs(t.z - p.z) <= r && Math.abs(t.y - p.y) <= 4)
+      const torchNear = (p, r) => findBlocks({ matching: torchIds, point: p, maxDistance: r + 1, count: 6 }).some(t => Math.abs(t.x - p.x) <= r && Math.abs(t.z - p.z) <= r && Math.abs(t.y - p.y) <= 4)
       // 1. grid points: x and z on the home lattice; a point on water, a tree, the farm or the house shifts to the nearest usable cell within 2
       const grid = []
       // the torch grid reaches 48 by day (Walter 2026-11-10: 32 looked short; mobs spawn 24-128 out). Only the grid goes that far, a
@@ -486,7 +494,7 @@ module.exports = function plan(G, S, M, api, log) {
       let removed = 0
       if (R > 24) {      // safe before the grid is complete too: a torch is only taken if the light without it still leaves no spawnable cell
         const onGrid = (t) => grid.some(g => Math.abs(g.x - t.x) <= 2 && Math.abs(g.z - t.z) <= 2 && Math.abs(g.y - t.y) <= 4)
-        const off = bot.findBlocks({ matching: torchIds, point: h, maxDistance: R, count: 3000 }).filter(t => {
+        const off = findBlocks({ matching: torchIds, point: h, maxDistance: R, count: 3000 }).filter(t => {
           if (onGrid(t) || inBox(t, homeBox()) || nearList(t, st.farm, 2) || nearList(t, st.grove, 2) || inPen(t)) return false
           // on the surface: open sky above the torch (the column scan skips the torch cell itself, so it cannot be used here)
           for (let y = t.y + 1; y <= t.y + 24; y++) { const a = S.block(v(t.x, y, t.z)); if (a && a.boundingBox === 'block' && !/leaves/.test(a.name)) return false }
@@ -559,7 +567,7 @@ module.exports = function plan(G, S, M, api, log) {
       if (room && !(room.chests || []).length && G.storageAddDouble) await slow('storage room: first double chest', () => G.storageAddDouble().catch(() => false))
       else if (room && G.storageGo) await slow('storage room: walk in', () => G.storageGo().catch(() => false))
       const chests = room && (room.chests || []).length ? room.chests.map(q => v(...q)).filter(q => { const b = S.block(q); return !b || b.name === 'chest' })
-        : bot.findBlocks({ matching: ids(/^chest$/), maxDistance: 12, count: 16, point: h }).filter(p => Math.abs(p.y - h.y) <= 1).slice(0, 12)   // (floor level only, as restock)
+        : findBlocks({ matching: ids(/^chest$/), maxDistance: 12, count: 16, point: h }).filter(p => Math.abs(p.y - h.y) <= 1).slice(0, 12)   // (floor level only, as restock)
       if (room) note(`stash: to the storage room (${chests.length} chests)`)
       for (let round = 0; round < chests.length + 2 && plan().length; round++) {
         let pos = chests[round]
@@ -594,7 +602,7 @@ module.exports = function plan(G, S, M, api, log) {
       st.seedsUntil = Date.now() + 20 * 60000   // pessimistic: cleared below on success
       // bot.findBlocks is cheap; S.seen with needSight:false over a big radius blocked the event loop long enough for the server to drop the connection
       let got = 0
-      const grass = bot.findBlocks({ matching: ids(/^(short_grass|tall_grass|fern)$/), maxDistance: 48, count: 24 }).filter(p => !home() || p.distanceTo(home()) < 90)
+      const grass = findBlocks({ matching: ids(/^(short_grass|tall_grass|fern)$/), maxDistance: 48, count: 24 }).filter(p => !home() || p.distanceTo(home()) < 90)
       for (const p of grass) { const b = S.block(p); if (!b || !/grass|fern/.test(b.name)) continue; if (await S.mine(b, { dig: false })) got++; if (got >= 24) break }
       await S.pickup(10, 4000)
       if (got) st.seedsUntil = 0
@@ -603,7 +611,7 @@ module.exports = function plan(G, S, M, api, log) {
       st.farm = st.farm || []
       if (!S.items().some(i => /_hoe$/.test(i.name))) { if (!(await S.craft(cnt(cobbleRe) >= 2 ? 'stone_hoe' : 'wooden_hoe', 1))) return false }
       const h = home()
-      const water = bot.findBlocks({ matching: ids(/^water$/), maxDistance: 40, count: 60, point: h }).filter(p => Math.abs(p.y - h.y) <= 14 && S.inZone(p))
+      const water = findBlocks({ matching: ids(/^water$/), maxDistance: 40, count: 60, point: h }).filter(p => Math.abs(p.y - h.y) <= 14 && S.inZone(p))
         .filter(p => { const a = S.block(p.offset(0, 1, 0)); return a && S.isAir(a) })     // surface water only
         .sort((a, b) => a.distanceTo(h) - b.distanceTo(h))
       let made = 0
@@ -646,18 +654,18 @@ module.exports = function plan(G, S, M, api, log) {
     // kelp: the sea around the island is full of it, it regrows, and dried kelp is food. Cut it from the shore (reach, not diving), dry it in the furnace.
     { id: 'kelp', budget: 150000, need: () => !S.isNight() && !!home() && S.foodPoints() < 16 && cnt(/^(kelp|dried_kelp)$/) < 24, cool: 120000, run: async () => {
       const h = home()
-      const ks = bot.findBlocks({ matching: ids(/^(kelp|kelp_plant)$/), maxDistance: 40, count: 80, point: h }).filter(p => p.y >= 57 && S.inZone(p)).sort((a, b) => b.y - a.y || S.dist(a) - S.dist(b))
+      const ks = findBlocks({ matching: ids(/^(kelp|kelp_plant)$/), maxDistance: 40, count: 80, point: h }).filter(p => p.y >= 57 && S.inZone(p)).sort((a, b) => b.y - a.y || S.dist(a) - S.dist(b))
       let got = 0
       for (const p of ks.slice(0, 20)) { const b = S.block(p); if (!b || !/kelp/.test(b.name)) continue; if (await S.mine(b, { dig: false, pick: false })) got++; if (got >= 12) break }
       await S.pickup(8, 5000)
       if (cnt('kelp') >= 4) { const d = await S.smelt('kelp', Math.min(cnt('kelp'), 16)); note('kelp: dried ' + d) }
       note(`kelp: cut ${got}, have ${cnt('kelp')} kelp / ${cnt('dried_kelp')} dried`); return got > 0 || cnt('dried_kelp') > 0 } },
 
-    { id: 'harvest', budget: 300000, need:() => { if (S.isNight() || !home()) return false; if (Date.now() - (st._ripeAt || 0) > 20000) { st._ripeAt = Date.now(); st._ripe = bot.findBlocks({ matching: ids(/^wheat$/), point: home(), maxDistance: 40, count: 120 }).filter(p => { const c = S.block(p); return c && c.metadata >= 7 }).length } return st._ripe >= 4 }, cool: 120000, run: async () => {
+    { id: 'harvest', budget: 300000, need:() => { if (S.isNight()) return false; const h = home(); if (!h) return false; if (Date.now() - (st._ripeAt || 0) > 20000) { st._ripeAt = Date.now(); st._ripe = findBlocks({ matching: ids(/^wheat$/), point: h, maxDistance: 40, count: 120 }).filter(p => { const c = S.block(p); return c && c.metadata >= 7 }).length } return st._ripe >= 4 }, cool: 120000, run: async () => {
       // every ripe stalk near home, nearest first (walking the plot list in stored order sent it to the shore plots first, among the
       // drowned, and the 30 ripe stalks of the starter farm were never reached)
       let n = 0
-      const ripe = bot.findBlocks({ matching: ids(/^wheat$/), point: home(), maxDistance: 40, count: 120 }).filter(p => { const c = S.block(p); return c && c.metadata >= 7 })
+      const ripe = findBlocks({ matching: ids(/^wheat$/), point: home(), maxDistance: 40, count: 120 }).filter(p => { const c = S.block(p); return c && c.metadata >= 7 })
       let at = bot.entity.position
       while (ripe.length) {
         ripe.sort((a, b) => a.distanceTo(at) - b.distanceTo(at)); const p = ripe.shift(), c = S.block(p)
@@ -1264,14 +1272,14 @@ module.exports = function plan(G, S, M, api, log) {
   // right-clicking the bush (breaking it would destroy the source), never by walking through it (it hurts). ----
   const adoptFarm = () => {
     const h = home(); if (!h) return
-    const fl = bot.findBlocks({ matching: ids(/^farmland$/), maxDistance: 32, count: 120, point: h })
+    const fl = findBlocks({ matching: ids(/^farmland$/), maxDistance: 32, count: 120, point: h })
     st.farm = st.farm || []
     for (const p of fl) if (!st.farm.some(q => q[0] === p.x && q[1] === p.y && q[2] === p.z)) st.farm.push([p.x, p.y, p.z])
     if (st.farm.length > 120) st.farm = st.farm.slice(-120)
   }
-  steps.push({ id: 'berries', budget: 120000, cool: 90000, need: () => !S.isNight() && !!home() && cnt('sweet_berries') < 24 && bot.findBlocks({ matching: ids(/^sweet_berry_bush$/), maxDistance: 32, count: 40, point: home() }).some(p => { const b = S.block(p); return b && b.metadata >= 2 }), run: async () => {
+  steps.push({ id: 'berries', budget: 120000, cool: 90000, need: () => { if (S.isNight() || cnt('sweet_berries') >= 24) return false; const h = home(); if (!h) return false; return findBlocks({ matching: ids(/^sweet_berry_bush$/), maxDistance: 32, count: 40, point: h }).some(p => { const b = S.block(p); return b && b.metadata >= 2 }) }, run: async () => {
     adoptFarm()
-    const ripe = bot.findBlocks({ matching: ids(/^sweet_berry_bush$/), maxDistance: 32, count: 40, point: home() }).filter(p => { const b = S.block(p); return b && b.metadata >= 2 }).sort((p, q) => S.dist(p) - S.dist(q))
+    const ripe = findBlocks({ matching: ids(/^sweet_berry_bush$/), maxDistance: 32, count: 40, point: home() }).filter(p => { const b = S.block(p); return b && b.metadata >= 2 }).sort((p, q) => S.dist(p) - S.dist(q))
     let picked = 0; const before = cnt('sweet_berries')
     for (const p of ripe.slice(0, 12)) {
       // GoalNear, not GoalLookAtBlock: the look-at goal's raycasts timed the path search out among the bushes and nothing was ever picked
@@ -1299,7 +1307,7 @@ module.exports = function plan(G, S, M, api, log) {
   steps.push({ id: 'fish', budget: 300000, need: () => S.has('fishing_rod') && !!home() && S.foodPoints() + S.rawFood() * 2 < 24, cool: 60000, run: async () => {
     const h = home()
     // a dry shore cell next to surface water near home
-    const water = bot.findBlocks({ matching: ids(/^water$/), maxDistance: 40, count: 120, point: h }).filter(p => { const a = S.block(p.offset(0, 1, 0)); return a && S.isAir(a) && Math.abs(p.y - h.y) <= 14 })
+    const water = findBlocks({ matching: ids(/^water$/), maxDistance: 40, count: 120, point: h }).filter(p => { const a = S.block(p.offset(0, 1, 0)); return a && S.isAir(a) && Math.abs(p.y - h.y) <= 14 })
     let spot = null, wat = null
     for (const w of water) { for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [3, 0], [-3, 0], [0, 3], [0, -3]]) { const p = w.offset(dx, 1, dz); if (outdoorCell(p)) { spot = p; wat = w; break } } if (spot) break }
     if (!spot) return false
@@ -1543,7 +1551,7 @@ module.exports = function plan(G, S, M, api, log) {
     return (c.x >= b.x0 && c.x <= b.x1 && c.z >= b.z0 && c.z <= b.z1) || pl.doors.concat(pl.outs).some(q => c.x === q.x && c.z === q.z) }
   const missingShelter = (pl) => pl.walls.concat(pl.roof, pl.floor || []).filter(p => { const b = S.block(p); return b && (S.isAir(b) || b.boundingBox === 'empty') && !/torch|_bed|door/.test(b.name) })
   bot._shelterMissing = () => { const pl = shelterPlan(); return pl ? missingShelter(pl).map(p => [p.x, p.y, p.z]) : null }   // for the live pilot
-  const shelterTorch = (pl) => bot.findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: pl.inside, maxDistance: 3, count: 3 }).some(p => p.x >= pl.box.x0 && p.x <= pl.box.x1 && p.z >= pl.box.z0 && p.z <= pl.box.z1)
+  const shelterTorch = (pl) => findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: pl.inside, maxDistance: 3, count: 3 }).some(p => p.x >= pl.box.x0 && p.x <= pl.box.x1 && p.z >= pl.box.z0 && p.z <= pl.box.z1)
   const doorIn = (pl) => (pl.doors || [pl.door]).every(d => /door/.test((S.block(d) || {}).name || ''))
   // (the door counts when need() wants one: a door in the bag, or planks for one; a door that cannot be made must count for the stuck pause too)
   const shelterTodo = (pl) => missingShelter(pl).length + (!shelterTorch(pl) && cnt('torch') > 0 ? 1 : 0) + (!doorIn(pl) && (S.items().some(i => /_door$/.test(i.name)) || S.planks() + S.logs() * 4 >= 6) ? 1 : 0)
@@ -1763,7 +1771,7 @@ module.exports = function plan(G, S, M, api, log) {
   // over-lighting: the top-down map showed 240 torches in a tight grid around home. A torch the bot placed with another one within 3 blocks goes.
   // replaced by the light-home grid pruning (it keeps grid torches and checks the light before taking one down)
   const extraTorches = () => []
-  const crowdedTorches = () => (st.placed || []).filter(q => q[3] === 'torch').map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); if (!b || !/torch/.test(b.name)) return false; return bot.findBlocks({ matching: ids(/^(torch|wall_torch)$/), maxDistance: 3, count: 4, point: p }).some(o => !o.equals(p)) })
+  const crowdedTorches = () => (st.placed || []).filter(q => q[3] === 'torch').map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); if (!b || !/torch/.test(b.name)) return false; return findBlocks({ matching: ids(/^(torch|wall_torch)$/), maxDistance: 3, count: 4, point: p }).some(o => !o.equals(p)) })
   // ---- its own danger map instead of hand-written rules: every time a mob hurts it (and every death) the place is written down
   // (st.hurtLog). A 12x12 cell with 3+ mob hits or a death in the last two days is a hotspot. By day the light-home pass runs centred on each
   // hotspot near home and on a far mine's entry, so the dark ground the mobs come from gets lit. (2026-11-07: 28 skeleton arrows and
@@ -1834,13 +1842,14 @@ module.exports = function plan(G, S, M, api, log) {
   // (block light 0). Within 48 of home, ten a pass. ----
   const torchPairs = () => {
     const h = home(); if (!h) return []
-    const ts = bot.findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: h, maxDistance: 48, count: 400 })
-    const near = (a, b) => !a.equals(b) && Math.abs(a.x - b.x) <= 2 && Math.abs(a.y - b.y) <= 2 && Math.abs(a.z - b.z) <= 2
-    const out = []
-    for (const t of ts) { const n = ts.filter(o => near(t, o)).length; if (n) out.push({ t, n }) }
-    return out.sort((a, b) => b.n - a.n)
+    const ts = findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: h, maxDistance: 48, count: 400 })
+    return FS.findTorchPairs(ts)
   }
-  steps.push({ id: 'torch-spacing', budget: 360000, cool: 600000, need: () => !S.isNight() && !!home() && Date.now() > (st.torchSpaceAt || 0) && torchPairs().length > 0, run: async () => {
+  const hasTorchPairs = () => {
+    const h = home(); if (!h) return false
+    return FS.hasTorchPair(findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: h, maxDistance: 48, count: 400 }))
+  }
+  steps.push({ id: 'torch-spacing', budget: 360000, cool: 600000, need: () => !S.isNight() && Date.now() > (st.torchSpaceAt || 0) && hasTorchPairs(), run: async () => {
     delete require.cache[require.resolve('./light')]
     const L = require('./light')(bot, v(0, 0, 0).constructor)
     let removed = 0, kept = 0
@@ -1858,7 +1867,7 @@ module.exports = function plan(G, S, M, api, log) {
       if ((stuck[k(t)] || 0) > Date.now()) continue
       if ((tries[k(t)] || 0) >= 3) continue
       // still crowded after what this pass took out?
-      if (!bot.findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: t, maxDistance: 4, count: 12 }).some(o => !o.equals(t) && !gone.has(k(o)) && Math.abs(o.x - t.x) <= 2 && Math.abs(o.y - t.y) <= 2 && Math.abs(o.z - t.z) <= 2)) continue
+      if (!findBlocks({ matching: ids(/^(torch|wall_torch)$/), point: t, maxDistance: 4, count: 12 }).some(o => !o.equals(t) && !gone.has(k(o)) && Math.abs(o.x - t.x) <= 2 && Math.abs(o.y - t.y) <= 2 && Math.abs(o.z - t.z) <= 2)) continue
       const without = await L.compute(t, 12, 8, { exclude: new Set([...gone, k(t)]) }), withIt = await L.compute(t, 12, 8, { exclude: gone })
       let dark = false
       for (let dx = -8; dx <= 8 && !dark; dx++) for (let dz = -8; dz <= 8 && !dark; dz++) for (let dy = -3; dy <= 3 && !dark; dy++) { const p = t.offset(dx, dy, dz); if (without.spawnable(p) && !withIt.spawnable(p)) dark = true }
@@ -1876,7 +1885,7 @@ module.exports = function plan(G, S, M, api, log) {
   steps.push({ id: 'tidy', budget: 240000, cool: 300000, need: () => !S.isNight() && ((bot.time && bot.time.timeOfDay) || 0) >= 2000 && !!home() && (tidyList().length > 0 || extraTorches().length > 0 || (!!(api.treefarm && api.treefarm.engine) && treeJobs().length > 0)), run: async () => {
     let n = 0
     let tn = 0
-    for (const p of extraTorches().slice(0, 30)) { if (bot.findBlocks({ matching: ids(/^(torch|wall_torch)$/), maxDistance: 3, count: 4, point: p }).filter(o => !o.equals(p)).length === 0) continue; const tb = S.block(p); if (tb && await S.mine(tb, { dig: false })) tn++ }
+    for (const p of extraTorches().slice(0, 30)) { if (findBlocks({ matching: ids(/^(torch|wall_torch)$/), maxDistance: 3, count: 4, point: p }).filter(o => !o.equals(p)).length === 0) continue; const tb = S.block(p); if (tb && await S.mine(tb, { dig: false })) tn++ }
     if (tn) note('tidy: removed ' + tn + ' crowded torches')
     // trees cut part of the way up: finish them (the engine climbs, cuts the limbs, clears the canopy and comes down again). Before the scaffold pass:
     // that pass walks to blocks it cannot reach and can use up the step's budget, and a StepTimeout ends the step there, so the trees were never reached.
@@ -1928,8 +1937,8 @@ module.exports = function plan(G, S, M, api, log) {
 
   // ---- storage headroom (Walter: build chest capacity out before it turns into an inventory loop): keep at least one empty chest's worth of
   // free slots at home; whenever wood allows, add a chest next to the others. Free space is recorded every time a home chest is opened. ----
-  const homeFree = () => { const h = home(); if (!h) return 99; const live = bot.findBlocks({ matching: ids(/^chest$/), maxDistance: 12, count: 20, point: h }); if (!live.length) return 0; return live.reduce((s, p) => s + ((st.chestFree || {})[p.toString()] ?? 27), 0) }
-  steps.push({ id: 'storage', budget: 120000, cool: 300000, need: () => !!home() && homeFree() < 27 && (S.planks() >= 8 || S.logs() >= 3 || S.has('chest')), run: async () => {
+  const homeFree = () => { const h = home(); if (!h) return 99; const live = findBlocks({ matching: ids(/^chest$/), maxDistance: 12, count: 20, point: h }); if (!live.length) return 0; return live.reduce((s, p) => s + ((st.chestFree || {})[p.toString()] ?? 27), 0) }
+  steps.push({ id: 'storage', budget: 120000, cool: 300000, need: () => (S.planks() >= 8 || S.logs() >= 3 || S.has('chest')) && !!home() && homeFree() < 27, run: async () => {
     const h = home(); let added = 0
     for (let i = 0; i < 2 && homeFree() < 54; i++) {
       if (!S.has('chest') && !(await S.craft('chest', 1))) break
@@ -1953,7 +1962,7 @@ module.exports = function plan(G, S, M, api, log) {
   const treeTimer = setInterval(() => {
     try {
       if (!bot.entity || !S.skyVisible()) return
-      const ps = bot.findBlocks({ matching: ids(/_log$/), maxDistance: 32, count: 40 }).filter(p => S.inZone(p) && (!st.home || p.y > st.home[1] - 15))
+      const ps = findBlocks({ matching: ids(/_log$/), maxDistance: 32, count: 40 }).filter(p => S.inZone(p) && (!st.home || p.y > st.home[1] - 15))
       const cols = []; for (const p of ps) if (!cols.some(c => Math.abs(c[0] - p.x) < 3 && Math.abs(c[2] - p.z) < 3)) cols.push([p.x, p.y, p.z, Date.now()])
       if (cols.length) st.treeSeen = cols.concat((st.treeSeen || []).filter(o => !cols.some(c => Math.abs(c[0] - o[0]) < 3 && Math.abs(c[2] - o[2]) < 3))).slice(0, 60)
     } catch {}
