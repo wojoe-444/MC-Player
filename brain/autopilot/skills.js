@@ -513,11 +513,15 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
   // A drop can rest just over an edge, or in a one-high recess. Only
   // substitute a known clear, supported stand within horizontal pickup reach.
+  function pickupFootSpace(b) {
+    // A floor torch can mark the only entrance to a low ore pocket.
+    return AIR.test(b?.name) || (b?.name === 'torch' && b.boundingBox === 'empty' && b.shapes?.length === 0)
+  }
   function pickupStand(p, pos, cell) {
     if (!cell.blocked && !cell.airborne) return p
     const sides = HORIZ.map(([x, z]) => p.offset(x, 0, z)).filter(q =>
       Math.hypot(q.x + 0.5 - pos.x, q.z + 0.5 - pos.z) <= 1.25 &&
-      AIR.test(S.block(q)?.name) && AIR.test(S.block(q.offset(0, 1, 0))?.name) &&
+      pickupFootSpace(S.block(q)) && AIR.test(S.block(q.offset(0, 1, 0))?.name) &&
       fullCube(S.block(q.offset(0, -1, 0))) && pickupCell(q) && !S.zoneRefuses(q))
     const dist = q => bot.entity.position.distanceTo(q.offset(0.5, 0, 0.5))
     return sides.sort((a, b) => dist(a) - dist(b))[0] || (cell.blocked ? null : p)
