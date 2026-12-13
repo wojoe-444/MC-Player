@@ -6,22 +6,27 @@ const { setup } = require('./reach.helpers')
 
 const candidate = require('./fixtures/pathfinder-2.4.5').pathfinder
 
+async function navCourse(t, dig, installPathfinder) {
+  const r = await setup(sim => {
+    if (dig) {
+      sim.floor(-5, -5, 12, 5, 63)
+      sim.fill(2, 64, -5, 9, 69, 5, 'stone')
+      sim.clear(7, 64, 0)
+      sim.clear(7, 65, 0)
+    } else {
+      sim.floor(-5, -5, 1, 5, 63)
+      sim.floor(6, -5, 12, 5, 63)
+    }
+  }, { installPathfinder, items: dig ? { iron_pickaxe: 1 } : { cobblestone: 16 } })
+  t.after(() => r.close())
+  return r
+}
+
 // Pause the real planner at equipment selection. No server or player state.
 for (const edit of ['dig', 'placeBlock']) {
   for (const variant of ['installed', 'candidate', 'replacement', 'uninterrupted']) test(variant + ' ' + edit + ' during equip', async t => {
     const dig = edit === 'dig'
-    const r = await setup(sim => {
-      if (dig) {
-        sim.floor(-5, -5, 12, 5, 63)
-        sim.fill(2, 64, -5, 9, 69, 5, 'stone')
-        sim.clear(7, 64, 0)
-        sim.clear(7, 65, 0)
-      } else {
-        sim.floor(-5, -5, 1, 5, 63)
-        sim.floor(6, -5, 12, 5, 63)
-      }
-    }, { installPathfinder: variant === 'installed' ? undefined : candidate, items: dig ? { iron_pickaxe: 1 } : { cobblestone: 16 } })
-    t.after(() => r.close())
+    const r = await navCourse(t, dig, variant === 'installed' ? undefined : candidate)
     const { nav, bot, sim } = r
     const events = []
     const equip = bot.equip
@@ -125,10 +130,14 @@ for (const edit of ['dig', 'placeBlock', 'activateBlock']) {
     let interrupts = 0
     bot.stopDigging = () => { interrupts++ }
     await start(r, calls)
-    await start(r, calls)
+    if (edit === 'placeBlock') {
+      assert.ok((await sim.goto(new goals.GoalBlock(-1, 64, 0), { maxTicks: 60 })).ok)
+    } else {
+      await start(r, calls)
+      calls[1].resolve()
+      await flush()
+    }
     assert.equal(interrupts, edit === 'dig' ? 1 : 0)
-    calls[1].resolve()
-    await flush()
     bot.setControlState('sneak', true)
     const before = sim.events.length
     calls[0].resolve()
@@ -139,6 +148,8 @@ for (const edit of ['dig', 'placeBlock', 'activateBlock']) {
     assert.equal(bot.pathfinder.isBuilding(), false)
   })
 
+  // A pending placeBlock now excludes another edit until settlement.
+  if (edit === 'placeBlock') continue
   test(edit + ' old success and rejection while third edit owns the path', async t => {
     const r = await course(t, edit)
     const { bot, sim } = r
@@ -355,9 +366,18 @@ for (const reason of ['block_updated', 'chunk_loaded']) {
     await start(r, calls)
     invalidateBridge(r, reason)
     assert.equal(r.bot.pathfinder.isBuilding(), true)
-    await start(r, calls)
+    r.bot.entity.position.set(0.5, 64, 0.5)
+    r.bot.entity.velocity.set(0, 0, 0)
+    r.bot.pathfinder.setGoal(destination())
+    await r.sim.settle(10)
+    assert.equal(calls.length, 1)
+    r.bot.setControlState('sneak', true)
     calls[0].resolve()
     await flush()
+    assert.equal(r.bot.controlState.sneak, true)
+    r.bot.setControlState('sneak', false)
+    await r.sim.run(() => calls.length === 2, 60)
+    assert.equal(calls.length, 2)
     assert.equal(r.bot.controlState.sneak, true)
     assert.equal(r.bot.pathfinder.isBuilding(), true)
     calls[1].resolve()
@@ -410,4 +430,179 @@ test('terrain reset during edge approach releases back and sneak only', async t 
   assert.equal(bot.controlState.back, false)
   assert.equal(bot.controlState.sneak, false)
   assert.equal(bot.controlState.left, true)
+})
+
+for (const [edit, method] of [['dig', 'equip'], ['placeBlock', 'equip'], ['placeBlock', 'placeBlock']]) {
+  const reason = method === 'equip' ? 'equip_timeout' : 'place_timeout'
+  const label = edit + ' waiting for ' + method
+  test(label + ' ends Navigator without manual escalation', async t => {
+    const { bot, sim, nav, log } = await navCourse(t, edit === 'dig', candidate)
+    const calls = pause(bot, method)
+    const stops = []
+    bot.on('path_stop', why => stops.push(why))
+    const walk = nav.goto(destination(), { startAtDig: true })
+    assert.ok((await sim.run(() => calls.length, 100)).ok)
+    await sim.settle(119)
+    assert.deepEqual(stops, [])
+    await sim.settle(1)
+    assert.deepEqual(stops, [reason])
+    const result = await walk
+    assert.equal(result.ok, false)
+    assert.equal(result.err, 'goal changed')
+    assert.equal(nav.reach.stats.byLevel.manual, 0)
+    assert.equal(bot.pathfinder.goal, null)
+    assert.equal(calls.length, 1)
+    assert.deepEqual(log, { dug: [], placed: [] })
+  })
+
+  test(label + ' does not expire a replacement walk', async t => {
+    const r = await course(t, edit)
+    const { bot, sim } = r
+    const calls = pause(bot, method)
+    const stops = []
+    bot.on('path_stop', reason => stops.push(reason))
+    await start(r, calls)
+    await sim.settle(115)
+    const walk = new goals.GoalBlock(-2, 64, 0)
+    assert.ok((await sim.goto(walk, { maxTicks: 60 })).ok)
+    assert.ok(walk.isEnd(sim.cell()))
+    assert.deepEqual(stops, [])
+    assert.equal(calls.length, 1)
+  })
+
+  for (const outcome of ['resolve', 'reject']) test(label + ' fails raw goto and protects a walk across late ' + outcome, async t => {
+    const r = await course(t, edit)
+    const { bot, sim } = r
+    const pf = bot.pathfinder
+    const equip = bot.equip
+    let selections = 0
+    bot.equip = (...args) => { selections++; return equip(...args) }
+    const calls = pause(bot, method)
+    const edits = method === 'equip' ? pause(bot, edit) : calls
+    const stops = []
+    bot.on('path_stop', (why, goal) => stops.push([why, goal]))
+    const goal = destination()
+    const failed = assert.rejects(pf.goto(goal), { name: 'PathStopped' })
+    assert.ok((await sim.run(() => calls.length, 100)).ok)
+    if (method === 'placeBlock') invalidateBridge(r, 'block_updated')
+    await sim.settle(119)
+    assert.deepEqual(stops, [])
+    await sim.settle(1)
+    assert.deepEqual(stops, [[reason, goal]])
+    await failed
+    assert.equal(pf.goal, null)
+    assert.ok(!pf.isMoving() && !pf.isBuilding() && !pf.isMining())
+    assert.ok(!bot.controlState.sneak && !bot.controlState.back)
+    assert.equal(sim.reached, false)
+
+    // A new edit cannot bypass the expired but still outstanding operation.
+    bot.entity.position.set(0.5, 64, 0.5)
+    bot.entity.velocity.set(0, 0, 0)
+    const blocked = destination()
+    pf.setGoal(blocked)
+    assert.ok((await sim.run(() => stops.length === 2, 40)).ok)
+    assert.deepEqual(stops[1], [reason, blocked])
+    assert.equal(calls.length, 1)
+    assert.equal(selections, method === 'equip' ? 0 : 1)
+    const walk = new goals.GoalBlock(-2, 64, 0)
+    pf.setGoal(walk)
+    await sim.settle(2)
+    assert.equal(pf.goal, walk)
+    bot.setControlState('sneak', true)
+    calls[0][outcome]()
+    await flush()
+    assert.equal(bot.controlState.sneak, true)
+    assert.equal(pf.goal, walk)
+    assert.equal(edits.length, method === 'equip' ? 0 : 1)
+    bot.setControlState('sneak', false)
+    assert.ok((await sim.run(() => sim.reached, 60)).ok)
+    assert.ok(walk.isEnd(sim.cell()))
+    await start(r, calls)
+    assert.equal(calls.length, 2)
+    calls[1].resolve()
+    await flush()
+    if (method === 'equip') {
+      assert.equal(edits.length, 1)
+      edits[0].resolve()
+    }
+  })
+}
+
+for (const outcome of ['resolve', 'reject']) test('Mineflayer lookAt before block_place, late ' + outcome, async t => {
+  const r = await course(t, 'placeBlock')
+  const { bot, sim } = r
+  const writes = []
+  bot._client = { write: name => writes.push(name) }
+  bot.swingArm = () => {}
+  bot.supportFeature = name => name === 'blockPlaceHasInsideBlock'
+  require('mineflayer/lib/plugins/generic_place')(bot)
+  require('mineflayer/lib/plugins/place_block')(bot)
+  const place = bot.placeBlock
+  let looks
+  bot.placeBlock = (...args) => {
+    const look = bot.lookAt
+    looks = pause(bot, 'lookAt')
+    const result = place(...args)
+    bot.lookAt = look
+    return result
+  }
+  const pf = bot.pathfinder
+  const walk = new goals.GoalBlock(-2, 64, 0)
+  bot.once('path_stop', reason => {
+    assert.equal(reason, 'place_timeout')
+    pf.setGoal(walk)
+    bot.setControlState('sneak', true)
+  })
+  pf.setGoal(destination())
+  assert.ok((await sim.run(() => looks?.length, 100)).ok)
+  await sim.settle(120)
+  assert.deepEqual(writes, [])
+  assert.equal(pf.goal, walk)
+  assert.ok(bot.controlState.sneak)
+  looks[0][outcome]()
+  await flush()
+  // The planner cannot retract the suspended Mineflayer call.
+  if (outcome === 'resolve') {
+    assert.deepEqual(writes, ['block_place'])
+    const pos = new Vec3(2, 63, 0)
+    const old = sim.set(2, 63, 0, 'cobblestone')
+    bot.emit('blockUpdate:' + pos, old, bot.blockAt(pos))
+    await flush()
+  } else assert.deepEqual(writes, [])
+  assert.equal(pf.goal, walk)
+  assert.ok(bot.controlState.sneak)
+  bot.setControlState('sneak', false)
+  assert.ok((await sim.run(() => sim.reached, 60)).ok)
+  assert.ok(walk.isEnd(sim.cell()))
+})
+
+test('visible scaffold does not settle the placement or release the hand', async t => {
+  const r = await course(t, 'placeBlock')
+  const { bot, sim, log } = r
+  const place = bot.placeBlock
+  const stops = []
+  bot.on('path_stop', reason => stops.push(reason))
+  let equips = 0
+  const equip = bot.equip
+  bot.equip = (...args) => { equips++; return equip(...args) }
+  let started
+  bot.placeBlock = async (...args) => {
+    started = sim.ticks
+    await place(...args)
+    await new Promise(() => {})
+  }
+  bot.pathfinder.setGoal(destination())
+  assert.ok((await sim.run(() => log.placed.length, 100)).ok)
+  assert.deepEqual(log.placed, ['cobblestone@2,63,0'])
+  assert.ok(bot.pathfinder.isBuilding())
+  await sim.settle(started + 120 - sim.ticks)
+  assert.deepEqual(stops, ['place_timeout'])
+  assert.equal(sim.reached, false)
+  assert.ok((await sim.goto(destination(), { maxTicks: 80 })).ok)
+  sim.clear(5, 63, 0)
+  bot.pathfinder.setGoal(new goals.GoalBlock(0, 64, 0))
+  assert.ok((await sim.run(() => stops.length === 2, 60)).ok)
+  assert.deepEqual(stops, ['place_timeout', 'place_timeout'])
+  assert.equal(equips, 1)
+  assert.equal(log.placed.length, 1)
 })
