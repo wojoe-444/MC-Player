@@ -38,7 +38,7 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 function botEnv(runDir, port, { commit = null, botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$|SETTLEMENT$)/i.test(k)) env[k] = v
-  for (const k of Object.keys(env)) if (/^OFFLINE_(?:WOOD_PROBE|RUNLOG_COMMIT)$/i.test(k)) delete env[k]
+  for (const k of Object.keys(env)) if (/^OFFLINE_(?:WOOD_PROBE|RUNLOG_COMMIT|LIGHTING_PROGRESS)$/i.test(k)) delete env[k]
   if (typeof commit === 'string' && /^[0-9a-f]{40}(?:\+changes)?$/.test(commit)) env.OFFLINE_RUNLOG_COMMIT = commit
   delete env.OFFLINE_PROJECT_TRIAL
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
@@ -147,7 +147,6 @@ async function runScenario(o) {
     base.relaunches = {}
     base.clientLag = {}
     for (const { id, botDir } of A) {
-      base.clientLag[id] = require('./client-lag').capture(botDir)
       let bytes = null
       try {
         bytes = fs.readFileSync(path.join(botDir, 'join.log'))
@@ -155,6 +154,7 @@ async function runScenario(o) {
       } catch { /* unavailable */ }
       try { base.relaunches[id] = relaunches(bytes, offsets[id], report[id].events, planned[id]) }
       catch { base.relaunches[id] = relaunches(null, offsets[id], report[id].events, planned[id]) }
+      base.clientLag[id] = require('./client-lag').capture(botDir, recorder ? base.relaunches[id].childStarts : undefined)
     }
   }
   const finishFail = (err) => { const r = { ...base, error: String(err && err.message || err).slice(0, 300), pass: false, checks: [], flags: Sc.weighFlags([]), seconds: 0 }; r.outcome = Fx.outcome(r); fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(r, null, 1)); return r }
@@ -247,6 +247,7 @@ async function runScenario(o) {
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
     const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { commit: o.commit, botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
+    if (recorder) for (const env of Object.values(envs)) env.OFFLINE_LIGHTING_PROGRESS = '1'
     if (wood) {
       const env = envs.ozo
       for (const k of Object.keys(env)) if (/^(AUTOPILOT_WOOD_CHOICE|BOT_WORLDMEM)$/i.test(k)) delete env[k]
