@@ -211,3 +211,141 @@ for (const failure of ['zone', 'interrupted', 'hazard', 'changed lip']) test('sh
   assert.equal(G.mission.shipment().delivered, 0)
   assert.equal(await run(), 'waiting for shaft entry to change')
 })
+
+// Diagnostic controls for the proposed cooldown substitution. No scheduling
+// patch here. Keep the real iron step and remove unrelated needs in this world.
+async function blocked(t) {
+  const r = await setup(t, 'sealed')
+  const { bot, sim, G, iron } = r
+  bot.time = { day: 3, timeOfDay: 6000 }
+  bot.food = 20
+  sim.give('stone_pickaxe', 2)
+  sim.give('bread', 12)
+  G.state.shelterDoor = [1, 64, 3]
+  G.steps.splice(0, G.steps.length, iron)
+  async function drive(fn) {
+    let done = false
+    const result = fn().catch(e => e).finally(() => { done = true })
+    assert.ok((await sim.run(() => done, 5000)).ok, JSON.stringify([sim.cell(), r.calls.map(c => c.opts.escalate), r.logs.slice(-3)]))
+    const value = await result
+    if (value instanceof Error) throw value
+    return value
+  }
+  return { ...r, drive }
+}
+
+test('stationary preparation failures reach an idle cooldown and the third failure closes iron', async t => {
+  const { G, S, sim, calls, drive } = await blocked(t)
+  let now = Date.now() + 3000
+  t.mock.method(Date, 'now', () => now)
+  S.wait = async ms => { now += ms }
+  const walk = S.goto
+  S.goto = async (...args) => { now += 100; return walk(...args) }
+  const start = sim.cell()
+  for (let n = 1; n <= 3; n++) {
+    assert.equal(G.pick()?.id, 'iron')
+    await drive(G.step)
+    assert.equal(G.stepWhy, 'no path back to home level')
+    assert.ok(start.equals(sim.cell()))
+    assert.equal(sim.events.filter(e => e.ev === 'path_update' && e.status === 'noPath').length, n)
+    assert.equal(calls.length, n)
+    assert.equal(calls[n - 1].opts.escalate, false)
+    if (n === 3) break
+    if (n === 1) {
+      G.steps.push({ id: 'light-home', need: () => true, run: async () => { now += 42000; return true } })
+      await G.step()
+      assert.equal(G.lastStep, 'light-home')
+      G.steps.pop()
+      continue
+    }
+    assert.equal(G.pickPlain(), null)
+    assert.equal(G.pick().id, 'mission-hold')
+    const { spent } = G.mission.status().active
+    assert.equal(spent.fails, n)
+    assert.equal(spent.displaced, 1)
+    assert.equal(spent.ms, 200)
+    assert.equal(G.mission.shipment().cargo, 0)
+    assert.equal(G.cool.iron - now, n * 15000)
+    await G.step()
+    assert.equal(G.lastStep, 'mission-hold')
+    assert.equal(G.pick().id, 'iron')
+    // steer charges active elapsed time on the following pick, even though
+    // stepEnded ignores holds for runs and failure accounting.
+    assert.equal(G.mission.status().active.spent.ms, 200 + 30300)
+  }
+  assert.equal(G.mission.status().active, null)
+  assert.match(G.mission.status().history.at(-1).why, /3 failures in a row/)
+})
+
+test('protected shelter approach suppresses even the ordinary exterior escalation', async t => {
+  const { G, S, calls, drive } = await blocked(t)
+  S.zone = () => ({ noDig: [{ x: -3, z: 5, r: 2 }] })
+  assert.equal((await drive(G.enterShelter)).ok, false)
+  assert.ok(calls.length >= 4 && calls.every(c => c.opts.escalate === false))
+})
+
+for (const reason of ['cutoff', 'cancel']) test(reason + ' during equip leaves a late dig after ordinary home navigation stops', async t => {
+  const { G, bot, nav, calls, drive, S } = await blocked(t)
+  const events = []
+  const equip = bot.equip
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  S.stepDeadline = now + 26000
+  let cancel
+  S.ctx = {
+    aborted: false,
+    checkpoint() { if (this.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' }) },
+    onAbort(fn) { cancel = fn; return () => { cancel = null } }
+  }
+  bot.equip = async (...args) => {
+    await equip(...args)
+    if (reason === 'cutoff') {
+      now = S.stepDeadline + 1
+      nav.stop('cutoff')
+    } else {
+      S.ctx.aborted = true
+      cancel()
+    }
+    events.push('stopped')
+  }
+  // Record the attempted edit without changing terrain.
+  bot.dig = async block => { events.push('dig ' + block.name) }
+  await assert.rejects(drive(G.enterShelter), { name: reason === 'cutoff' ? 'StepTimeout' : 'AbortError' })
+  assert.deepEqual(events, ['stopped', 'dig stone'])
+  assert.deepEqual(calls.map(c => c.opts.escalate), [false, true])
+})
+
+test('ordinary shelter control reopens the stairs and grounded preparation can resume', async t => {
+  const { G, bot, calls, drive, sim, run } = await blocked(t)
+  bot.dig = async block => {
+    const p = block.position
+    await new Promise(resolve => bot.once('physicsTick', resolve))
+    const old = sim.set(p.x, p.y, p.z, 'air')
+    bot.emit('blockUpdate', old, bot.blockAt(p))
+  }
+  assert.ok((await drive(G.enterShelter)).ok)
+  assert.deepEqual(calls.map(c => c.opts.escalate), [false, true, false])
+  await sim.settle(10)
+  assert.ok(bot.entity.onGround)
+  assert.equal(G.mission.shipment().stage, 'prepare')
+  assert.equal(await run(), 'no safe shaft entry outside protected ground')
+  assert.equal(G.mission.shipment().stage, 'descend')
+})
+
+test('cooling cargo stays on the return leg without a shelter detour', async t => {
+  const { G, S, sim, calls } = await blocked(t)
+  let now = Date.now() + 3000
+  t.mock.method(Date, 'now', () => now)
+  S.wait = async ms => { now += ms }
+  sim.give('raw_iron', 2)
+  const trip = G.mission.shipment()
+  trip.cargo = 2
+  G.mission.recordShipment(trip, 'return', 'synthetic pickup')
+  G.cool.iron = now + 30000
+  await G.step()
+  assert.equal(G.lastStep, 'mission-hold')
+  assert.equal(calls.length, 0)
+  assert.equal(G.pick().id, 'iron')
+  assert.equal(G.mission.shipment().stage, 'return')
+  assert.equal(G.mission.shipment().cargo, 2)
+})
