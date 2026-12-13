@@ -30,24 +30,34 @@ function attach(bot, log = () => {}) {
   const me = () => bot.username
   let world = 'unknown', map = new Map(), adds = new Map(), dels = new Set(), dirty = false, saveT = null
   const worldKey = () => { const sp = bot.spawnPoint; return sp ? `spawn ${Math.floor(sp.x)},${Math.floor(sp.z)}` : 'unknown' }
-  const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return { worlds: {} } } }
+  function read() {
+    try {
+      const raw = fs.readFileSync(FILE, 'utf8')
+      return { all: JSON.parse(raw), raw }
+    } catch { return { all: { worlds: {} } } }
+  }
   function load() {
     world = worldKey()
-    const all = read(), w = (all.worlds || {})[world] || {}
+    const { all } = read(), w = (all.worlds || {})[world] || {}
     map = new Map(Object.entries(w))
   }
   function save() {
     saveT = null
     if (!dirty) return
     try {
-      const all = read(); all.worlds = all.worlds || {}
+      const { all, raw } = read(); all.worlds = all.worlds || {}
       const w = all.worlds[world] || {}
       for (const [key, rec] of adds) w[key] = rec
       for (const key of dels) delete w[key]
       all.worlds[world] = w
-      fs.mkdirSync(path.dirname(FILE), { recursive: true })
-      const tmp = FILE + '.' + me() + '.tmp'
-      fs.writeFileSync(tmp, JSON.stringify(all)); safeRename(tmp, FILE)
+      // Even a place-then-break can delete a peer's record. Compare only after
+      // merging a fresh read, and adopt the peer's other changes either way.
+      const next = JSON.stringify(all)
+      if (next !== raw) {
+        fs.mkdirSync(path.dirname(FILE), { recursive: true })
+        const tmp = FILE + '.' + me() + '.tmp'
+        fs.writeFileSync(tmp, next); safeRename(tmp, FILE)
+      }
       map = new Map(Object.entries(w)); adds.clear(); dels.clear(); dirty = false
     } catch (e) { log('placed log save: ' + e.message) }
   }
