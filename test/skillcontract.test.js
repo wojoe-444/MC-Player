@@ -244,3 +244,13 @@ test('skill specs render as the contract\'s SkillSpec (the planner\'s menu), wit
     assert.strictEqual(typeof s.check, 'function'); assert.strictEqual(typeof s.verify, 'function'); assert.strictEqual(typeof s.reject, 'function')
   }
 })
+
+test('inventory evidence keeps removals, changed counts and new items in snapshot order', () => {
+  const { snapshot, diff } = SC.delta
+  const before = snapshot({ inv: () => ({ torch: 8, coal: 1, raw_iron: 5, dirt: 0 }) })
+  const after = snapshot({ inv: () => ({ stick: 2, dirt: 1, torch: 6, raw_iron: 5, stone: 3 }) })
+  const expected = [['torch', -2], ['coal', -1], ['dirt', 1], ['stick', 2], ['stone', 3]]
+  assert.deepStrictEqual(Object.entries(diff(before, after).inv), expected)
+  assert.deepStrictEqual(diff(before, before).inv, {})
+  assert.strictEqual(diff(before, snapshot()).inv, null)
+})

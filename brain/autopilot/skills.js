@@ -958,11 +958,11 @@ module.exports = function makeSkills({ bot, api, log }) {
   // ---------- crafting ----------
   S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
   S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
-  S.ensureTable = async () => {
+  S.ensureTable = async (tableWalk = S.goto) => {
     let t = S.tableNear(4)
     if (t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)) return t
     t = S.knownTable(48)
-    if (t) { const r = await S.goto(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
+    if (t) { const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
     const placed = await S.placeWork('crafting_table')
     return placed
@@ -980,7 +980,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       !canSpend(mcData.items[d.id].name, -d.count * times))) throw Error('reserved project ingredients')
     return bot.craft(recipe, times, table)
   }
-  S.craft = async (name, count = 1, { noTable = false, depth = 0 } = {}) => {
+  S.craft = async (name, count = 1, { noTable = false, depth = 0, tableWalk = S.goto } = {}) => {
     const item = mcData.itemsByName[name]
     if (!item) return false
     if (S.count(name) >= count) return true
@@ -1003,15 +1003,15 @@ module.exports = function makeSkills({ bot, api, log }) {
         const want = -d.count * times
         const ing = mcData.items[d.id]
         if (have(d.id) >= want) continue
-        if (!(await S.craft(ing.name, want, { noTable, depth: depth + 1 }))) { okAll = false; break }
+        if (!(await S.craft(ing.name, want, { noTable, depth: depth + 1, tableWalk }))) { okAll = false; break }
       }
       if (!okAll) continue
       let table = null
       if (r.requiresTable) {
         if (noTable) continue
-        table = await S.ensureTable()
+        table = await S.ensureTable(tableWalk)
         if (!table) continue
-        if (!reachOk(table)) { await S.goto(S.lookAtGoal(table.position, 3.5), { ms: 20000 }) }
+        if (!reachOk(table)) { await tableWalk(S.lookAtGoal(table.position, 3.5), { ms: 20000 }) }
       }
       try {
         const useTable = table || S.tableNear(4.5) || undefined
@@ -1034,9 +1034,9 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (e) {
           // inventory (2x2) crafts can time out on this server: retry at a crafting table
           if (!useTable && /updateSlot/.test(String(e.message)) && !noTable) {
-            const tb = await S.ensureTable()
+            const tb = await S.ensureTable(tableWalk)
             if (!tb) throw e
-            if (!reachOk(tb)) await S.goto(S.lookAtGoal(tb.position, 3.5), { ms: 20000 })
+            if (!reachOk(tb)) await tableWalk(S.lookAtGoal(tb.position, 3.5), { ms: 20000 })
             await craftBatch(r, times, tb)
           } else throw e
           }

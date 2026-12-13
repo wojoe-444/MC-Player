@@ -131,3 +131,100 @@ test('a repair that uses the remaining ride budget leaves no climb to start', as
   assert.equal(await ride(), false)
   assert.deepEqual(writes, [['forward', false], ['sneak', false], 'clear'])
 })
+
+test('a body reflex takes the keys mid-climb without a pathfinder goal', async t => {
+  const { bot, writes, ride } = fixture(t)
+  bot._reflexes = require('../brain/reflexes').createReflexes()
+  bot._reflexes.register({ name: 'breath', priority: 100, claims: ['body'] })
+  bot.tick = now => {
+    if (now !== 50) return
+    bot._reflexes.claim('breath', 'body', 20000)
+    bot.controlState = { jump: true, back: true }
+    writes.length = 0
+  }
+  await assert.rejects(ride(), { name: 'AbortError' })
+  assert.deepEqual(writes, [])
+  assert.deepEqual(bot.controlState, { jump: true, back: true })
+})
+
+for (const outcome of ['near', 'away', 'blocked', 'preempted', 'timeout', 'body']) {
+  test('repair crafts missing rungs with a table walk - ' + outcome, async t => {
+    const { bot, S, walks, writes, takeover, ride } = fixture(t)
+    bot.clickWindow = bot.equip = async () => {}
+    bot.version = '1.21.6'
+    bot.registry = require('minecraft-data')(bot.version)
+    const { ladder, stick } = bot.registry.itemsByName
+    const recipe = require('prismarine-recipe')(bot.version).Recipe.find(ladder.id)[0]
+    let stock = 0, placed = 0
+    bot.inventory = {
+      slots: [], items: () => [{ name: 'stick', count: 14 }, { name: 'ladder', count: stock }],
+      count: id => id === stick.id ? 14 : 0
+    }
+    bot.recipesAll = id => id === ladder.id ? [recipe] : []
+    bot.recipesFor = bot.recipesAll
+    bot.craft = async (r, times) => { stock += times * r.result.count }
+    const table = { name: 'crafting_table', position: v(5, 17, 0) }
+    bot.findBlock = ({ maxDistance }) => bot.entity.position.distanceTo(table.position) <= maxDistance ? table : null
+    const skills = require('../brain/autopilot/skills')({ bot, api: {}, log () {} })
+    clearInterval(bot._resyncTimer)
+    clearInterval(bot._hotbarTimer)
+    S.count = skills.count
+    S.craft = skills.craft
+    S.isWaterish = () => false
+    S.isAir = b => b.name === 'air'
+    S.canSee = skills.canSee = () => true
+    const gap = outcome === 'body' ? 17 : 18
+    S.block = position => {
+      if (position.x === 1) return { name: 'stone', boundingBox: 'block', position }
+      return { name: position.y === gap && !placed ? 'air' : 'ladder', boundingBox: 'empty', position }
+    }
+    S.placeAgainst = async () => { placed++; return true }
+    skills.lookAtGoal = position => ({ position })
+    S.goto = skills.goto = async goal => {
+      walks.push(goal)
+      bot.emit('goal_updated', goal)
+      if (outcome === 'preempted') takeover()
+      bot.emit('goal_updated', null)
+      if (outcome === 'timeout') throw Object.assign(new Error('expired'), { name: 'StepTimeout' })
+      if (outcome === 'blocked') return { ok: false }
+      bot.entity.position.x = outcome === 'away' ? 8 : 0.95
+      return { ok: true }
+    }
+    bot.tick = () => { if (bot.controlState.jump) bot.entity.position.y = 20.1 }
+    if (outcome === 'body') {
+      bot.lookAt = async () => {
+        bot._reflexes = { holder: resource => resource === 'body' ? 'breath' : null }
+        bot.controlState = { back: true }
+        writes.length = 0
+      }
+    }
+    if (outcome === 'preempted' || outcome === 'body') {
+      await assert.rejects(ride(), { name: 'AbortError' })
+      assert.deepEqual(writes, [])
+    } else if (outcome === 'timeout') {
+      await assert.rejects(ride(), { name: 'StepTimeout' })
+    } else {
+      assert.equal(await ride(), outcome !== 'away')
+    }
+    assert.equal(stock, ['near', 'away', 'body'].includes(outcome) ? 6 : 0)
+    assert.equal(walks.length, outcome === 'blocked' ? 2 : 1)
+    assert.equal(placed, outcome === 'near' ? 1 : 0)
+    if (outcome === 'away') assert.ok(!writes.some(w => w[0] === 'jump'))
+  })
+}
+for (const phase of ['initial repair', 'exit aim', 'exit walk']) {
+  test('full ascent yields during ' + phase, async t => {
+    const { bot, L, S, takeover, writes, walks } = fixture(t)
+    L.repair = async () => { if (phase === 'initial repair') takeover() }
+    L.exits = () => [v(1, 64, 0)]
+    L.rideTo = async () => { bot.entity.position.y = 64; return true }
+    bot.lookAt = async () => { if (phase === 'exit aim') takeover() }
+    S.goto = async goal => {
+      walks.push(goal)
+      if (phase === 'exit walk') throw Object.assign(new Error('expired'), { name: 'StepTimeout' })
+    }
+    await assert.rejects(L.up(shaft), { name: phase === 'exit walk' ? 'StepTimeout' : 'AbortError' })
+    assert.equal(walks.length, phase === 'exit walk' ? 1 : 0)
+    if (phase !== 'exit walk') assert.deepEqual(writes, [])
+  })
+}
