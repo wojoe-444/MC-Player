@@ -38,6 +38,9 @@ function install(api, publication) {
       Object.keys(board.summary().writers || {}).sort().join(',') !== 'ozo,smeo') return
   const teacher = board.writer === 'ozo'
   const feedback = teacher && process.env.BOT_TEACH_COAL_FEEDBACK === '1'
+  const approach = feedback && process.env.BOT_TEACH_COAL_APPROACH === '1' &&
+    /^campaign:[^:]+:\d+$/.test(board.world) && process.env.BOT_WORLD_ID === board.world &&
+    process.env.BENCH_NAME === 'OzoOffline' && bot.username === process.env.BENCH_NAME
   const policy = statePath('teaching.json')
   const receipt = statePath('coal-check.json')
   const memory = () => bot._memory?.world
@@ -46,7 +49,7 @@ function install(api, publication) {
   const quiet = () => scheduler.now() - Math.max(scheduler.lastChatAt, scheduler.lastTalkAt) >= scheduler.idleAfterMs
 
   // Read consent again on dispatch, during navigation and before disclosure.
-  function willing() {
+  function willing(moving = false) {
     const ap = bot._ap, mem = memory(), t = bot.time?.timeOfDay
     if (!ap?.active() || ap.keepTaskOff || ap.settlement || ap.dangerUntil > Date.now() ||
         ap.S.nightHold || ap.S.isNight?.() || ap.S.inProjectField?.() ||
@@ -60,7 +63,7 @@ function install(api, publication) {
         bot._memory.brief?.()?.holds?.some(h => h.step === 'coal')) return
     let c
     try { c = read(policy) } catch { return }
-    if (c.world !== board.world || c.writer !== board.writer ||
+    if ((moving && c.approach !== true) || c.world !== board.world || c.writer !== board.writer ||
         c.choice !== (teacher ? 'share' : 'follow') || !point(c.publicCentre) ||
         !Number.isInteger(c.radius) || c.radius < 1 || c.radius > 32) return
     const zones = exclusions(api, mem)
@@ -102,7 +105,7 @@ function install(api, publication) {
     return { world: board.world, player: memory().player, writer: board.writer, lead, dim, p,
       ...source, expiresAt, seenAt: r.t, count: r.n }
   }
-  function recheck(records, check, allowed) {
+  function recheck(records, check, allowed, claimed = false) {
     const p = current(records), sighting = records.find(r => r.id === lead)
     if (!p || !allowed(p) || fuel() < 6 || eyeOf(bot).distanceTo(p) > 6 ||
         api.nav?.nav?.current || api.nav?.nav?.digDepth || bot.pathfinder?.goal || bot.pathfinder?.movements?.canDig ||
@@ -113,7 +116,7 @@ function install(api, publication) {
     const saved = snapshot(p, sighting.expiresAt), answer = publication(reply)
     if (!saved || !answer || answer.seq <= saved.seq) return
     const file = statePath('coal-feedback-' + sha(canon(saved)) + '.json')
-    if (fs.existsSync(file) || canon(read(statePath('coal-publication.json'))) !== canon(saved)) return
+    if ((!claimed && fs.existsSync(file)) || canon(read(statePath('coal-publication.json'))) !== canon(saved)) return
     return { action: 'recheck', p, file, receipt: { ...saved, reply, replySeq: answer.seq, repliedAt: check.createdAt } }
   }
   function plan() {
@@ -122,7 +125,13 @@ function install(api, publication) {
     const records = facts()
     if (!records) return
     const check = records.find(r => r.id === reply)
-    if (check) return feedback ? recheck(records, check, allowed) : undefined
+    if (check) {
+      const job = feedback && recheck(records, check, allowed)
+      if (!job || !approach || blockVisibleFrom(bot, eyeOf(bot), job.p)) return job
+      const route = step.route(job, willing(true))
+      if (route) return { ...job, action: 'approach', route }
+      return
+    }
     if (teacher) {
       if (records.some(r => r.owner === 'ozo') || fuel() < 6) return
       const seen = memory().cellsNear(dim, bot.entity.position, 6, 64,
@@ -162,12 +171,21 @@ function install(api, publication) {
   function report(result) {
     return board.fact({ lid: 'coal-check', topic, op: 'coal-check', body: { lead, result } })
   }
+  const step = approach && require('./step')({
+    api, cell, observe, read, willing,
+    verify(job, allowed) {
+      const records = facts(), check = records?.find(r => r.id === reply)
+      const fresh = check && recheck(records, check, allowed, true)
+      return fresh && canon(fresh.receipt) === canon(job.receipt)
+    }
+  })
   async function run(ctx) {
     ctx.checkpoint()
     const job = plan()
     if (!job) return
     if (job.action === 'report') return report(job.result)
     const { p } = job
+    if (job.action === 'approach') return step.walk(ctx, job)
     if (job.action === 'recheck') {
       // Claim before looking. A hidden cell, failed save or crash spends
       // this opportunity too. No navigation, retry or public response.
@@ -182,7 +200,10 @@ function install(api, publication) {
         body: { dim, block: 'coal_ore', x: p.x, y: p.y, z: p.z } })
       if (feedback && result.ok && !result.duplicate) {
         const saved = snapshot(p, result.expiresAt)
-        if (saved && saved.seq === result.seq) fs.writeFileSync(statePath('coal-publication.json'), JSON.stringify(saved))
+        if (saved && saved.seq === result.seq) {
+          fs.writeFileSync(statePath('coal-publication.json'), JSON.stringify(saved))
+          if (approach) step.remember(saved)
+        }
       }
       return result
     }
