@@ -379,3 +379,91 @@ test('a retained leg planned beyond a failed new leg earns no credit', async () 
   assert.equal(result.retainedUsed, 0)
   assert.equal(result.learnedInArmUsed, 1)
 })
+
+test('diagnostics require offline evidence and attach reports the network override', () => {
+  const dir = H.tmp(), file = path.join(dir, 'out.jsonl')
+  const env = { ...ENV(file), BOT_ROUTE_OBSTACLE_DIAGNOSTICS: '1', BOT_ROUTE_OBSTACLE_PROXIMITY: 'on' }
+  const api = { worldId: env.BOT_WORLD_ID, profile: { get: () => ({ name: 'ozo' }) }, statePath: n => path.join(dir, 'state', n) }
+  const bot = { entity: { position: { x: 0, y: 64, z: 0 } }, inventory: { items: () => [] }, on() {}, removeListener() {} }
+  const { net } = require('../brain/nav/travel').attach({ api, bot, nav: {}, goals, dir: path.join(dir, 'travel'), env,
+    cfg: { network: { obstacleProximity: false, obstacleCell: 9 } } })
+  const header = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.deepEqual(header.obstacleDiagnostics, { proximity: false, cellSize: 9 })
+  for (const override of [{ BOT_WORLD_ID: 'live' }, { BENCH_PORT: '' }, { BOT_ROUTE_EVIDENCE: '0' }]) {
+    const ev = EV.createEvidence({ env: { ...env, ...override }, net, statePath: api.statePath })
+    assert.equal(ev.on, false)
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), header)
+})
+test('paired evidence observes the pre-hit map, preserves credit and follows effective config', async () => {
+  async function run(enabled, active, salt = SALT) {
+    const { net, c } = H.open({ cfg: { obstacleProximity: active } })
+    learn(net, c)
+    net.noteObstacle({ from: { x: 0.5, y: 64, z: -1 }, to: TARGET })
+    const lines = []
+    const env = { ...ENV(path.resolve('unused')), BOT_ROUTE_OBSTACLE_PROXIMITY: active ? 'off' : 'on',
+      BOT_ROUTE_OBSTACLE_DIAGNOSTICS: enabled ? '1' : '0' }
+    const evidence = EV.createEvidence({ env, net, now: c.now, salt, statePath: n => path.resolve('state', n), write: l => lines.push(l) })
+    const r = rig({ net, c, evidence })
+    await r.go()
+    const [header, episode] = lines.map(l => JSON.parse(l))
+    const { session, obstacleDiagnostics, ...legacy } = header
+    const { session: episodeSession, obstaclePair, ...decision } = episode
+    return { obstacleDiagnostics, obstaclePair, legacy, decision, calls: r.calls, obstacles: net.data.obstacles, assessment: RE.assess(text(lines)) }
+  }
+  for (const active of [false, true]) {
+    const { obstacleDiagnostics, obstaclePair, ...observed } = await run(true, active)
+    const { obstacleDiagnostics: off, obstaclePair: missing, ...control } = await run(false, active)
+    assert.equal(off, undefined)
+    assert.equal(missing, undefined)
+    assert.deepEqual(observed, control)
+    assert.deepEqual(obstacleDiagnostics, { proximity: active, cellSize: 12 })
+    assert.equal(obstaclePair.relation, 'cross-cell-merge')
+    assert.equal(obstaclePair.cell.hits, 0)
+    assert.equal(obstaclePair.proximity.hits, 1)
+    assert.equal(observed.decision.hits, active ? 2 : 1)
+    assert.equal(observed.assessment.retainedUsed, active ? 1 : 0)
+    assert.deepEqual(Object.keys(obstaclePair).sort(), ['cell', 'proximity', 'relation'])
+    for (const side of [obstaclePair.cell, obstaclePair.proximity]) {
+      assert.deepEqual(Object.keys(side).sort(), ['cooling', 'hits', 'keyFp'])
+      assert.match(side.keyFp, /^[a-f0-9]{16}$/)
+      assert.equal(side.cooling, false)
+    }
+    assert.notEqual(obstaclePair.cell.keyFp, obstaclePair.proximity.keyFp)
+    const other = await run(true, active, 'different')
+    assert.notEqual(obstaclePair.cell.keyFp, other.obstaclePair.cell.keyFp)
+    assert.notEqual(obstaclePair.proximity.keyFp, other.obstaclePair.proximity.keyFp)
+  }
+})
+
+test('paired reads leave state untouched and distinguish key agreement from jump cooldown', () => {
+  const { net, c } = H.open()
+  const from = { x: 1, y: 64, z: 1 }
+  net.noteObstacle({ from, to: TARGET })
+  net.obstacleTried(from, TARGET, false)
+  net.obstacleTried(from, TARGET, false)
+  const before = JSON.stringify(net.data)
+  let saves = 0
+  net.store.save = () => { saves++ }
+  const same = net.obstaclePair(from, TARGET)
+  assert.equal(same.relation, 'agreement')
+  assert.deepEqual(same.cell, same.proximity)
+  // Two nearby barriers with the same approach can look identical to both matchers.
+  assert.deepEqual(net.obstaclePair({ ...from, z: 3 }, TARGET), same)
+  const distinct = net.obstaclePair(from, { ...TARGET, z: 2 })
+  assert.equal(distinct.relation, 'in-cell-split')
+  assert.deepEqual(distinct.cell, same.cell)
+  assert.equal(distinct.proximity.hits, 0)
+  assert.equal(distinct.proximity.cooling, false)
+  const jump = () => net.obstaclePair({ ...from, y: 65, z: -1 }, { ...TARGET, y: 65, horizontal: true })
+  const pair = jump()
+  assert.equal(pair.relation, 'agreement')
+  assert.equal(pair.cell.hits, 0)
+  assert.equal(pair.proximity.hits, 0)
+  assert.equal(pair.cell.cooling, false)
+  assert.equal(pair.proximity.cooling, true)
+  c.adv(30 * 60000)
+  assert.equal(jump().proximity.cooling, false)
+  assert.equal(JSON.stringify(net.data), before)
+  assert.equal(saves, 0)
+})

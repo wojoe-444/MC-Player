@@ -43,11 +43,12 @@ function createUse({ net, nav, bot, goals, now = Date.now, log = () => {}, cfg =
     if (m !== 'on' && m !== 'shadow') { E.stage('opportunity', { mode: 'off' }); out.code = 'mode-off'; return null }
     if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null
     E.stage('opportunity', { mode: m })
-    stats.considered++
     const here = bot.entity.position
     const from = { x: here.x, y: here.y, z: here.z }
     const to = { x: target.x, y: Number.isFinite(target.y) ? target.y : here.y, z: target.z }
     if (!Number.isFinite(target.y)) to.horizontal = true // distinguish fallback Y from an explicit destination floor
+    E.stage('before-obstacle', { from, to })
+    stats.considered++
     const hits = net.noteObstacle({ from, to, err: plain && plain.err })
     E.stage('read', { hits, from, to })
     if (hits < C.minHits) { stats.notRecurring++; set('first time: the normal way', { hits }); out.code = 'not-recurring'; return null }
