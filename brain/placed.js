@@ -31,6 +31,7 @@ function attach(bot, log = () => {}) {
   let world = 'unknown', map = new Map(), saveT = null, stopped = false
   // Each world keeps its own last edit per position (null means deletion).
   const pending = new Map()
+  let refreshNeeded = false
   const worldKey = () => { const sp = bot.spawnPoint; return sp ? `spawn ${Math.floor(sp.x)},${Math.floor(sp.z)}` : 'unknown' }
   function read() {
     let raw
@@ -51,10 +52,16 @@ function attach(bot, log = () => {}) {
       else w[key] = rec
     }
   }
-  function load() {
-    const next = worldKey()
+  function load(next = worldKey()) {
     let w
-    try { w = read().all.worlds[next] || {} } catch (e) {
+    try {
+      w = read().all.worlds[next] || {}
+      refreshNeeded = false
+    } catch (e) {
+      // A read can fail before the first placement. Retry even if no edits follow.
+      refreshNeeded = true
+      later()
+      saveT?.unref?.()
       log('placed log load: ' + e.message)
       if (world === next) return
       w = {}
@@ -69,7 +76,10 @@ function attach(bot, log = () => {}) {
   function save() {
     if (saveT) clearTimeout(saveT)
     saveT = null
-    if (!pending.size) return
+    if (!pending.size) {
+      if (refreshNeeded && !stopped) load(world)
+      return
+    }
     try {
       const { all, raw } = read()
       for (const [id, edits] of pending) {
@@ -86,6 +96,7 @@ function attach(bot, log = () => {}) {
         fs.writeFileSync(tmp, next); safeRename(tmp, FILE)
       }
       map = new Map(Object.entries(all.worlds[world] || {}))
+      refreshNeeded = false
       pending.clear()
     } catch (e) {
       log('placed log save: ' + e.message)
