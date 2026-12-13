@@ -1572,7 +1572,7 @@ test('revisit climb propagates an interrupt without repair or held keys', async 
 // Real inventory counts, contract, recipe selection, recursive crafting and
 // expedition steps. Only the world, timber pickups and recipe clicks are fake.
 function ladderPrep(t, supplies) {
-  const { G, S, M, bot, iron, api, dispose } = rig({ ingots: 0, shield: true })
+  const { G, S, M, bot, iron, api, dispose, clock } = rig({ ingots: 0, shield: true })
   t.after(dispose)
   bot.entity.position = new Vec3(0.5, 64, 0.5)
   bot.entity.height = 1.8
@@ -1604,7 +1604,7 @@ function ladderPrep(t, supplies) {
   for (const k of ['count', 'items', 'logs', 'planks', 'craft', 'consts']) S[k] = skills[k]
   G.mission.optIn(true)
   assert.ok(G.mission.begin('iron-expedition', { target: 16 }).ok)
-  return { G, S, M, bag, iron, wood: G.steps.find(s => s.id === 'wood-stock') }
+  return { G, S, M, bag, iron, skills, bot, clock, wood: G.steps.find(s => s.id === 'wood-stock') }
 }
 
 test('prepare a new shaft from a short bag', async t => {
@@ -1662,4 +1662,65 @@ test('a partial timber pickup keeps the new shaft pending without charging a fai
   assert.equal(JSON.stringify(G.mission.shipment()), before)
   assert.equal(G.state.mine, null)
   assert.equal(bag.ladder, 3)
+})
+
+test('torch reserve keeps the repeat shipment on iron-smelt', async t => {
+  const prep = ladderPrep(t, { torch: 8, coal: 5, stick: 8, raw_iron: 2, cobblestone: 64, furnace: 1, stone_axe: 1, stone_sword: 1 })
+  const { G, S, skills, bag, iron } = prep
+  G.state.mine = { ladder: true }
+  S.fuelPlan = skills.fuelPlan
+  const route = G.ironRoute, trip = route.trip()
+  S.has = skills.has
+  trip.delivered = 4
+  G.state.restockAt = Date.now() + 60000
+  let crafts = 0
+  const craft = S.craft
+  S.craft = (...args) => { crafts++; return craft(...args) }
+  const step = G.pick()
+  assert.equal(step?.id, 'torches')
+  assert.ok(await step.run())
+  assert.ok(iron.need())
+  trip.baseline = bag.raw_iron
+  route.mark(trip, 'extract', 'repeat trip')
+  bag.raw_iron += 4
+  route.pickup(trip)
+  assert.ok(await route.exit(trip))
+  const next = G.pick()
+  let failedWood = 0
+  if (next?.id === 'wood-stock' && !await next.run()) failedWood++
+  assert.deepEqual([crafts, bag.torch, bag.coal, next?.id, failedWood], [4, 24, 1, 'iron-smelt', 0])
+  const furnace = persistentFurnace(prep)
+  skills.ensureFurnace = async () => ({ name: 'furnace' })
+  S.smelt = skills.smelt
+  assert.ok(await next.run())
+  assert.deepEqual([furnace.opens, bag.coal, bag.iron_ingot], [1, 0, 4])
+  assert.deepEqual([trip.delivered, trip.cargo, bag.raw_iron], [8, 0, 2])
+})
+
+for (const [label, stock, expected] of [
+  ['below 24, lighting comes first', { torch: 7, coal: 5 }, [27, 0]],
+  ['split fuels, keep one total', { torch: 8, coal: 2, charcoal: 3 }, [24, 1]],
+  ['charcoal only', { torch: 20, charcoal: 2 }, [24, 1]],
+  ['abundant fuel still fills the stack', { torch: 8, coal: 16 }, [64, 2]],
+  ['one fuel still reaches the departure minimum', { torch: 8, charcoal: 1 }, [12, 0]]
+]) {
+  test('torch reserve: ' + label, async t => {
+    const { G, S } = ladderPrep(t, { stick: 16, ...stock })
+    const step = G.steps.find(s => s.id === 'torches')
+    assert.ok(step.need())
+    assert.ok(await step.run())
+    assert.deepEqual([S.count('torch'), S.count(/^(coal|charcoal)$/)], expected)
+  })
+}
+
+test('torch reserve releases the last coal when preparation ends during a craft', async t => {
+  const { G, S, bag } = ladderPrep(t, { torch: 20, stick: 2, coal: 2 })
+  const craft = S.craft
+  S.craft = async (...args) => {
+    const result = await craft(...args)
+    G.mission.optIn(false)
+    return result
+  }
+  assert.ok(await G.steps.find(s => s.id === 'torches').run())
+  assert.deepEqual([bag.torch, bag.coal], [28, 0])
 })
