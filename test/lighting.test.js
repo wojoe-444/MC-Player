@@ -253,6 +253,25 @@ test('samples during one save interval stay dirty without queuing another write'
   assert.strictEqual(readState(l).routes[0][3], 31)
 })
 
+test('slow publication does not postpone the next route snapshot by another minute', async t => {
+  const bot = world(), l = lapi(bot), writes = holdWrites(t)
+  bot.emit('move')
+  await turn()
+  l.clock.t += 59000
+  bot.emit('move')
+  writes[0].finish()
+  await turn()
+  assert.strictEqual(writes.length, 1)
+  l.clock.t += 2000
+  bot.emit('move')
+  await turn()
+  assert.strictEqual(writes.length, 2)
+  writes[1].finish()
+  await turn()
+  assert.strictEqual(readState(l).routes[0][3], 3)
+  l.handle.stop()
+})
+
 test('a write spanning another interval queues one periodic follow-up', async t => {
   const bot = world(), l = lapi(bot), writes = holdWrites(t)
   bot.emit('move')

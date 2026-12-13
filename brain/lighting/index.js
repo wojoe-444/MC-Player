@@ -66,7 +66,6 @@ function register(api) {
         fs.renameSync(tmp, file)
         published = true
         timing?.('ok')
-        lastSave = api.now()
       } else timing?.('stopped')
     } catch (e) {
       timing?.('failed')
