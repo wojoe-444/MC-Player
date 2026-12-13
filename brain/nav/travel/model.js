@@ -290,30 +290,45 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
   const q = (v) => Math.floor(v / C.obstacleCell)
   const rounded = p => [Math.round(p.x), Math.round(p.y), Math.round(p.z)]
   const anchor = a => Array.isArray(a) && a.length === 3 && a.every(Number.isSafeInteger)
-  function okey(from, to) {
+  function resolveObstacle(from, to) {
     const cell = `${q(from.x)},${q(from.z)}>${q(to.x)},${q(to.z)}`
-    if (C.obstacleProximity !== true) return cell
+    if (C.obstacleProximity !== true) return { key: cell }
 
     // Compare at persisted precision. Never move the first hit or pool counts across records.
     const [x, y, z] = rounded(from), goal = rounded(to)
-    if (!Number.isFinite(to.y)) goal[1] = y // same fallback as prefer() for horizontal goals
+    const horizontal = !Number.isFinite(to.y) || to.horizontal === true
+    if (horizontal) goal[1] = y
     const dx = goal[0] - x, dz = goal[2] - z
-    let best = null, distance = Infinity
+    let best = null, rank = Infinity, distance = Infinity, nearbyUntil = 0
     for (const [key, o] of Object.entries(D.obstacles)) {
-      if (!o || !anchor(o.from) || !anchor(o.to) || o.from[1] !== y || !goal.every((v, i) => v === o.to[i])) continue
-      const [ax, , az] = o.from
+      if (!o || !anchor(o.from) || !anchor(o.to)) continue
+      const [ax, ay, az] = o.from
+      const dy = Math.abs(ay - y)
+      if (dy > 1 || goal[0] !== o.to[0] || goal[2] !== o.to[2]) continue
+      if (goal[1] !== o.to[1] && !(horizontal && o.to[1] === ay)) continue
       const d = Math.hypot(ax - x, az - z)
       if (d > 4) continue
       // A nearby goal can be approached from opposite sides. Require aligned horizontal bearings.
       const bx = goal[0] - ax, bz = goal[2] - az
       const scale = Math.hypot(dx, dz) * Math.hypot(bx, bz)
       if (d && (!scale || dx * bx + dz * bz < 0.95 * scale)) continue
-      if (key === cell) return key
-      if (d < distance || (d === distance && key < best)) { best = key; distance = d }
+      // A step can change both start Y and a horizontal goal's fallback Y.
+      // Respect the deadline without copying it or crediting a hit to another floor.
+      if (dy) {
+        if (o.coolUntil > nearbyUntil) nearbyUntil = o.coolUntil
+        continue
+      }
+      // An exact anchor may outlive eviction and recreation of its unsuffixed cell.
+      const priority = (d === 0 ? 0 : 2) + (key === cell ? 0 : 1)
+      if (priority < rank || (priority === rank && (d < distance || (d === distance && key < best)))) {
+        best = key; rank = priority; distance = d
+      }
     }
     // Distinct encounters can also share a cell. Keep both in the same capped, persisted map.
-    return best || (D.obstacles[cell] ? `${cell}:${x},${y},${z}>${goal}` : cell)
+    const key = best || (D.obstacles[cell] ? `${cell}:${x},${y},${z}>${goal}` : cell)
+    return { key, nearbyUntil }
   }
+  const okey = (from, to) => resolveObstacle(from, to).key
   function noteObstacle({ from, to, err = null }) {
     if (!I.isPos(from) || !I.isPos(to)) return 0
     const k = okey(from, to)
@@ -332,7 +347,11 @@ function createNetwork({ store, now = Date.now, log = () => {}, cfg = {}, pathOb
     commit()
     return o
   }
-  const obstacleCool = (from, to) => { const o = D.obstacles[okey(from, to)]; return o && o.coolUntil > now() ? o.coolUntil - now() : 0 }
+  function obstacleCool(from, to) {
+    const { key, nearbyUntil = 0 } = resolveObstacle(from, to)
+    const until = Math.max(D.obstacles[key]?.coolUntil || 0, nearbyUntil)
+    return Math.max(0, until - now())
+  }
   const obstacleHits = (from, to) => { const o = D.obstacles[okey(from, to)]; return o ? o.n : 0 }
   function obstacleSolved(from, to, by) { const o = D.obstacles[okey(from, to)]; if (o) { o.solvedBy = by; o.solvedAt = now(); commit() } }
 
