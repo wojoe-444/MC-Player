@@ -28,3 +28,9 @@ node --test --test-concurrency=1 test/offline.server-lifecycle.test.js test/offl
 ```
 
 The fixtures cover a pre-midnight restart and post-midnight shutdown, stale and damaged inputs, clock and roster gaps, privacy, bounds, ordinary legacy logs, fresh and resumed campaigns, guard abort and startup and cleanup failures. The server, bots and campaign data in these tests are synthetic. No live validation was performed.
+
+## Retrospective validation on retained development records
+
+During review, the server working directory still contained the stdout matching the [midnight diagnostic](SETTLEMENT-DIAGNOSTIC-2026-12-13.md). Running the new capture into a temporary directory with the reconstructed play clock recovered two initial logins, a disconnect at +242.551 s, a rejoin at +243.551 s and both shutdown disconnects at +721.551 s. Server timestamps resolve to seconds. The requested disconnect matched a 1,016 ms maximum worker gap and zero overlapping client lag rows.
+
+The saved rotated suffix alone produced two unanchored disconnects with null times. The older 145-minute settlement log retained all 20 timeouts. No saved run was rewritten. Matching the retained stdout retrospectively does not exercise automatic capture during a new server shutdown or change the original inconclusive verdict.
