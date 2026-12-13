@@ -54,7 +54,10 @@ function inject (bot) {
     // Mineflayer 4.39.0 generic_place, default center of the selected face.
     const held = bot.heldItem
     if (held?.type !== type || !(held.count > 0)) throw new Error('Scaffold unavailable')
-    await bot.lookAt(ref.position.offset(0.5 + face.x / 2, 0.5 + face.y / 2, 0.5 + face.z / 2))
+    // Match join.js forcePlaceLook when installed, otherwise retain the
+    // plugin's slow turn. Even an instant aim yields before dispatch.
+    const point = ref.position.offset(0.5 + face.x / 2, 0.5 + face.y / 2, 0.5 + face.z / 2)
+    await bot.lookAt(point, bot._placeForced ? true : undefined)
     if (buildAttempt !== attempt) return
     if (bot.heldItem !== held || held.type !== type || !(held.count > 0)) throw new Error('Scaffold changed')
     // No second await before generic_place writes. Keep stock confirmation.
