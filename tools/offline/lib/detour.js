@@ -74,7 +74,8 @@ async function walk(action, nav, goals, emit, survey = original.survey) {
   const plan = action === 'return' && t.route(survey.at(-1))
   const verified = plan.ok && plan.legs.every(l => l.seg.verifiedBy === 'round-trip') ? plan.legs.map(l => content(l.seg).key) : []
   if (action === 'return' || action === 'probe') t.stop()
-  emit({ kind: 'done', action, ok: r.ok, via: r.via, err: r.err, verified, ...snapshot(t) })
+  const receipt = t.evidence?.on && { session: t.evidence.session, writer: t.evidence.status(), saveErrors: t.store.status.saveErrors }
+  emit({ kind: 'done', action, ok: r.ok, via: r.via, err: r.err, verified, ...snapshot(t), ...(receipt && { receipt }) })
 }
 
 function clean(trace) {

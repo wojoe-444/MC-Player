@@ -109,7 +109,9 @@ async function play(rc, installed, ctx, spec, monitor) {
   if (detour) start.files = K.treeHash(installed.state).files
   const cmd = async c => {
     monitor.check()
+    ctx.field?.expect(c)
     const raw = await rc.cmd(c)
+    ctx.field?.command(c, raw)
     if (/Unknown|Incorrect|Expected|Invalid|not loaded|Could not|No entity|Found no/i.test(raw)) throw new Error(c + ': ' + raw)
     return raw
   }
@@ -118,6 +120,7 @@ async function play(rc, installed, ctx, spec, monitor) {
   for (const [k, v] of Object.entries(process.env)) if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|LANG|TZ)$/i.test(k)) env[k] = v
   if (detour) env.OFFLINE_DETOUR = '1'
   if (detour && train) env.OFFLINE_SURVEY = JSON.stringify(course.survey)
+  if (ctx.field) Object.assign(env, ctx.field.env)
   const out = fs.openSync(path.join(path.dirname(bot), 'walker.log'), 'w')
   let child
   try {
@@ -143,7 +146,10 @@ async function play(rc, installed, ctx, spec, monitor) {
       }
       if (m.kind === 'survey' && m.ok) survey = m
       if (m.kind === 'ready') ready = m
-      if (m.kind === 'done') done = m
+      if (m.kind === 'done') {
+        ctx.field?.finish(m)
+        done = m
+      }
     } catch (e) { monitor.abort(e) }
   })
   const wait = async (fn, ms) => {
@@ -158,7 +164,8 @@ async function play(rc, installed, ctx, spec, monitor) {
   await wait(() => ready, 60000)
   assert.equal(ready.world, ctx.worldId)
   assert.equal(ready.player, ctx.player)
-  if (detour) D.checkLaunch(ready, start.files, spec?.arm === 'retained' && ctx.trained)
+  if (ctx.field) ctx.field.ready(ready, start)
+  else if (detour) D.checkLaunch(ready, start.files, spec?.arm === 'retained' && ctx.trained)
   else if (train || spec.arm !== 'retained') assert.deepEqual(ready.segments, [])
   else assert.ok(ctx.keys.every(k => ready.segments.includes(k)), 'trained route did not reload')
   if (!spec) {
@@ -186,6 +193,7 @@ async function play(rc, installed, ctx, spec, monitor) {
   const actions = train ? (detour ? ['encounter', 'train', 'return'] : ['train', 'return']) : ['probe']
   for (const action of actions) {
     done = null
+    ctx.field?.send(action)
     child.send(action)
     if (detour) {
       const until = spec?.limitSeconds || (train ? 380 : 90)
@@ -304,6 +312,7 @@ async function session(ctx, dir, spec, { preflight = G.preflight, worldUp = scan
       monitor.budget = setTimeout(() => monitor.abort(new Error('development budget exhausted')), remaining)
     }
     installed = prepare(dir, build, modules, spec, ctx.course)
+    ctx.field?.installed(installed)
     await poll()
     monitor.check()
     srv = await launch({ jar, java, dir: path.dirname(installed.world), port: G.PORTS.game, rconPort: G.PORTS.rcon, serverIp: '127.0.0.1',
