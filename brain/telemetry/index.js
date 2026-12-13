@@ -306,8 +306,16 @@ module.exports = function register(api) {
   function trimFlags() {
     try {
       if (fs.statSync(flagsFile).size < 768 * 1024) return
-      const lines = fs.readFileSync(flagsFile, 'utf8').split('\n').filter(Boolean)
-      fs.writeFileSync(flagsFile, lines.slice(-150).join('\n') + '\n')
+      // LF is a UTF-8 boundary. Skip discarded records before decoding, counting
+      // only nonempty lines just like the final filter (including any CR).
+      const bytes = fs.readFileSync(flagsFile)
+      let start = bytes.length
+      for (let kept = 0; kept < 150 && start > 0; kept++) {
+        while (start > 0 && bytes[start - 1] === 10) start--
+        if (start > 0) start = bytes.lastIndexOf(10, start - 1) + 1
+      }
+      const lines = bytes.toString('utf8', start).split('\n').filter(Boolean)
+      fs.writeFileSync(flagsFile, lines.join('\n') + '\n')
     } catch {}
   }
 

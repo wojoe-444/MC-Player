@@ -483,3 +483,39 @@ test('a new high flag also saves a snapshot of the world around the bot (brain/s
     assert.strictEqual(s.flag.kind, 'ladder_bobbing'); assert.strictEqual(s.world.size, 25)
   } finally { D.analyze = real; h.stop() }
 })
+
+test('flag trimming matches the full UTF-8 rewrite after each append, including the exact byte threshold', t => {
+  const limit = 768 * 1024
+  const flags = ['first', 'second'].map(kind => ({ kind, sev: 'med', msg: 'café 🪨', t0: T0, t1: T0, data: {} }))
+  t.mock.method(D, 'analyze', () => flags)
+  function run(seed) {
+    const { dir, h, advance } = rig()
+    const file = path.join(dir, 'telemetry/flags.jsonl')
+    try {
+      fs.writeFileSync(file, seed)
+      h._tick.analyze()
+      const output = fs.readFileSync(file)
+      advance(1000)
+      h.stop()
+      assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'telemetry/summary.json'))).updatedAt, new Date(T0 + 1000).toISOString())
+      return output
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  }
+  const lines = run('').toString().trimEnd().split('\n').map(s => Buffer.from(s + '\n'))
+  assert.deepStrictEqual(lines.map(s => JSON.parse(s).kind), ['first', 'second'])
+  const many = Array.from({ length: 180 }, (_, i) => i + ' 🪨\r\n\n').join('')
+  for (const seed of [
+    Buffer.from('x'.repeat(limit - lines[0].length - lines[1].length - 3) + '\n\n'),
+    Buffer.from('x'.repeat(limit - lines[0].length - Buffer.byteLength(many) - 1) + '\n' + many),
+    Buffer.concat([Buffer.from('z'.repeat(limit) + '\n' + many + '\n\r\n'), Buffer.from([0xff, 0xc3])]),
+    Buffer.from('y'.repeat(limit) + '\n\nshort\n\n')
+  ]) {
+    let expected = seed
+    for (const line of lines) {
+      expected = Buffer.concat([expected, line])
+      if (expected.length >= limit) expected = Buffer.from(expected.toString().split('\n').filter(Boolean).slice(-150).join('\n') + '\n')
+    }
+    const actual = run(seed)
+    assert.ok(actual.equals(expected), 'retained bytes differ for seed length ' + seed.length)
+  }
+})
