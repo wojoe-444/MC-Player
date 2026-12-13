@@ -33,6 +33,7 @@ const INTERACTIVE = /(chest|barrel|furnace|smoker|crafting_table|hopper|dropper|
 const GATHERABLE = /^(stone|cobblestone|dirt|grass_block|coarse_dirt|andesite|diorite|granite|tuff|deepslate|netherrack|sandstone|gravel|sand)$/
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+const FACING_VEC = { north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0] }
 const RETRY = new Set(['no path', 'path search timed out', 'stuck', 'timeout', 'arrival check failed', 'hazard'])
 const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|creeper|spider|cave_spider|witch|pillager|vindicator|slime|phantom|silverfish|blaze|ghast|piglin_brute|hoglin|zoglin|wither_skeleton|magma_cube|evoker|ravager|vex|warden|bogged|breeze)$/
 
@@ -147,6 +148,9 @@ class Reach {
     this.last = null
     this.pending = (saved && Array.isArray(saved.breaches)) ? saved.breaches.slice(0, 200) : []      // breaches nobody has closed yet (survive restarts)
     this.open = new Set()                                                                            // Breaches of runs in flight
+    this._attachedIds = bot && bot.registry && bot.registry.blocksArray
+      ? new Set(bot.registry.blocksArray.filter(b => ATTACHED.test(b.name)).map(b => b.id))
+      : null
     this._tick = () => { this.t++ }
     this._goal = (g) => this.onGoalUpdated(g)
     bot.on('physicsTick', this._tick)
@@ -200,14 +204,17 @@ class Reach {
   }
   attachedTo(b, movements) {            // does something hang on this block (a ladder, a torch, a sign ...)? Walter: never dig a ladder's wall.
     const p = b.position
-    for (const [dx, dy, dz] of SIX) {
+    const ids = this._attachedIds
+    for (let i = 0; i < SIX.length; i++) {
+      const [dx, dy, dz] = SIX[i]
       // The dig planner has usually read these neighbors already. Hand digs
       // always consult the world directly.
       const n = movements ? movements.getBlock(p, dx, dy, dz) : this.blk(p.x + dx, p.y + dy, p.z + dz)
-      if (!n || !ATTACHED.test(n.name)) continue
+      if (!n) continue
+      if (ids ? !ids.has(n.type) : !ATTACHED.test(n.name)) continue
       const pr = n.getProperties ? n.getProperties() : {}
       if (n.name === 'vine' || n.name === 'scaffolding') return true
-      if (pr.facing) { const f = { north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0] }[pr.facing]; if (f && p.x + dx - f[0] === p.x && p.z + dz - f[2] === p.z && dy === 0) return true }
+      if (pr.facing) { const f = FACING_VEC[pr.facing]; if (f && p.x + dx - f[0] === p.x && p.z + dz - f[2] === p.z && dy === 0) return true }
       else if (dy === 1 || dy === -1) return true
     }
     return false
