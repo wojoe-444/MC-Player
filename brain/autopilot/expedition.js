@@ -66,7 +66,8 @@ function route(G, S, LD, home) {
       } else if (below && trip()?.stage === 'return') {
         // Return only needs grounded height. Higher paths still qualify.
         const near = goal.isEnd.bind(goal)
-        goal.isEnd = p => near(p) && (p.y !== h.y - 1 || !lowFloor(S.block(S.v(p.x, p.y - 1, p.z))))
+        goal.isEnd = p => p.y >= h.y - 1 && near(p) &&
+          (p.y !== h.y - 1 || !lowFloor(S.block(S.v(p.x, p.y - 1, p.z))))
       }
       const end = Date.now() + ms
       const walk = await S.goto(goal, opts)
