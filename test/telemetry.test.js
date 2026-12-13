@@ -358,6 +358,60 @@ test('armor_equipped: any worn armor is high unless diamond/netherite with Mendi
   assert.ok(!f([{ slot: 8, name: 'leather_boots' }], ['leather_boots']))         // mob-farm drop listed in rules.json
 })
 
+test('periodic analysis reads fresh rules only for armor and keeps publishing active flags', t => {
+  const { bot, dir, h, advance } = rig()
+  const rules = path.join(dir, 'telemetry/rules.json')
+  const items = [], slots = []
+  let scans = 0
+  bot.inventory = Object.assign(new EventEmitter(), { slots, items: () => { scans++; return items } })
+  const timers = new Map()
+  t.mock.method(global, 'setInterval', (fn, ms) => { timers.set(ms, fn); return ms })
+  t.mock.method(global, 'clearInterval', ms => timers.delete(ms))
+  const read = fs.readFileSync
+  let reads = 0
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === rules) reads++
+    return read(file, ...args)
+  })
+  h.start()
+  assert.deepStrictEqual([...timers.keys()], [250, 15000])
+  function pass(expectedReads) {
+    const before = reads
+    for (let i = 0; i < 60; i++) { advance(250); bot.entity.position.x += 0.2; timers.get(250)() }
+    scans = 0
+    timers.get(15000)()
+    assert.strictEqual(scans, 2) // carried armor and summary bag counts
+    const s = JSON.parse(read(path.join(dir, 'telemetry/summary.json')))
+    assert.strictEqual(s.updatedAt, new Date(T0 + s.samples * 250).toISOString())
+    assert.strictEqual(reads - before, expectedReads)
+    return s
+  }
+  assert.deepStrictEqual(pass(0).flags, [])
+  items.push({ name: 'iron_boots', count: 1 })
+  fs.writeFileSync(rules, '{"armorFarmDrops":["iron_boots"]}')
+  assert.deepStrictEqual(pass(1).flags, [])
+  fs.writeFileSync(rules, '{')
+  const first = pass(1).flags[0]
+  assert.strictEqual(first.kind, 'armor_carried')
+  fs.unlinkSync(rules)
+  assert.strictEqual(pass(1).flags[0].seenTimes, 2)
+  fs.writeFileSync(rules, '{"armorFarmDrops":["iron_boots"]}')
+  items.pop()
+  slots[8] = { name: 'iron_boots' }
+  const allowed = pass(1)
+  assert.deepStrictEqual(allowed.now.worn, ['iron_boots'])
+  assert.deepStrictEqual(allowed.flags.map(f => [f.id, f.seenTimes]), [[first.id, 2]])
+  delete slots[8]
+  assert.strictEqual(pass(0).flags[0].seenTimes, 2)
+  assert.strictEqual(read(path.join(dir, 'telemetry/flags.jsonl'), 'utf8').trim().split('\n').length, 1)
+  slots[5] = { name: 'iron_helmet' }
+  h.status()
+  h.stop()
+  assert.deepStrictEqual(JSON.parse(read(path.join(dir, 'telemetry/summary.json'))).now.worn, ['iron_helmet'])
+  assert.strictEqual(timers.size, 0)
+  assert.strictEqual(reads, 4)
+})
+
 test('module: equipping armor raises armor_equipped within the debounce, without waiting for the 15 s pass', () => {
   const { bot, dir, h, advance } = rig()
   bot.inventory = Object.assign(new EventEmitter(), { slots: {}, items: () => [] })

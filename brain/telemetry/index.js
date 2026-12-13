@@ -186,7 +186,7 @@ module.exports = function register(api) {
   // ---- rule state: what is worn (checked every pass and the moment an armor slot changes), own chat lines ----
   const rulesFile = api.statePath('telemetry/rules.json')
   function farmDrops() { try { return JSON.parse(fs.readFileSync(rulesFile, 'utf8')).armorFarmDrops || [] } catch { return [] } }   // optional {"armorFarmDrops":["leather_boots"]} once a mob farm exists
-  function gearState() {
+  function wornGear() {
     const worn = []
     try {
       for (const slot of [5, 6, 7, 8]) {
@@ -196,9 +196,13 @@ module.exports = function register(api) {
         worn.push({ slot, name: it.name, mending })
       }
     } catch {}
-    const carried = []
+    return worn
+  }
+  function gearState() {
+    const worn = wornGear(), carried = []
     try { for (const i of bot.inventory.items()) if (ARMOR_RE.test(i.name) && !worn.some(w => w.name === i.name && w.slot === i.slot)) { let mending = false; try { mending = (i.enchants || []).some(e => e.name === 'mending') } catch {} carried.push({ name: i.name, count: i.count, mending }) } } catch {}
-    return { worn, carried, farmDrops: farmDrops() }
+    // Only the two armor detectors consult rules. Read fresh whenever either has candidates.
+    return { worn, carried, farmDrops: worn.length || carried.length ? farmDrops() : [] }
   }
   // what the bot carries, name -> count (top 30), so the reviewer can judge progress between two reviews
   function bagCounts() {
@@ -326,7 +330,7 @@ module.exports = function register(api) {
     const p = pos()
     return {
       updatedAt: new Date(t).toISOString(), bot: bot.username, startedAt: new Date(started).toISOString(), samples: samples.length,
-      now: p ? { pos: [Math.round(p.x), Math.round(p.y), Math.round(p.z)], task: curTask, held: bot.heldItem ? bot.heldItem.name : null, hp: bot.health, food: bot.food, sleeping: !!bot.isSleeping, bag: bagCounts(), worn: gearState().worn.map(a => a.name) } : null,
+      now: p ? { pos: [Math.round(p.x), Math.round(p.y), Math.round(p.z)], task: curTask, held: bot.heldItem ? bot.heldItem.name : null, hp: bot.health, food: bot.food, sleeping: !!bot.isSleeping, bag: bagCounts(), worn: wornGear().map(a => a.name) } : null,
       last1min: D.counters(samples, events, t, 60000), last10min: D.counters(samples, events, t, 600000),
       customDetectors: [...custom].map(([n, c]) => ({ name: n, muted: c.muted })),
       flags: [...active.values()].map(a => ({ id: a.id, kind: a.flag.kind, sev: a.flag.sev, msg: a.flag.msg, data: a.flag.data, origin: a.flag.origin, since: new Date(a.first).toISOString(), lastSeen: new Date(a.last).toISOString(), seenTimes: a.count })),
