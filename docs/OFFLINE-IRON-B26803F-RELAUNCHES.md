@@ -79,3 +79,9 @@ So #629/#632 could plausibly have shortened some of the 1.5 to 5 s step stalls. 
 - **Transfers: a restart is not a reset when the slow part runs after the liveness clock starts.** Registration ran after login, so on a slow host every relaunch missed its keep-alive again (38 to 79 s). Restarts amplified the outage. Warm up before you register with a heartbeat.
 - **Transfers: a trivial callback that runs long is a free host probe.** A timer that only fails to open a missing file took 15.8 s. That proves the thread was waiting, not computing, at no extra instrumentation cost. Wrap timers, and read the slow ones by what their bodies do.
 - **Minecraft-specific: vanilla's keep-alive turns any synchronous block of 30 s or more into a disconnect.** Count blocks of 30 s or more, not only total stall time, when judging a run's stability.
+
+## Follow-up on the process guard
+
+Future failed process reads include elapsed milliseconds, a bounded error category, exit status and signal in the saved stop reason. Neither command lines nor stderr are included. On Windows the query includes the running Node process, so an empty response or malformed process list now stops the attempt as well. The existing 60-second Windows timeout, sampling interval and live activity checks remain in force.
+
+The original stop reason cannot distinguish a timeout from another failure. The follow-up passed synthetic failure, redaction and classification checks and one read-only Windows process query. No new gameplay was run.
