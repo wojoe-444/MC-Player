@@ -185,6 +185,8 @@ Written as rules you can apply to any loop. Each was learned here, most by break
 
 33. **Keep supplied inputs and earned outcomes in separate ledgers.** A stocked fixture speeds up development, but record the starting bag and the supplied stock apart, and credit only items observed leaving the supply and arriving in the bag. Keep a status as a record of proof rather than of stock, and do not let missing evidence or supplied inputs certify it. Report assumptions, executable evidence and remaining certification as three lists. See [the CIV doctrine](../civ/DOCTRINE.md). *(Transfers.)*
 
+34. **Make every reward survive a gamed twin before anything reads it.** Score from independent observations of the world at both ends, never from the actor's claims or gross activity counters. Credit net change, and only as far as a second independent counter explains it. Cap gains, never losses. Write one honest and one gamed episode for each way to cheat (hoarding, transfer loops, unobserved starts, fabricated claims, cheap deaths, depletion, saturation, repeated losses), and require the gamed one to score lower or not rank at all. Run the reward in shadow beside the existing verdict until a person has reviewed it adversarially and held-out evidence exists. See [the CIV doctrine](../civ/DOCTRINE.md#shadow-rewards-issue-730). *(Transferable; the examinations are proven on synthetic episodes only, and no played run has been scored.)*
+
 ## What went wrong
 
 This is the section to take seriously. The design in the doc was approved on 2026-11-10 and "all built" the next day. These are the failures between "built" and "working", in the order they showed up.
