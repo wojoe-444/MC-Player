@@ -1,0 +1,13 @@
+{
+  "name": "bricks",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in stone brick orders: stocked stone or cobblestone, smelted at one furnace and crafted in the bag, stored up to the order's target; new demand reopens work.",
+  "requires": [
+    "autopilot"
+  ],
+  "provides": [
+    "bricks"
+  ],
+  "claims": []
+}
