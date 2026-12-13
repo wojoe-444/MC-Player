@@ -49,7 +49,7 @@ module.exports = function probe(S, api) {
           for (const { position: p } of logs.slice(0, 24)) {
             if (legs.length === 4) break
             if (legs.some(l => l.to[0] === p.x && l.to[2] === p.z)) continue
-            legs.push({ to: xyz(p), cost: world?.travelCost(from, p) })
+            legs.push({ to: xyz(p), cost: world?.travelCost(from, p, { forwardOnly: true }) })
           }
           const selection = { from: xyz(from), day: bot.time?.timeOfDay, visible, legs,
             nearest: visible[0], chosen: xyz(chosen.position),
