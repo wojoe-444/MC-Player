@@ -422,6 +422,7 @@ test('interrupted extraction checkpoints inventory, return outranks mining even 
   for (const id of ['eat', 'whimsy']) assert.equal(G.mission.steer({ id }, hooks).id, id)
   assert.equal(G.mission.steer({ id: 'storage' }, hooks), iron)
   M.LD.up = async () => true // false positive, still under the bed
+  S.goals.GoalNear = require('mineflayer-pathfinder').goals.GoalNear
   S.goto = async () => ({ ok: true })
   assert.equal(await iron.run(), false)
   assert.equal(trip.stage, 'return')

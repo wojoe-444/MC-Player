@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Test both sides of a rounded boundary.** A planner can reach an integer coordinate while the actuator settles just short. Measure the final position under load and include a similar-looking surface that really does reach the threshold.
+
 **Test what a failed action changes before skipping it.** In the offline lighting benchmark, 70 sites generated 140 empty path failures including fallback walks. In a second world, even adding the fallback goals to the combined search missed a useful walk. A future shortcut could reuse the first expansion only if the navigator confirms zero legal moves from the start. Recheck that fact at each ordinary attempt after permission, cancellation and deadline checks. Keep per-goal arrival checks, ladder handling and opportunities for world updates.
 
 **Count usable resources when planning replacements.** If the action takes a target total, add the usable deficit to the physical count. Verify the usable gain before clearing the failure cooldown.
@@ -181,6 +183,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| Iron preparation and loaded return repeated a walk from the same spot. | A dirt path left the player 1/16 block below the required height. Stairs reached it. | Kept the path traversable and moved the endpoint to a grounded landing. See [offline measurements](../OFFLINE-IRON-HOME-SLAB.md#other-surfaces-and-loaded-return). | Compare the planner's coordinates with settled execution before excluding a class of targets. *(Transfers.)* |
 | A cancelled pathfinder walk still requested a dig or placement after equip. | Resetting the path left the equipment callback pending. | An isolated test invalidated pending callbacks on reset. The installed library still needs a fix. See [the reproduction](../PATHFINDER-PENDING-EDITS.md). | Pause just before dispatch, cancel, start a replacement using the same item, then release each request separately. *(Transfers.)* |
 | A combined search said no path with zero steps, yet the ordinary lighting pass placed a torch in simulation. | The nearest target dominated the combined heuristic. Searching east alone produced partial movement that exposed a new route. | Kept the ordered walks. See `test/light-home-navigation.test.js` for both the cost and the counterexample. | Before batching failures, check what each failed attempt can move or reveal. *(Transfers.)* |
 | Both offline pickers sent a miner with two almost broken picks to work. | The kit counted both picks and crafting already saw its target of two. | Request four total when supplies cover two replacements and verify the usable count rose by two. | Test the planner and the action together when they count different things. *(Transfers.)* |

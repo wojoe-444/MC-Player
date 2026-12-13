@@ -434,3 +434,74 @@ test('preparation on a bottom slab advances only after a side landing opens', as
   assert.equal(G.mission.shipment().delivered, 0)
   assert.equal(calls.length, 3)
 })
+
+for (const loaded of [false, true]) {
+  const leg = loaded ? 'loaded return' : 'preparation'
+  for (const floor of ['dirt_path', 'farmland', 'soul_sand', 'bottom slab', 'blocked dirt_path']) {
+    test(leg + ' across ' + floor, async t => {
+      const { sim, bot, G, S, calls, iron } = await setup(t)
+      const blocked = floor === 'blocked dirt_path'
+      if (floor === 'bottom slab') sim.set(1, 62, 5, 'stone_slab', { type: 'bottom' })
+      else sim.set(1, 62, 5, blocked ? 'dirt_path' : floor)
+      if (blocked) sim.fill(0, 65, 4, 2, 65, 6, 'stone')
+      else sim.clear(2, 63, 5)
+      if (loaded) {
+        sim.give('raw_iron', 5)
+        const trip = G.mission.shipment()
+        trip.baseline = 2
+        trip.cargo = 3
+        G.mission.recordShipment(trip, 'return', 'synthetic pickup')
+      }
+      let peak = sim.at().y, farmLandings = 0
+      if (floor === 'farmland') bot.on('physicsTick', () => {
+        const { x, y, z } = sim.at()
+        peak = Math.max(peak, y)
+        if (!bot.entity.onGround) return
+        if (Math.floor(x) === 1 && Math.floor(z) === 5 && y === 62.9375) {
+          farmLandings++
+          assert.ok(peak - y <= 0.5, 'no hard landing on farmland')
+        }
+        peak = y
+      })
+      for (let i = 0; i < (blocked ? 3 : 1); i++) {
+        S.stepDeadline = Date.now() + 11000
+        let done = false
+        const result = iron.run().finally(() => { done = true })
+        assert.ok((await sim.run(() => done, 220)).ok)
+        assert.equal(await result, loaded && !blocked)
+        assert.equal(calls.length, i + 1)
+        const { goal, opts } = calls[i]
+        assert.equal(goal.isEnd(S.v(1, 63, 5)), false)
+        assert.equal(opts.escalate, false)
+        assert.equal(opts.startAtDig, false)
+        assert.ok(opts.ms <= 10000 && opts.maxMs === opts.ms)
+        const trip = G.mission.shipment()
+        const expected = loaded ? ['return', 'deliver'] : ['prepare', 'descend']
+        assert.equal(trip.stage, expected[blocked ? 0 : 1])
+        assert.equal(trip.cargo, loaded ? 3 : 0)
+        assert.equal(trip.delivered, 0)
+        assert.ok(bot.entity.onGround)
+        if (blocked) assert.ok(sim.at().y < 63)
+        else assert.ok(sim.at().y >= 63 && goal.isEnd(sim.cell()))
+      }
+      if (floor === 'farmland') assert.ok(farmLandings > 0)
+      if (loaded) {
+        // One level higher, the same support clears the home height threshold.
+        sim.set(2, 63, 4, 'dirt_path')
+        assert.ok(calls[0].goal.isEnd(S.v(2, 64, 4)))
+        assert.equal(calls[0].goal.isEnd(S.v(0, 64, 6)), false)
+      }
+    })
+  }
+}
+
+for (const facing of ['east', 'west', 'north', 'south']) test('preparation lands on ' + facing + ' stairs', async t => {
+  const { sim, bot, G, calls, run } = await setup(t)
+  sim.set(1, 62, 5, 'stone_stairs', { facing, half: 'bottom', shape: 'straight' })
+  sim.clear(2, 63, 5)
+  assert.equal(await run(), 'no safe shaft entry outside protected ground')
+  assert.deepEqual(sim.cell().toArray(), [1, 63, 5])
+  assert.ok(bot.entity.onGround)
+  assert.equal(calls.length, 1)
+  assert.equal(G.mission.shipment().stage, 'descend')
+})

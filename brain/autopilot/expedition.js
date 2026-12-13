@@ -3,6 +3,12 @@
 'use strict'
 const { HARD_AVOID } = require('../nav/blocks')
 const stages = ['prepare', 'descend', 'extract', 'return', 'deliver']
+// Grounded feet stay in these support cells. Stairs can support the
+// player at full height, even when approached from the low side.
+function lowFloor(floor) {
+  return floor?.name === 'dirt_path' || floor?.name === 'farmland' || floor?.name === 'soul_sand' ||
+    (floor?.name?.endsWith('_slab') && floor.getProperties?.()?.type === 'bottom')
+}
 function normalize(t) {
   if (!t || !stages.includes(t.stage)) return null
   const result = { stage: t.stage }
@@ -37,7 +43,8 @@ function route(G, S, LD, home) {
       S.check()
       const ms = S.stepDeadline ? Math.min(90000, S.stepDeadline - Date.now() - 1000) : 90000
       if (ms < 1000) return fail('no walking time left')
-      const local = preparing && pos().y < h.y - 1 && pos().distanceTo(h) <= 12
+      const below = pos().y < h.y - 1 && pos().distanceTo(h) <= 12
+      const local = preparing && below
       const goal = new S.goals.GoalNear(h.x, h.y, h.z, local ? 6 : 3)
       const opts = { dig: false, escalate: false, ms, maxMs: ms }
       if (local) {
@@ -48,15 +55,18 @@ function route(G, S, LD, home) {
           if (p.y < h.y - 1 || p.y > h.y + 1 || !near(p) || S.zoneRefuses(p)) return false
           const q = S.v(p.x, p.y, p.z)
           const feet = S.block(q), head = S.block(q.offset(0, 1, 0)), floor = S.block(q.offset(0, -1, 0))
-          // A bottom slab leaves grounded feet in the slab cell. Walk across
-          // it, but don't finish the path in the air cell above it.
-          if (floor?.name?.endsWith('_slab') && floor.getProperties?.().type === 'bottom') return false
+          // Preparation rechecks the air cell at the player's floored position.
+          if (lowFloor(floor)) return false
           return !!(feet && head && S.isAir(feet) && S.isAir(head) && S.solid(floor) &&
             !HARD_AVOID.includes(floor.name))
         }
         // One ordinary walk. No same-height midpoint retry or ladder construction.
         opts._closer = true
         opts.noLadders = true
+      } else if (below && trip()?.stage === 'return') {
+        // Return only needs grounded height. Higher paths still qualify.
+        const near = goal.isEnd.bind(goal)
+        goal.isEnd = p => near(p) && (p.y !== h.y - 1 || !lowFloor(S.block(S.v(p.x, p.y - 1, p.z))))
       }
       const end = Date.now() + ms
       const walk = await S.goto(goal, opts)

@@ -23,3 +23,29 @@ This explains a reachable route missed after a planner success. It does not expl
 ~~~sh
 node --test --test-concurrency=1 test/iron-home-preparation.test.js test/iron-home-obstruction.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js
 ~~~
+
+## Other surfaces and loaded return
+
+Against 9cc2c3c, the same open stair with dirt path or farmland left feet at Y62.9375. Soul sand left them at Y62.875. All three produced the same timings below. The planner accepted (1,63,5), but the home check requires grounded Y63 or higher. Continuing to (2,64,4) succeeded on both legs.
+
+These are **whole iron step ticks** at 50 ms each, unlike the navigation-only counts above. The serial probe gave each attempt an 11 s deadline and allowed 12 uncounted physics ticks to settle between attempts. It stopped on stage change or after three calls.
+
+| Fixture | Before | After |
+| --- | --- | --- |
+| Preparation, each of three supports | 55 + 202 + 202, still preparing | 66, descend |
+| Return with three new raw iron, each support | 54 + 202 + 202, still returning | 66, deliver |
+| East-facing stairs, preparation | 61, descend | 61, descend |
+| East-facing stairs, return | 55 + 1, deliver | 55 + 1, deliver |
+| Dirt path with low ceiling blocking the exit, either leg | First call still pending at the 2,100-tick fixture cap | 55 + 2 + 2, no advance |
+
+All four straight stair orientations supported preparation on the stair itself. On the east-facing return the first call ended airborne. After settling, the next call recognized home without a second walk. This behavior is unchanged. The blocked baseline is a censored observation. Its cause and elapsed wall time are unknown.
+
+Only local preparation and nearby loaded approaches from below changed. Return keeps its three-block goal radius and skips the three supports and bottom slabs only at the minimum home height. The farmland fixture measured less than half a block of fall onto the crop bed. The simulation does not model server-side trampling. Inventory held five raw iron including two pre-existing items. Three remained cargo and zero ingots were credited. These fixtures measure navigation and stage changes only.
+
+A follow-up loaded-return test also failed on a bottom slab, which the earlier fix covered only during preparation. Both legs now continue to the full-height landing in that fixture. The table above covers the original three supports.
+
+177 tests passed serially with the following command.
+
+~~~sh
+node --test --test-concurrency=1 test/iron-home-preparation.test.js test/iron-home-obstruction.test.js test/iron-loaded-return.test.js test/autopilot.mission.picker.test.js test/fix-flag-custom-shaft-round-trip.test.js test/nav.farmland.test.js test/fix-trample-farmland.test.js
+~~~
