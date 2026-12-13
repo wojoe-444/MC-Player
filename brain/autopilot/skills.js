@@ -226,7 +226,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   // With the nav module loaded this is nav's escalating go-to (brain/nav/reach.js): when the plain path fails it digs, bridges, pillars and
   // tears walls down (and rebuilds base walls behind it) until it arrives. `ms` is the plain attempt; `maxMs` caps the whole thing;
   // `escalate: false` keeps it to one plain attempt (item pickup, chasing); `dig: true` skips the plain attempt.
-  S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null, _pickup } = {}) => {
+  S.goto = async (goal, { dig = false, ms = 45000, escalate = true, maxMs = null, noLadders, _pickup } = {}) => {
     S.check()
     // always give timers a turn: a caller looping on goals that are already satisfied (nav returns without awaiting a tick) starved the
     // event loop for two minutes at 14:23 and again at 14:51 (no evals, no reflex timers)
@@ -242,7 +242,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       let offAbort = null
       if (S.ctx && S.ctx.onAbort) offAbort = S.ctx.onAbort(() => { try { nav.nav.stop('aborted') } catch {} })
       try {
-        const res = await nav.goto(goal, { label: 'autopilot', ms, escalate, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted: () => S.aborted() })
+        const res = await nav.goto(goal, { label: 'autopilot', ms, escalate, noLadders, startAtDig: !!dig && escalate, maxMs: maxMs || Math.min(8 * 60000, Math.max(120000, ms * 4)), isAborted: () => S.aborted() })
         r = res.ok ? { ok: true } : { ok: false, err: res.err || 'nopath' }
       } finally { if (offAbort) try { offAbort() } catch {} }
     } else {
