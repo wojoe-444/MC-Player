@@ -71,3 +71,7 @@ $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node tools/offline/barrier-falsification.js
 node --test --test-concurrency=1 test/offline.barrier-falsification.test.js
 ~~~
+
+## Follow-up on the opening
+
+I compared the 25 first hits before and after the side opening from the same position. Four rays originally hit the removed stone. At +15 and +20 degrees the later scan recorded no solid hit. At +25 and +30 degrees it hit the next stone along the wall. The changed view was observable, but the five remaining shared blocks still earned a match. A missing eye-level hit alone cannot establish a walkable opening. The frozen result and thresholds stand.
