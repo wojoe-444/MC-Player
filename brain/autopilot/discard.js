@@ -12,15 +12,33 @@ module.exports = function discard(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v, st = G.state
   const note = (m) => { try { G.note(m) } catch { log('DISCARD', m) } }
   const SM = require('../storage-model')
-  const KINDS = ['pickaxe', 'axe', 'shovel', 'sword', 'hoe']
-  const TIER = (n) => /netherite/.test(n) ? 6 : /diamond/.test(n) ? 5 : /iron/.test(n) ? 4 : /stone/.test(n) ? 3 : /golden/.test(n) ? 2 : /wooden/.test(n) ? 1 : 0
+  const toolKind = (n) => {
+    if (n.endsWith('_pickaxe')) return 0
+    if (n.endsWith('_axe')) return 1
+    if (n.endsWith('_shovel')) return 2
+    if (n.endsWith('_sword')) return 3
+    if (n.endsWith('_hoe')) return 4
+    return -1
+  }
+  const isStonePlus = (n) => n.includes('stone') || n.includes('iron') || n.includes('diamond') || n.includes('netherite')
   S.junk = () => {
-    const items = bot.inventory.items(), out = []
-    for (const k of KINDS) {
-      const all = items.filter(i => new RegExp('_' + k + '$').test(i.name) && !(k === 'axe' && /pickaxe/.test(i.name)))
-      if (all.some(i => TIER(i.name) >= 3)) for (const i of all) if (/^wooden_/.test(i.name)) out.push(i)
+    const items = bot.inventory.items()
+    const hasBetter = [false, false, false, false, false]
+    const woods = [null, null, null, null, null]
+    let poison = null
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i], n = it.name
+      if (n === 'poisonous_potato') { (poison || (poison = [])).push(it); continue }
+      const k = toolKind(n)
+      if (k < 0) continue
+      if (n.startsWith('wooden_')) (woods[k] || (woods[k] = [])).push(it)
+      else if (isStonePlus(n)) hasBetter[k] = true
     }
-    for (const i of items) if (i.name === 'poisonous_potato') out.push(i)
+    const out = []
+    for (let k = 0; k < 5; k++) {
+      if (hasBetter[k] && woods[k]) for (let j = 0; j < woods[k].length; j++) out.push(woods[k][j])
+    }
+    if (poison) for (let j = 0; j < poison.length; j++) out.push(poison[j])
     return out
   }
   const LD = () => M.LD

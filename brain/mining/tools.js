@@ -2,40 +2,103 @@
 const { pickTier, craftFor, TIER_NAME, cfg } = require('./ores')
 
 const SHOVEL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mud|clay|gravel|sand|red_sand|snow_block)$/
+const EMPTY_ARR = Object.freeze([])
+const EMPTY_OBJ = Object.freeze({})
 
 module.exports = function makeTools({ bot, limits, log = () => {} }) {
   const reg = bot.registry
   const durLeft = (it) => { const max = reg.items[it.type] && reg.items[it.type].maxDurability; return max ? max - (it.durabilityUsed || 0) : 999 }
-  const pickaxes = () => bot.inventory.items().filter(i => /_pickaxe$/.test(i.name) && durLeft(i) >= 3).map(i => ({ it: i, tier: pickTier(i.name), left: durLeft(i) }))
-  const shovels = () => bot.inventory.items().filter(i => /_shovel$/.test(i.name) && durLeft(i) >= 3)
-  const totalUses = () => pickaxes().reduce((s, p) => s + p.left, 0)
+  const pickaxes = () => {
+    const items = bot.inventory.items(), out = []
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.name.endsWith('_pickaxe')) continue
+      const left = durLeft(it)
+      if (left >= 3) out.push({ it, tier: pickTier(it.name), left })
+    }
+    return out
+  }
+  const shovels = () => {
+    const items = bot.inventory.items(), out = []
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (it.name.endsWith('_shovel') && durLeft(it) >= 3) out.push(it)
+    }
+    return out
+  }
+  const totalUses = () => {
+    const items = bot.inventory.items()
+    let sum = 0
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.name.endsWith('_pickaxe')) continue
+      const left = durLeft(it)
+      if (left >= 3) sum += left
+    }
+    return sum
+  }
 
   // minimum pickaxe tier for a block (ores in config; everything else any pickaxe)
   function needTier(b) {
-    for (const o of Object.values(cfg.ores)) if (o.blocks.includes(b.name)) return o.tier
+    for (const key in cfg.ores) {
+      if (!Object.hasOwn(cfg.ores, key)) continue
+      const ore = cfg.ores[key]
+      if (ore.blocks.includes(b.name)) return ore.tier
+    }
     return 0
   }
-  const canHarvest = (b) => pickaxes().some(p => p.tier >= needTier(b))
-  const isOre = (b) => /_ore$/.test(b.name)
+  const canHarvest = (b) => {
+    const req = needTier(b)
+    const items = bot.inventory.items()
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.name.endsWith('_pickaxe')) continue
+      if (durLeft(it) >= 3 && pickTier(it.name) >= req) return true
+    }
+    return false
+  }
+  const isOre = (b) => b.name.endsWith('_ore')
 
   // The tool to break `b` with. Ores: the fastest pickaxe that can harvest them. Filler: a shovel for dirt and sand, else the cheapest
   // pickaxe with durability left, so the good one lasts for the ore.
   function choose(b) {
-    if (SHOVEL.test(b.name)) { const s = shovels()[0]; if (s) return s }
-    const ps = pickaxes()
-    if (isOre(b)) {
-      const ok = ps.filter(p => p.tier >= needTier(b))
-      if (!ok.length) return null
-      // the lowest tier that can harvest it (stone for iron ore, iron for diamond), then the fastest of that tier
-      let best = null, bt = Infinity
-      const lowest = Math.min(...ok.map(p => p.tier))
-      for (const p of ok.filter(p => p.tier === lowest)) { let t = 0; try { t = b.digTime(p.it.type, false, false, false, [], {}) } catch { t = 10 - p.tier } if (t < bt) { bt = t; best = p } }
-      return best.it
+    const items = bot.inventory.items()
+    if (SHOVEL.test(b.name)) {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (it.name.endsWith('_shovel') && durLeft(it) >= 3) return it
+      }
     }
-    if (!ps.length) return null
+    if (isOre(b)) {
+      const req = needTier(b)
+      let lowest = Infinity, best = null, bt = Infinity
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (!it.name.endsWith('_pickaxe')) continue
+        if (durLeft(it) < 3) continue
+        const tier = pickTier(it.name)
+        if (tier < req || tier > lowest) continue
+        let t = 0
+        try { t = b.digTime(it.type, false, false, false, EMPTY_ARR, EMPTY_OBJ) } catch { t = 10 - tier }
+        if (tier < lowest || t < bt) { lowest = tier; bt = t; best = it }
+      }
+      return best
+    }
     const keep = limits.minOreUses || 25
-    const cheap = ps.slice().sort((a, c) => a.tier - c.tier || c.left - a.left).find(p => p.left > keep) || ps.slice().sort((a, c) => c.left - a.left)[0]
-    return cheap.it
+    let bestKeep = null, bestKeepTier = Infinity, bestKeepLeft = -1
+    let bestAny = null, bestAnyLeft = -1
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.name.endsWith('_pickaxe')) continue
+      const left = durLeft(it)
+      if (left < 3) continue
+      const tier = pickTier(it.name)
+      if (left > keep && (tier < bestKeepTier || (tier === bestKeepTier && left > bestKeepLeft))) {
+        bestKeep = it; bestKeepTier = tier; bestKeepLeft = left
+      }
+      if (left > bestAnyLeft) { bestAny = it; bestAnyLeft = left }
+    }
+    return bestKeep || bestAny
   }
 
   async function equipFor(b) {
@@ -47,14 +110,26 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
 
   // What is missing for mining `ore`? null = fine, else { item, why }.
   function shortage(oreDef) {
-    const ps = pickaxes()
-    const capable = ps.filter(p => p.tier >= oreDef.tier && p.left >= (limits.minOreUses || 25))
-    if (!capable.length) {
-      const item = craftFor(oreDef.tier)
-      const have = ps.find(p => p.tier >= oreDef.tier)
-      return { item, why: have ? `my ${TIER_NAME[have.tier]} pickaxe is nearly worn out` : `I need a ${TIER_NAME[Math.min(oreDef.tier, 3)]} pickaxe or better` }
+    const items = bot.inventory.items()
+    const minOre = limits.minOreUses || 25
+    let capable = false, haveTier = -1, total = 0
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.name.endsWith('_pickaxe')) continue
+      const left = durLeft(it)
+      if (left < 3) continue
+      total += left
+      const tier = pickTier(it.name)
+      if (tier >= oreDef.tier) {
+        if (haveTier < 0) haveTier = tier
+        if (left >= minOre) capable = true
+      }
     }
-    if (totalUses() < (limits.minPickUses || 120)) return { item: 'stone_pickaxe', why: 'my pickaxes are nearly worn out' }
+    if (!capable) {
+      const item = craftFor(oreDef.tier)
+      return { item, why: haveTier >= 0 ? `my ${TIER_NAME[haveTier]} pickaxe is nearly worn out` : `I need a ${TIER_NAME[Math.min(oreDef.tier, 3)]} pickaxe or better` }
+    }
+    if (total < (limits.minPickUses || 120)) return { item: 'stone_pickaxe', why: 'my pickaxes are nearly worn out' }
     return null
   }
 

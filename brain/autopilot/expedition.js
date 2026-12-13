@@ -99,9 +99,16 @@ function route(G, S, LD, home) {
   async function deliver(t) {
     if (!atHome()) { mark(t, 'return', 'away from home before smelt'); return false }
     const before = raw(), ingots = S.count('iron_ingot')
-    const fuel = S.fuelPlan?.(1)
+    const batch = Math.min(t.cargo, before - t.baseline, 6)
+    let fuel = S.fuelPlan?.(1)
+    // A spare tool can split one coal load into several furnace visits.
+    // Only switch when the normal smelt planner picks coal for the whole load.
+    if (batch > 1 && fuel?.name?.startsWith('wooden_')) {
+      const full = S.fuelPlan(batch)
+      if (full?.name === 'coal' || full?.name === 'charcoal') fuel = full
+    }
     const available = fuel ? Math.floor(fuel.per * fuel.have) : 6
-    const n = Math.min(t.cargo, before - t.baseline, 6, available)
+    const n = Math.min(batch, available)
     if (n <= 0) { t.cargo = 0; mark(t, 'prepare', 'cargo missing before smelt'); return false }
     const got = await S.smelt('raw_iron', n)
     const credited = Math.min(n, got, before - raw(), S.count('iron_ingot') - ingots)

@@ -46,25 +46,34 @@ function createRecipeBook(bot) {
 
   function find(recipe) {
     if (!recipe || !recipe.result) return null
-    const need = new Set(recipe.delta.filter(d => d.count < 0).map(d => d.id))
-    const shapeW = recipe.inShape ? Math.max(...recipe.inShape.map(r => r.length)) : null
-    const shapeH = recipe.inShape ? recipe.inShape.length : null
+    const needIds = []
+    for (const d of recipe.delta) if (d.count < 0) needIds.push(d.id)
+    let shapeW = null, shapeH = null
+    const isShaped = !!recipe.inShape
+    if (isShaped) {
+      shapeH = recipe.inShape.length
+      let w = 0
+      for (let i = 0; i < shapeH; i++) if (recipe.inShape[i].length > w) w = recipe.inShape[i].length
+      shapeW = w
+    }
+    // Displays and their nested ingredients can change in place. Scan the live book.
     let best = null
     for (const [id, disp] of map) {
       if (!disp || (disp.type !== 'crafting_shaped' && disp.type !== 'crafting_shapeless')) continue
       const d = disp.data || {}
       if (slotItem(d.result) !== recipe.result.id) continue
       const shaped = disp.type === 'crafting_shaped'
-      if (!!recipe.inShape !== shaped) continue
+      if (isShaped !== shaped) continue
       if (shaped && (d.width !== shapeW || d.height !== shapeH)) continue
       // ingredients: every item this recipe uses must be possible in the display (tags are resolved by the server)
       let ok = true, any = false
       const have = new Set()
       for (const ing of d.ingredients || []) { const s = slotItems(ing); if (s === 'any') any = true; else s.forEach(x => have.add(x)) }
-      for (const n of need) if (!have.has(n) && !any) { ok = false; break }
+      for (let j = 0; j < needIds.length; j++) if (!have.has(needIds[j]) && !any) { ok = false; break }
       if (!ok) continue
       const score = any ? 1 : 2     // a display that names the very items wins over one that only has tags
-      if (!best || score > best.score) best = { id, shaped, width: d.width || null, height: d.height || null, score }
+      if (score === 2) return { id, shaped, width: d.width || null, height: d.height || null, score }
+      if (!best) best = { id, shaped, width: d.width || null, height: d.height || null, score }
     }
     return best
   }

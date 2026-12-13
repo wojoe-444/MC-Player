@@ -259,10 +259,20 @@ module.exports = function ladder(bot, S, goals, v, log) {
     const ctx = movementContext()
     if (expedition && !freeToMove(ctx)) return false
     if (L.inColumn(sh)) return true
-    const ex = L.exits(sh)[0], far = !expedition && S.dist(v(...sh.entry)) > 6
+    const exits = L.exits(sh), ex = exits[0], far = !expedition && S.dist(v(...sh.entry)) > 6
     if (expedition && ex && (ex.y !== sh.entry[1] || !safeLanding(ex) ||
         [-1, 0, 1].some(y => entryHazard(S.block(ex.offset(0, y, 0)))))) return false
-    const goal = ex ? new goals.GoalBlock(ex.x, ex.y, ex.z) : new goals.GoalNear(...sh.entry, 1)
+    // From the opposite lip, walking to the backing first crosses the opening
+    // only to turn around. Keep the normal guarded walk and surface checks.
+    let landing = ex
+    if (expedition && ex && bot.entity.onGround && !S.inShelter?.(bot.entity.position)) {
+      const entry = v(...sh.entry), [dx, dz] = sh.wall || [1, 0]
+      const opposite = entry.offset(-dx, 0, -dz)
+      if (ex.equals(entry.offset(dx, 0, dz)) && bot.entity.position.floored().equals(opposite) &&
+          exits.some(c => c.equals(opposite)) && safeLanding(opposite) &&
+          !S.zoneRefuses?.(ex) && !S.zoneRefuses?.(entry) && !S.zoneRefuses?.(opposite)) landing = opposite
+    }
+    const goal = landing ? new goals.GoalBlock(landing.x, landing.y, landing.z) : new goals.GoalNear(...sh.entry, 1)
     const walk = S.goto(goal, { dig: false, ms: 90000, escalate: far })
     if (expedition) {
       const r = await walk

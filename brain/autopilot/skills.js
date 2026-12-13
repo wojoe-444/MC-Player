@@ -19,6 +19,8 @@ const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
 const HORIZ = [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const FOOD_VALUE = { dried_kelp: 1, cooked_beef: 8, cooked_porkchop: 8, cooked_mutton: 6, cooked_chicken: 6, cooked_rabbit: 5, cooked_cod: 5, cooked_salmon: 6, bread: 5, baked_potato: 5, apple: 4, carrot: 3, golden_carrot: 6, melon_slice: 2, sweet_berries: 2, beetroot: 1, cookie: 2, pumpkin_pie: 8, mushroom_stew: 6, rabbit_stew: 10, beef: 3, porkchop: 3, mutton: 2, chicken: 2, rabbit: 3, cod: 2, salmon: 2, potato: 1 }
 const RAW_MEAT = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cod', 'salmon', 'potato']
+const RAW_MEAT_SET = new Set(RAW_MEAT)
+const TOOL_TIER_ORDER = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 }
 const SMELT_OF = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', potato: 'baked_potato', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone', sand: 'glass', oak_log: 'charcoal', spruce_log: 'charcoal', birch_log: 'charcoal', jungle_log: 'charcoal', acacia_log: 'charcoal', dark_oak_log: 'charcoal', mangrove_log: 'charcoal', cherry_log: 'charcoal' }
 const FUEL = ['coal', 'charcoal', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks', 'bamboo_planks', 'oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log', 'stick']
 const FUEL_ITEMS = { coal: 8, charcoal: 8, stick: 0.5 }  // items smelted per fuel item (planks/logs 1.5/1.5)
@@ -69,20 +71,33 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.logs = () => S.count(LOG_RE)
   S.planks = () => S.count(PLANK_RE)
   S.freeSlots = () => bot.inventory.emptySlotCount()
-  const mealValue = name => RAW_MEAT.includes(name) || name === 'golden_carrot' ? 0 : FOOD_VALUE[name] || 0
+  const mealValue = name => RAW_MEAT_SET.has(name) || name === 'golden_carrot' ? 0 : FOOD_VALUE[name] || 0
   S.foodPoints = ({ usable = false } = {}) => {
     let n = 0
-    for (const it of bot.inventory.items()) {
-      const value = !usable && it.name === 'golden_carrot' ? FOOD_VALUE[it.name] : mealValue(it.name)
-      n += value * it.count
+    const items = bot.inventory.items()
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i], name = it.name
+      const value = !usable && name === 'golden_carrot' ? FOOD_VALUE[name] : mealValue(name)
+      if (value) n += value * it.count
     }
     return n
   }
-  S.rawFood = () => { let n = 0; for (const it of bot.inventory.items()) if (RAW_MEAT.includes(it.name)) n += it.count; return n }
+  S.rawFood = () => {
+    let n = 0
+    const items = bot.inventory.items()
+    for (let i = 0; i < items.length; i++) if (RAW_MEAT_SET.has(items[i].name)) n += items[i].count
+    return n
+  }
   S.toolTier = (kind) => { // best tier of a tool kind: 0 none, 1 wooden/golden, 2 stone, 3 iron, 4 diamond, 5 netherite
-    const order = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 }
+    const suffix = '_' + kind, slen = suffix.length
     let best = 0
-    for (const it of bot.inventory.items()) { const m = new RegExp(`^(\\w+)_${kind}$`).exec(it.name); if (m && order[m[1]] > best) best = order[m[1]] }
+    const items = bot.inventory.items()
+    for (let i = 0; i < items.length; i++) {
+      const name = items[i].name
+      if (name.length <= slen || !name.endsWith(suffix)) continue
+      const tier = TOOL_TIER_ORDER[name.slice(0, name.length - slen)]
+      if (tier > best) best = tier
+    }
     return best
   }
 
@@ -90,14 +105,18 @@ module.exports = function makeSkills({ bot, api, log }) {
   const blockIdCache = new Map()
 
   // ---------- world queries ----------
-  S.block = (p) => { try { return bot.blockAt(p instanceof Vec3 ? p : v(p.x, p.y, p.z)) } catch { return null } }
+  const defaultBlock = (p) => { try { return bot.blockAt(p instanceof Vec3 ? p : v(p.x, p.y, p.z)) } catch { return null } }
+  S.block = defaultBlock
   S.name = (p) => { const b = S.block(p); return b ? b.name : null }
   S.isAir = (b) => !b || AIR.test(b.name)
   S.isLiquid = (b) => !!b && (b.name === 'water' || b.name === 'lava' || b.name === 'bubble_column')
   S.passable = (b) => !!b && b.boundingBox === 'empty' && !S.isLiquid(b)
   S.solid = (b) => !!b && b.boundingBox === 'block' && !S.isLiquid(b)
   S.eye = () => los.eyeOf(bot)
-  S.canSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
+  const defaultCanSee = (target) => { try { return los.canSee(bot, target) } catch { return false } }
+  S.canSee = defaultCanSee
+  // Only the stock sight check treats a voxel position exactly like its Block.
+  S.sightDefReader = () => S.canSee === defaultCanSee ? los.fastDefReader(bot) : null
   const exposedWith = (p, defAt) => {
     for (let i = 0; i < SIX.length; i++) {
       const off = SIX[i]
@@ -106,7 +125,8 @@ module.exports = function makeSkills({ bot, api, log }) {
     }
     return false
   }
-  S.exposed = (p) => exposedWith(p, los.fastDefReader(bot))
+  const defaultExposed = (p) => exposedWith(p, S.block === defaultBlock ? los.fastDefReader(bot) : null)
+  S.exposed = defaultExposed
   // water a tunnel must not open into: the liquid, bubble columns, underwater plants (always water-filled) and any waterlogged block
   S.isWaterish = (b) => !!b && (WATERISH_RE.test(b.name) || ((b.type === undefined || waterloggableIds.has(b.type)) && typeof b.getProperties === 'function' && b.getProperties().waterlogged === true))
   S.hazardNear = (p, r = 1) => { // lava (or water for tunnels) next to a cell
@@ -164,12 +184,13 @@ module.exports = function makeSkills({ bot, api, log }) {
     try { ps = bot.findBlocks({ matching: ids, maxDistance: Math.min(radius, 40), count: Math.min(120, max * 4) }) } catch { return [] }
     const me = bot.entity.position
     const out = []; let losChecks = 0
-    const defAt = los.fastDefReader(bot)
+    const defAt = S.block === defaultBlock ? los.fastDefReader(bot) : null
+    const checkExposed = S.exposed === defaultExposed ? (p) => exposedWith(p, defAt) : S.exposed
     ps.sort((a, b) => a.distanceSquared(me) - b.distanceSquared(me))
     for (const p of ps) {
       if (out.length >= max) break
       if (S.banned('b' + key(p))) continue
-      if (!exposedWith(p, defAt)) continue
+      if (!checkExposed(p)) continue
       const b = S.block(p); if (!b) continue
       if (needSight && ++losChecks > 40) break
       if (needSight && !S.canSee(b)) continue
@@ -746,10 +767,12 @@ module.exports = function makeSkills({ bot, api, log }) {
   // torches: at least two blocks between any two (Walter 2026-11-10: torch-air-air-torch is the closest allowed spacing). Read cell by cell: findBlocks
   // returns the first `count` matches in its own search order, not the nearest, so a count cut can leave out the torch two blocks away.
   S.torchCrowded = (p) => { try {
+    const defAt = los.fastDefReader(bot)
+    const px = p.x, py = p.y, pz = p.z
     for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++) {
       if (!dx && !dy && !dz) continue
-      const b = bot.blockAt(v(p.x + dx, p.y + dy, p.z + dz))
-      if (b && /^(torch|wall_torch)$/.test(b.name)) return true
+      const b = defAt ? defAt(px + dx, py + dy, pz + dz) : bot.blockAt(v(px + dx, py + dy, pz + dz))
+      if (b && (b.name === 'torch' || b.name === 'wall_torch')) return true
     }
     return false
   } catch { return false } }
@@ -1128,7 +1151,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     const p = flo(bot.entity.position)
     // the whole column up to the build limit: 38 blocks made a tall cavern look like the surface and goSurface answered "already up"
     const top = bot.game && bot.game.height ? bot.game.height + (bot.game.minY || 0) : 320
-    for (let y = p.y + 2; y < top; y++) { const b = S.block(v(p.x, y, p.z)); if (b && b.boundingBox === 'block') return false }
+    const defAt = S.block === defaultBlock ? los.fastDefReader(bot) : null
+    const px = p.x, pz = p.z
+    for (let y = p.y + 2; y < top; y++) {
+      const b = defAt ? defAt(px, y, pz) : S.block(v(px, y, pz))
+      if (b && b.boundingBox === 'block') return false
+    }
     return true
   }
   S.dist = (p) => bot.entity.position.distanceTo(p)
@@ -1292,11 +1320,14 @@ module.exports = function makeSkills({ bot, api, log }) {
       const p = bot.entity && bot.entity.position; if (!p || typeof bot.blockAt !== 'function') return null
       const solid = (b) => !!b && b.boundingBox === 'block'
       const x0 = Math.floor(p.x), y0 = Math.floor(p.y), z0 = Math.floor(p.z)
+      const defAt = los.fastDefReader(bot)
+      const at = defAt || ((x, y, z) => bot.blockAt(v(x, y, z)))
       let lo = Infinity, hi = -Infinity, cols = 0
       for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+        const x = x0 + dx, z = z0 + dz
         for (let y = y0 + 2; y >= y0 - 5; y--) {
-          const b = bot.blockAt(v(x0 + dx, y, z0 + dz)); if (!b) break
-          if (solid(b) && !solid(bot.blockAt(v(x0 + dx, y + 1, z0 + dz))) && !solid(bot.blockAt(v(x0 + dx, y + 2, z0 + dz)))) { lo = Math.min(lo, y); hi = Math.max(hi, y); cols++; break }
+          const b = at(x, y, z); if (!b) break
+          if (solid(b) && !solid(at(x, y + 1, z)) && !solid(at(x, y + 2, z))) { lo = Math.min(lo, y); hi = Math.max(hi, y); cols++; break }
         }
       }
       return cols >= 12 ? hi - lo : null

@@ -15,8 +15,9 @@ async function setup(t, layout = 'open') {
     else process.env.BOT_REGISTRY = old
     fs.rmSync(dir, { recursive: true, force: true })
   })
-  const r = await rig({ pos: [-2.5, 59, 5.5] }, s => {
+  const r = await rig({ pos: layout === 'shaft' ? [5.5, 64, 5.5] : [-2.5, 59, 5.5] }, s => {
     s.fill(-10, 52, -3, 10, 63, 10, 'stone')
+    if (layout === 'shaft') return
     // Ledger cuts along Z5. Surrounding solids and remaining shelter are modeled.
     for (let x = -8; x <= 1; x++) s.fill(x, 62 + x, 5, x, Math.min(63, 64 + x), 5, 'air')
     s.set(-4, 58, 5, 'torch')
@@ -54,7 +55,8 @@ async function setup(t, layout = 'open') {
   const G = require('../brain/autopilot/goals')(S, {}, api, () => {})
   t.after(() => G.dispose?.())
   G.state.home = [3, 64, 3]
-  require('../brain/autopilot/plan')(G, S, {}, api, () => {})
+  const M = {}
+  require('../brain/autopilot/plan')(G, S, M, api, () => {})
   G.mission.optIn(true)
   assert.ok(G.mission.begin('iron-expedition', { target: 16 }).ok)
   // Stop at the next independent gate, before any shaft work.
@@ -67,7 +69,7 @@ async function setup(t, layout = 'open') {
     assert.equal(await result, false)
     return G.stepWhy
   }
-  return { ...r, S, G, calls, run, iron }
+  return { ...r, S, G, M, calls, run, iron }
 }
 
 test('preparation climbs the cut stairs and waits for a grounded landing', async t => {
@@ -155,4 +157,57 @@ test('an interrupted walk or a changed landing cannot pass as ready', async t =>
     assert.equal(G.stepWhy, 'no path back to home level')
     assert.equal(G.mission.shipment().stage, 'prepare')
   }
+})
+
+test('grounded iron preparation near home needs no walk', async t => {
+  const { run, calls, bot } = await setup(t, 'shaft')
+  assert.ok(bot.entity.onGround)
+  assert.equal(await run(), 'no safe shaft entry outside protected ground')
+  assert.equal(calls.length, 0)
+})
+
+async function shaftApproach(t, x) {
+  const r = await setup(t, 'shaft')
+  const { bot, sim, M } = r
+  const sh = { id: 'test', entry: [6, 64, 5], bottom: [6, 54, 5], wall: [1, 0] }
+  M.LD.shafts = () => [sh]
+  for (let y = 54; y < 64; y++) sim.set(6, y, 5, 'ladder', { facing: 'west', waterlogged: false })
+  bot.entity.position.set(x, 64, 5.5)
+  await sim.settle(5)
+  assert.ok(bot.entity.onGround)
+  return r
+}
+
+for (const [x, goalX, paths] of [[5.5, 5, 0], [7.5, 7, 0], [3.5, 7, 1]]) test('shaft approach from ' + x, async t => {
+  const { sim, S, G, iron, calls } = await shaftApproach(t, x)
+  const start = sim.ticks
+  // Stop at the first gather after the production step verifies the foot.
+  const stop = Object.assign(new Error('at gather'), { name: 'StepTimeout' })
+  S.gather = async () => { throw stop }
+  let done = false
+  const result = iron.run().catch(e => e).finally(() => { done = true })
+  assert.ok((await sim.run(() => done, 200)).ok)
+  assert.equal(await result, stop)
+  t.diagnostic((sim.ticks - start) + ' ticks to gather')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].goal.x, goalX)
+  assert.equal(sim.events.filter(e => e.ev === 'path_update').length, paths)
+  assert.deepEqual(sim.cell().toArray(), [6, 54, 5])
+  assert.equal(G.state.ironAccess.at(-1).feet, 'ladder')
+  assert.equal(G.mission.shipment().stage, 'extract')
+  assert.equal(G.mission.shipment().delivered, 0)
+})
+
+for (const failure of ['zone', 'interrupted', 'hazard', 'changed lip']) test('shaft approach stops on ' + failure, async t => {
+  const { bot, sim, S, G, run, calls } = await shaftApproach(t, 5.5)
+  if (failure === 'zone') S.zone = () => ({ workZone: { x: 5, z: 5, r: 1 } })
+  if (failure === 'interrupted') bot.lookAt = async () => { bot._combat = { engaged: () => true } }
+  if (failure === 'changed lip') bot.lookAt = async () => { sim.set(5, 63, 5, 'magma_block') }
+  if (failure === 'hazard') sim.set(7, 63, 5, 'magma_block')
+  assert.equal(await run(), 'no path to registered shaft bottom')
+  assert.equal(calls.length, ['interrupted', 'changed lip'].includes(failure) ? 1 : 0)
+  assert.deepEqual(sim.cell().toArray(), [5, 64, 5])
+  assert.ok(!bot.controlState.forward && !bot.controlState.sneak)
+  assert.equal(G.mission.shipment().delivered, 0)
+  assert.equal(await run(), 'waiting for shaft entry to change')
 })

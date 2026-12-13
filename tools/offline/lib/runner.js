@@ -35,10 +35,11 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 // folder, so they are checkpointed and restored with the bot's memory (placed blocks, ledgers) instead of starting empty on every resume.
 // board (issue #462, a campaign created with --board only): { dir, agent }: the bot gets the shared board's folder and its own writer id, and nothing else about it
 // negotiate (issue #463): with a board only, BOT_NEGOTIATE=1 switches brain/negotiate on for this bot; an inherited BOT_NEGOTIATE is never passed on
-function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
+function botEnv(runDir, port, { commit = null, botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$|SETTLEMENT$)/i.test(k)) env[k] = v
-  for (const k of Object.keys(env)) if (/^OFFLINE_WOOD_PROBE$/i.test(k)) delete env[k]
+  for (const k of Object.keys(env)) if (/^OFFLINE_(?:WOOD_PROBE|RUNLOG_COMMIT)$/i.test(k)) delete env[k]
+  if (typeof commit === 'string' && /^[0-9a-f]{40}(?:\+changes)?$/.test(commit)) env.OFFLINE_RUNLOG_COMMIT = commit
   delete env.OFFLINE_PROJECT_TRIAL
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
@@ -225,7 +226,7 @@ async function runScenario(o) {
       boardAtResume = bp.summary
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
-    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
+    const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { commit: o.commit, botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
     if (wood) {
       const env = envs.ozo
       for (const k of Object.keys(env)) if (/^(AUTOPILOT_WOOD_CHOICE|BOT_WORLDMEM)$/i.test(k)) delete env[k]

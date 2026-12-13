@@ -10,22 +10,34 @@
 //   brain/state/runlog/trace.jsonl     one contract record per line, rotated at 2 MB (off with BRAIN_TRACE=off, a brain/state/trace-off file, or profile.json trace.enabled=false)
 const fs = require('fs')
 const path = require('path')
-const { execFileSync } = require('child_process')
+const cp = require('child_process')
 const { createTraceRecorder } = require('./trace')
 const C = require('../contracts')
 
 const ROOT = path.join(__dirname, '..', '..')
 const COMMIT_TTL_MS = 60000, LOOP_WINDOW_MS = 10 * 60000, ROTATE_BYTES = 2 * 1024 * 1024, MAX_YS = 20
 
+// prepareBot writes only HEAD. A real checkout (including detached HEAD) must keep refreshing.
+function offlineCommit(root) {
+  const { BENCH_PORT, BOT_WORLD_ID, OFFLINE_RUNLOG_COMMIT: pin } = process.env
+  if (!BENCH_PORT || !/^(offline|campaign):.+/.test(BOT_WORLD_ID) || !/^[0-9a-f]{40}(?:\+changes)?$/.test(pin)) return null
+  try {
+    const git = path.join(root, '.git')
+    const files = fs.readdirSync(git)
+    if (files.length === 1 && files[0] === 'HEAD' && fs.readFileSync(path.join(git, 'HEAD'), 'utf8') === pin + '\n') return pin.slice(0, 9)
+  } catch { /* fall back to live lookup */ }
+  return null
+}
+
 function readCommit(root = ROOT) {
-  try { return execFileSync('git', ['rev-parse', '--short=9', 'HEAD'], { cwd: root, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || null } catch { /* not a git checkout */ }
+  try { return cp.execFileSync('git', ['rev-parse', '--short=9', 'HEAD'], { cwd: root, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || null } catch { /* not a git checkout */ }
   try {                                                                    // no git binary: read .git/HEAD directly
     const head = fs.readFileSync(path.join(root, '.git', 'HEAD'), 'utf8').trim()
     if (!head.startsWith('ref:')) return head.slice(0, 9)
     return fs.readFileSync(path.join(root, '.git', head.slice(5).trim()), 'utf8').trim().slice(0, 9)
   } catch { return null }
 }
-function readSubject(root = ROOT) { try { return execFileSync('git', ['log', '-1', '--format=%s'], { cwd: root, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().slice(0, 120) } catch { return null } }
+function readSubject(root = ROOT) { try { return cp.execFileSync('git', ['log', '-1', '--format=%s'], { cwd: root, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().slice(0, 120) } catch { return null } }
 
 // Pure: feeds step changes in, reports A,B,A,B. keeps the last four transitions with their time and Y.
 function createLoopTracker({ windowMs = LOOP_WINDOW_MS } = {}) {
@@ -57,20 +69,21 @@ module.exports = function register(api) {
   try { fs.mkdirSync(dir, { recursive: true }) } catch {}
   const commitsFile = path.join(dir, 'commits.jsonl'), stepsFile = path.join(dir, 'steps.jsonl'), loopsFile = path.join(dir, 'step-loops.json')
   const root = api.repoRoot || ROOT
+  const pinned = api.readCommit || api.readSubject ? null : offlineCommit(root)
   const day = () => (bot.time && bot.time.day) || 0
 
   let cached = null, cachedAt = 0, lastLogged = null, since = now()
   const byDay = new Map()
   function commit() {
     const t = now()
-    if (cached === null || t - cachedAt > COMMIT_TTL_MS) {
+    if (cached === null || (!pinned && t - cachedAt > COMMIT_TTL_MS)) {
       cachedAt = t
-      const c = (api.readCommit || readCommit)(root)
+      const c = pinned || (api.readCommit || readCommit)(root)
       if (c) cached = c
       else if (cached === null) cached = 'unknown'
       if (cached && cached !== lastLogged) {
         lastLogged = cached
-        append(commitsFile, { t, day: day(), commit: cached, subject: (api.readSubject || readSubject)(root) })
+        append(commitsFile, { t, day: day(), commit: cached, subject: pinned ? null : (api.readSubject || readSubject)(root) })
       }
     }
     const d = day(), set = byDay.get(d) || new Set(); set.add(cached); byDay.set(d, set)
