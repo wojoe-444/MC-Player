@@ -14,7 +14,7 @@ const P = {
   STORE: /\bstore\b.*\b(crops|food|harvest)\b/,
   FARM_ON: /\bfarm routine\b.*\b(on|start|enable)\b|\b(start|enable|turn on)\b.*\bfarm routine\b/,
   FARM_OFF: /\bfarm routine\b.*\b(off|stop|disable)\b|\b(stop|disable|turn off)\b.*\bfarm routine\b/,
-  FARM_STATUS: /\bfarm (status|report)\b|\bhow (is|are) the (farm|crops)\b|\bfarm routine status\b/,
+  FARM_STATUS: /(?<!\biron )\bfarm (status|report)\b|\bhow (is|are) the (farm|crops)\b|\bfarm routine status\b/,
   SLEEP_NOW: /^(sleep|go to bed|time (to|for) (sleep|bed)|let.?s sleep|go sleep)\b/,
   BAMBOO_AT: /\bbamboo (patch|farm|plot)\b/,
   SLEEP_STATUS: /\b(sleep|bed) (status|schedule)\b|\bwhen (do|will|are) (you|we) (next )?sleep\b|\bwhen.*next sleep\b/
