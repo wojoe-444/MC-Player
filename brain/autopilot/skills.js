@@ -984,9 +984,10 @@ module.exports = function makeSkills({ bot, api, log }) {
   // ---------- crafting ----------
   S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
   S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
+  const tableReady = t => t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)
   S.ensureTable = async (tableWalk = S.goto) => {
     let t = S.tableNear(4)
-    if (t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)) return t
+    if (tableReady(t)) return t
     t = S.knownTable(48)
     if (t) { const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
@@ -1097,6 +1098,27 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!(o.depth > 0)) S.closeWindows()
     if (!(o.depth > 0)) await S.resyncInventory()
     if (S.count(name) >= count) return true
+    // Optional follow-up at the current table. No ingredient recursion, walk,
+    // placement, alternate recipe or retry, even on a missing-ingredient error.
+    if (o.nearbyOnce) {
+      const item = mcData.itemsByName[name]
+      const material = o.nearbyOnce()
+      if (!item || !material || count - S.count(name) !== 1) return false
+      const table = S.tableNear(4)
+      if (!tableReady(table) || !reachOk(table)) return false
+      const recipe = bot.recipesFor(item.id, null, 1, table).find(r =>
+        r.delta.some(d => d.count === -3 && mcData.items[d.id].name === material))
+      if (!recipe) return false
+      S.check()
+      try { await craftBatch(recipe, 1, table) } catch (e) {
+        if (S.isAbort(e) || e.name === 'StepTimeout') throw e
+        log('CRAFT_FAIL', `${name}: ${e.message}`)
+        return false
+      }
+      S.stats.crafted++
+      S.check()
+      return S.count(name) >= count
+    }
     let placed = null
     // This search only guards placement. Recipe dispatch still finds its own live station.
     if (!o.noTable && !(o.depth > 0) && name !== 'crafting_table' && S.has('crafting_table') && !S.tableNear(4.5)) { try { placed = await S.placeWork('crafting_table') } catch {} }

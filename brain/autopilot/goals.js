@@ -405,6 +405,10 @@ module.exports = function makeGoals(S, M, api, log) {
     return jump
   })
   G.pickPlain = plainPick
+  G.survivalDue = () => withPickScope(() => {
+    const { eligible } = pickCtx()
+    return steps.some(s => (URGENT.has(s.id) || BRIEF.SURVIVAL.has(s.id)) && eligible(s))
+  })
   G.pick = () => withPickScope(() => {
     const first = plainPick()
     const mi = G.mission

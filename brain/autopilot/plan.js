@@ -25,8 +25,18 @@ module.exports = function plan(G, S, M, api, log) {
     (bot.registry?.items?.[it.type]?.maxDurability ?? it.maxDurability) - (it.durabilityUsed ?? 0) >= 3
   const usablePicks = () => S.items().filter(usablePick).length
   // A single craft batch uses one recipe, so two partial stacks of different materials cannot be pooled.
-  const stoneBatches = () => Math.floor(Math.max(cnt('cobblestone'), cnt('cobbled_deepslate')) / 3)
+  const stoneBatches = (cobble = cnt('cobblestone'), slate = cnt('cobbled_deepslate')) => Math.floor(Math.max(cobble, slate) / 3)
   const IRONKIT = require('./ironkit')
+  function spareMaterial(cobble, slate) {
+    // A verified first transfer must leave the other batch intact.
+    const usedCobble = cobble - cnt('cobblestone'), usedSlate = slate - cnt('cobbled_deepslate')
+    const other = usedCobble === 3 && !usedSlate ? 'cobbled_deepslate'
+      : usedSlate === 3 && !usedCobble ? 'cobblestone' : null
+    if (!other || cnt('stick') < 2 || !S.freeSlots() || route.trip()?.cargo || IRONKIT.wants(S) || S.inProjectField?.()) return null
+    if (bot._combat?.engaged?.() || bot._reflexes?.holder('hands') || bot._reflexes?.holder('body') ||
+        bot._breathBusyUntil > Date.now() || G.survivalDue()) return null
+    return other
+  }
   const ids = (re) => FS.blockIds(bot, re)
   const findBlocks = (o) => FS.findBlocks(bot, o)
   const findBlock = (o) => FS.findBlock(bot, o)
@@ -446,9 +456,29 @@ module.exports = function plan(G, S, M, api, log) {
       // Craft takes an inventory total. Worn stone picks count toward that total but cannot fill a spare slot.
       const before = usablePicks()
       const sticks = S.count('stick') + 4 * Math.floor((S.logs() * 4 + S.planks()) / 2)
-      const make = Math.min(Math.max(0, 2 - before), stoneBatches(), Math.floor(sticks / 2))
-      if (make) await S.craft('stone_pickaxe', S.count('stone_pickaxe') + make)
-      else if (!stoneBatches() && tier('pickaxe') < 1) await S.craft('wooden_pickaxe', 1)
+      const cobble = cnt('cobblestone'), slate = cnt('cobbled_deepslate')
+      const batches = stoneBatches(cobble, slate)
+      let make = Math.min(Math.max(0, 2 - before), batches, Math.floor(sticks / 2))
+      if (make) {
+        const owner = S.ctx, deadline = S.stepDeadline
+        const ok = await S.craft('stone_pickaxe', cnt('stone_pickaxe') + make)
+        if (!before && make === 1 && cobble >= 3 && slate >= 3) {
+          // The craft wrapper resyncs the bag asynchronously. Recheck ownership
+          // and affordability after that wait as well as before starting it.
+          const checkpoint = () => {
+            if (owner !== S.ctx || S.aborted()) throw Object.assign(new Error('kit interrupted'), { name: 'AbortError' })
+            S.check()
+            return deadline === S.stepDeadline && (!deadline || Date.now() < deadline)
+          }
+          if (!checkpoint() || !ok) return false
+          const material = () => usablePicks() === 1 && spareMaterial(cobble, slate)
+          if (material() && S.tableNear(4)) {
+            make++
+            const made = await S.craft('stone_pickaxe', cnt('stone_pickaxe') + 1, { nearbyOnce: () => checkpoint() && material() })
+            if (!checkpoint() || !made) return false
+          }
+        }
+      } else if (!batches && tier('pickaxe') < 1) await S.craft('wooden_pickaxe', 1)
       // Check the bag before any iron craft can hide a missing stone pick.
       const replaced = !make || usablePicks() >= before + make
       // the iron pickaxe and the ladders: the bag held the ingots and sticks for 14 h and no step made them (brain/autopilot/ironkit.js)
