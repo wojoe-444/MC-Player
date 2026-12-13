@@ -36,3 +36,16 @@ ports were available again. The bed was released after changed.
 
 Run records remain local under `~/.mc-player-offline/runs/coal-field-<arm>-<suffix>/`.
 Each `result.json` identifies the corresponding local campaign and checkpoint.
+
+## Independent timing check
+
+Reapplying the judge from eb67a60 to the four saved field records reproduced
+all four verdicts. Using the clients' same-host monotonic timestamps, Smeo
+started the enabled walk 2.24 seconds after Ozo published, arrived at 7.14
+seconds and published confirmation at 7.16 seconds. The disabled and decline
+records contain no survey navigation goal from Smeo.
+
+In the changed trial the two inventory packets followed the navigation goal
+by 187 and 320 milliseconds. Both preceded arrival by over two seconds.
+That narrows the investigation to the start of the walk. It does not identify
+the caller. Smeo published the correction 7.81 seconds after Ozo's lead.
