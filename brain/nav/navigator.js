@@ -8,6 +8,8 @@
 // attach() also helps every OTHER pathfinder user in the process (join.js navigate/tryGoto, farm, furnace): doors are opened and
 // closed, hazards avoided, stuck bots recovered, because those pieces hook the pathfinder itself rather than only nav.goto().
 const EventEmitter = require('events')
+const { Vec3 } = require('vec3')
+const losLib = require('../los')
 const { configure } = require('./movements')
 const { DoorTender } = require('./doors')
 const { Penalties, StuckMonitor } = require('./stuck')
@@ -21,6 +23,7 @@ const { dimOf } = require('./waypoints')
 const { Reach, PROTECTED, SCAFFOLD } = require('./reach')
 
 const TICK_MS = 50
+const BAD_STAND = /lava|fire|cactus|magma|campfire|powder_snow|berry|cobweb|portal|sculk|pointed_dripstone|tripwire|water/
 
 class Navigator extends EventEmitter {
   constructor({ bot, goals, safehand = null, say = () => {}, log = () => {}, persist = () => {}, saved = null, los = null, config = {} }) {
@@ -385,37 +388,63 @@ class Navigator extends EventEmitter {
   visibleFrom(eye, pos) {
     const world = this.bot.world
     if (!world || !world.raycast) return true
-    const { Vec3 } = require('vec3')
-    const c = new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
-    const pts = [c]
-    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) pts.push(c.offset(dx * 0.45, dy * 0.45, dz * 0.45))
-    for (const p of pts) {
-      const d = p.minus(eye), n = d.norm()
-      if (n < 1e-6) return true
-      const hit = world.raycast(eye, d.scaled(1 / n), n)
-      if (!hit || (hit.position && hit.position.x === pos.x && hit.position.y === pos.y && hit.position.z === pos.z)) return true
-    }
-    return false
+    return losLib.blockVisibleFrom(this.bot, eye, pos)
   }
   // Cells the pathfinder can use as a node (solid floor, two free cells above, no hazard) within arm's reach of `pos`, each with a clear view.
   standCells(pos, { reach = 4.2, max = 24 } = {}) {
-    const { Vec3 } = require('vec3')
     const bot = this.bot, me = bot.entity.position
-    const bad = /lava|fire|cactus|magma|campfire|powder_snow|berry|cobweb|portal|sculk|pointed_dripstone|tripwire|water/
+    const px = pos.x, py = pos.y, pz = pos.z
+    const reachSq = reach * reach + 1e-9
+    const defAt = losLib.fastDefReader(bot)
     const out = []
-    for (let dx = -5; dx <= 5; dx++) for (let dz = -5; dz <= 5; dz++) for (let dy = -6; dy <= 3; dy++) {
-      const x = pos.x + dx, y = pos.y + dy, z = pos.z + dz
-      if (x === pos.x && z === pos.z && y >= pos.y - 1 && y <= pos.y) continue           // inside the block itself / its footprint
-      const feet = bot.blockAt(new Vec3(x, y, z)), head = bot.blockAt(new Vec3(x, y + 1, z)), floor = bot.blockAt(new Vec3(x, y - 1, z))
-      if (!feet || !head || !floor) continue
-      if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || floor.boundingBox !== 'block') continue
-      if (bad.test(feet.name) || bad.test(head.name) || bad.test(floor.name)) continue
-      const top = floor.shapes.length ? y - 1 + Math.max(...floor.shapes.map(sh => sh[4])) : y
-      if (top > y + 0.01 || top < y - 0.6) continue                                      // fence-high or not really a floor
-      const feetPos = new Vec3(x + 0.5, top, z + 0.5)
-      if (this.eyeTo(pos, feetPos) > reach) continue
-      if (!this.visibleFrom(feetPos.offset(0, 1.62, 0), pos)) continue
-      out.push({ x, y, z, top, d: feetPos.distanceTo(me) })
+    for (let dx = -5; dx <= 5; dx++) {
+      const x = px + dx, ex = x + 0.5
+      const cx = ex < px ? px : (ex > px + 1 ? px + 1 : ex)
+      const dx2 = (ex - cx) * (ex - cx)
+      if (dx2 > reachSq) continue
+      for (let dz = -5; dz <= 5; dz++) {
+        const z = pz + dz, ez = z + 0.5
+        const cz = ez < pz ? pz : (ez > pz + 1 ? pz + 1 : ez)
+        const h2 = dx2 + (ez - cz) * (ez - cz)
+        if (h2 > reachSq) continue
+        // Cache column lookups for dy in [-7..4] (size 12): full Block (when !defAt) or def (when defAt)
+        const col = new Array(12)
+        const readCell = (dy) => {
+          const idx = dy + 7
+          let v = col[idx]
+          if (v !== undefined) return v
+          v = defAt ? defAt(x, py + dy, z) : bot.blockAt(new Vec3(x, py + dy, z))
+          col[idx] = v || null
+          return col[idx]
+        }
+        for (let dy = -6; dy <= 3; dy++) {
+          const y = py + dy
+          if (x === px && z === pz && y >= py - 1 && y <= py) continue           // inside the block itself / its footprint
+          // Conservative vertical distance check for any valid top in [y - 0.6, y + 0.01] -> ey in [y + 1.02, y + 1.63]
+          const eyLo = y + 1.02, eyHi = y + 1.63
+          const minDy = eyHi < py ? (py - eyHi) : (eyLo > py + 1 ? (eyLo - (py + 1)) : 0)
+          if (h2 + minDy * minDy > reachSq) continue
+          const feet = readCell(dy)
+          if (!feet || feet.boundingBox !== 'empty' || BAD_STAND.test(feet.name)) continue
+          const head = readCell(dy + 1)
+          if (!head || head.boundingBox !== 'empty' || BAD_STAND.test(head.name)) continue
+          const floorDef = readCell(dy - 1)
+          if (!floorDef || floorDef.boundingBox !== 'block' || BAD_STAND.test(floorDef.name)) continue
+          const floor = defAt ? bot.blockAt(new Vec3(x, y - 1, z)) : floorDef
+          if (!floor) continue
+          let top = y
+          if (floor.shapes.length) {
+            let maxS = -Infinity
+            for (let i = 0; i < floor.shapes.length; i++) if (floor.shapes[i][4] > maxS) maxS = floor.shapes[i][4]
+            top = y - 1 + maxS
+          }
+          if (top > y + 0.01 || top < y - 0.6) continue                                      // fence-high or not really a floor
+          const feetPos = new Vec3(ex, top, ez)
+          if (this.eyeTo(pos, feetPos) > reach) continue
+          if (!this.visibleFrom(new Vec3(ex, top + 1.62, ez), pos)) continue
+          out.push({ x, y, z, top, d: Math.hypot(ex - me.x, top - me.y, ez - me.z) })
+        }
+      }
     }
     return out.sort((a, b) => a.d - b.d).slice(0, max)
   }

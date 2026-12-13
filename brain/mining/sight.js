@@ -63,9 +63,10 @@ module.exports = function makeSight({ bot, canSee: ext = null, config = {}, log 
   }
 
   // At least one face touches something that is not solid (air, liquid, torch ...). Unloaded neighbours do not count as open.
-  function exposed(p) {
-    for (const [dx, dy, dz] of SIX) {
-      const n = block(new Vec3(p.x + dx, p.y + dy, p.z + dz))
+  function exposed(p, defAt = null) {
+    for (let i = 0; i < SIX.length; i++) {
+      const off = SIX[i]
+      const n = defAt ? defAt(p.x + off[0], p.y + off[1], p.z + off[2]) : block(new Vec3(p.x + off[0], p.y + off[1], p.z + off[2]))
       if (n && n.boundingBox === 'empty') return true
     }
     return false
@@ -76,21 +77,45 @@ module.exports = function makeSight({ bot, canSee: ext = null, config = {}, log 
     const out = { ores: [], liquids: [] }
     if (!available()) return out
     const me = bot.entity.position, e = eye()
+    const ex = e.x, ey = e.y, ez = e.z
     const R = Math.max(ores ? radius : 0, liquidRadius)
+    const maxR = R + 1, maxR2 = maxR * maxR
+    const oreMax = radius + 1, liqMax = liquidRadius + 1
     const cx = Math.floor(me.x), cy = Math.floor(me.y + 1), cz = Math.floor(me.z)
-    for (let y = cy - R; y <= cy + R; y++) for (let x = cx - R; x <= cx + R; x++) for (let z = cz - R; z <= cz + R; z++) {
-      const p = new Vec3(x, y, z)
-      const b = block(p)
-      if (!b) continue
-      const oreHit = ores && ores.has(b.name)
-      const liq = !oreHit && isLiquid(b) && (b.name === 'lava' || b.name === 'water')
-      if (!oreHit && !liq) continue
-      const d = e.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5))
-      if (d > (oreHit ? radius : liquidRadius) + 1) continue
-      if (!exposed(p)) continue                  // an ore with every face buried cannot be seen
-      if (!see(b)) continue                      // the ray decides: pockets behind walls do not count either
-      if (oreHit) out.ores.push({ block: b, d })
-      else out.liquids.push({ block: b, pos: p, d, lava: b.name === 'lava' })
+    const defAt = los.fastDefReader(bot)
+    for (let y = cy - R; y <= cy + R; y++) {
+      const dy = y + 0.5 - ey, dy2 = dy * dy
+      if (dy2 > maxR2) continue
+      for (let x = cx - R; x <= cx + R; x++) {
+        const dx = x + 0.5 - ex, dxy2 = dy2 + dx * dx
+        if (dxy2 > maxR2) continue
+        for (let z = cz - R; z <= cz + R; z++) {
+          const dz = z + 0.5 - ez, d2 = dxy2 + dz * dz
+          if (d2 > maxR2) continue
+          let name, b = null, p = null
+          if (defAt) {
+            const def = defAt(x, y, z)
+            if (!def) continue
+            name = def.name
+          } else {
+            p = new Vec3(x, y, z)
+            b = block(p)
+            if (!b) continue
+            name = b.name
+          }
+          const oreHit = ores && ores.has(name)
+          const liq = !oreHit && (name === 'lava' || name === 'water')
+          if (!oreHit && !liq) continue
+          const d = Math.sqrt(d2)
+          if (d > (oreHit ? oreMax : liqMax)) continue
+          if (!p) p = new Vec3(x, y, z)
+          if (!exposed(p, defAt)) continue           // an ore with every face buried cannot be seen
+          if (!b) { b = block(p); if (!b) continue }
+          if (!see(b)) continue                      // the ray decides: pockets behind walls do not count either
+          if (oreHit) out.ores.push({ block: b, d })
+          else out.liquids.push({ block: b, pos: p, d, lava: name === 'lava' })
+        }
+      }
     }
     out.ores.sort((a, b) => a.d - b.d)
     out.liquids.sort((a, b) => a.d - b.d)
