@@ -207,3 +207,24 @@ for (const [label, interrupt] of [
   assert.deepEqual(guarded.aims, baseline.aims)
   assert.deepEqual(guarded.writes, [])
 })
+
+// Count only writes up to arrival or the cutoff. Stock can still issue a
+// duplicate while a pending equip drains after the goal has been retired.
+for (const [equipDelay, stockTicks, fixtureTicks] of [[1, null, null], [2, null, 29], [3, 30, null], [4, 37, 38], [8, 35, null]]) {
+  test('three-block tower timing control, equip delay ' + equipDelay, async () => {
+    for (const [plugin, ticks] of [[stock, stockTicks], [candidate, fixtureTicks]]) {
+      const r = await course(plugin, { tower: true, height: 3, equipDelay })
+      try {
+        const result = await r.sim.run(() => r.sim.reached, 600)
+        assert.deepEqual(result, { ok: ticks !== null, ticks: ticks ?? 600 })
+        assert.ok(r.writes.length > 0)
+        if (ticks === null) assert.ok(r.writes.filter(w => w.inside).length >= r.writes.length - 1)
+        const sent = r.writes.length
+        r.bot.pathfinder.setGoal(null)
+        await r.sim.settle(equipDelay + 2)
+        if (plugin === candidate) assert.equal(r.writes.length, sent)
+        assert.equal(r.replies.length, r.writes.length)
+      } finally { r.close() }
+    }
+  })
+}

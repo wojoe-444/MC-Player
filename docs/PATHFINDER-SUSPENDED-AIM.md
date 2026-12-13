@@ -41,3 +41,18 @@ The separate unwrapped one-gap test manually releases aim. Both planners aim onc
 ## Limits
 
 The package pin covers the pathfinder entry, not Mineflayer internals. Recheck the face calculation, no-look option and synchronous write on upgrade. The fixture samples the destination when dispatch starts, later than stock does. It does not protect against unreported world changes, other inventory users, or synchronous overrides inside the plugins. It cannot undo a turn, swap or packet. A never-settling operation can block future planner edits indefinitely. The clock requires physics ticks. No live server, network transport or production recovery was exercised.
+
+## Three-block tower timing sweep
+
+Keep the candidate offline. With the same forced aim and two-tick reply, varying only the equip delay flips which planner completes the course. These are travel ticks until the simulator reports arrival. A dash marks failure at the 600-tick cutoff.
+
+| Equip delay in ticks | Stock | Fixture |
+| ---: | ---: | ---: |
+| 0 | — | — |
+| 1 | — | — |
+| 2 | — | 29 |
+| 3 | 30 | — |
+| 4 | 37 | 38 |
+| 8 | 35 | — |
+
+The jump check runs before equip. At zero delay the feet are still inside the intended block on the way up. At eight ticks the first write occurs at Y64.797 on the way down. With three ticks the fixture clears the first placement, then 99 of its 100 writes overlap the bot. Different retry timing changes the result even when the first aim matches. Each failed run had at most one write clear of the player. These controls use a modeled collision check and fixed equip delays. They do not establish server acceptance or the distribution of real equip times.
