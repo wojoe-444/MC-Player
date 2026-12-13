@@ -43,6 +43,7 @@
   "worksite": { "enabled": true, "minDistance": 40, "craft": true, "craftWaitMs": 20000 },
   "grove": { "spacing": 4, "count": 9, "radius": 14, "height": 7 },
   "farm": { "cols": 4, "rows": 3, "species": "birch", "speciesFallback": ["birch", "oak", "spruce", "acacia", "jungle"], "startSaplings": 4, "searchRadius": 30, "minRing": 6, "maxRing": 26, "leafRadius": 40, "leavesPerTree": 10, "leafBudget": 60, "bootstrapLogs": 16, "workMs": 150000, "maxFarms": 1, "tendMinutes": 15 },
+  "chamber": { "species": "birch", "sizes": [[3, 2], [2, 2], [2, 1], [1, 1]], "maxBlocks": 4, "markRadius": 24, "roofMax": 24, "reserveSaplings": 2, "keepSaplings": 8, "keepSticks": 16, "maxTreesPerCycle": 6, "cycleMinutes": 10, "expandAfterTrees": 2, "expandMinSaplings": 2, "protectPad": 2 },
   "sitePattern": "tree ?farm|wood ?farm|lumber|grove",
   "sites": []
 }

@@ -10,6 +10,7 @@ const L = require('./layout')
 const createFarm = require('./farm')
 const createTorches = require('../lighting/torches')
 const motor = require('../motor')
+const { AsyncLocalStorage } = require('async_hooks')
 const FS = require('../autopilot/fastscan')
 
 const HOSTILE = /^(zombie|skeleton|creeper|spider|cave_spider|husk|drowned|witch|pillager|vindicator|phantom|slime|silverfish|enderman|zombie_villager|stray|bogged|breeze)$/
@@ -26,6 +27,14 @@ class Full extends Error { constructor(storageFull) { super('inventory full'); t
 // sitesFn() -> [{ name, x, y, z, radius }]; canSee(block) / ensureLineOfSight({ctx,target,label}) are the shared api helpers (INTERFACE section 10).
 module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, stopNav = () => {}, gotoNear = null, canSee = null, ensureLineOfSight = null, depositSmeltables = null, requestChest = null, config: C, state: S, save, sitesFn = () => [], now = Date.now, log = () => {} }) {
   let running = false, stopFlag = false, noAxeLogged = false, last = null
+  const scopeStore = new AsyncLocalStorage()
+  const scope = () => scopeStore.getStore() || null
+  // A scope (withScope) confines a job to one place with its own chests: the birch chamber (chamber.js). While it is set, fetching and
+  // unloading use scope.storage only (never the base wood chests or the furnace chests), run() works scope.areas only, and the pending
+  // replants and decay visits it records carry scope.id, so a base run and a chamber run never pick up each other's spots. No scope: as before.
+  // The scope lives in an AsyncLocalStorage, so only the awaited chain inside withScope sees it: any other call into the engine meanwhile stays unscoped.
+  const storeList = () => (scope() && scope().storage) || C.storage
+  const mine = (e) => ((e && e.scope) || null) === (scope() ? scope().id : null)
   const note = (m) => { last = { at: now(), msg: m }; log(m) }
   const halt = () => { try { stopNav() } catch { /* nothing to stop */ } }
 
@@ -37,7 +46,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   const eye = () => bot.entity.position.offset(0, 1.62, 0)
   const inReach = (p) => eye().distanceTo(p.offset(0.5, 0.5, 0.5)) <= C.reach
   const isNight = () => !!(bot.time && bot.time.timeOfDay >= C.dayEnd)
-  const addPending = (p, species, strict = false) => { if (!S.pending.some(e => e.x === p.x && e.y === p.y && e.z === p.z)) S.pending.push({ x: p.x, y: p.y, z: p.z, species, at: now(), ...(strict ? { strict: true } : {}) }) }
+  const addPending = (p, species, strict = false) => { if (!S.pending.some(e => e.x === p.x && e.y === p.y && e.z === p.z)) S.pending.push({ x: p.x, y: p.y, z: p.z, species, at: now(), ...(strict ? { strict: true } : {}), ...(scope() ? { scope: scope().id } : {}) }) }
   const dropPending = (e) => { S.pending = S.pending.filter(x => x !== e) }
   const seeNow = (b) => !!b && !!canSee && canSee(b)        // Walter's rule: no clear ray from the eye, no action (and without the helper, no action at all)
 
@@ -105,10 +114,11 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // Take up to n items whose name satisfies pred out of the storage chests.
   const fetchMiss = new Map()                                                  // what kind of item the chests did not have, so a far job does not walk to them again and again
   async function fetch(ctx, pred, n, kind = null) {
+    if (scope() && kind) kind = `${scope().id}:${kind}`                            // the chamber's chests are not the base chests: a miss in one says nothing about the other
     if (kind && (fetchMiss.get(kind) || 0) > now()) return 0
     if (C.takeFromChests === false) return 0                                   // Walter can switch fetching (saplings, dirt for the pillar) off in config.json
     const before = countWhere(pred)
-    for (const pos of C.storage) {
+    for (const pos of storeList()) {
       if (countWhere(pred) - before >= n) break
       const o = await openChest(ctx, pos)
       if (!o.win) { log(o.why); continue }
@@ -124,7 +134,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     return got
   }
   // Put `want` ({name: n}) into the first storage chest with room. Returns { moved, left }.
-  async function storeInChests(ctx, want, positions = C.storage) {
+  async function storeInChests(ctx, want, positions = storeList()) {
     const moved = {}, left = { ...want }
     for (const pos of positions) {
       if (!Object.keys(left).length) break
@@ -146,19 +156,21 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // Logs above keepLogs go to the furnace input chests through the shared helper (it also decides what else is smeltable); whatever
   // that leaves, plus saplings and sticks above the keep amounts, goes to the wood chests. Nothing is ever dropped on the ground.
   async function unload(ctx, sum) {
-    let plan = T.planUnload(counts(), C)
-    if (plan.logCount && depositSmeltables) {
+    const planFor = () => (scope() && scope().plan ? scope().plan(counts()) : T.planUnload(counts(), C))     // a scope decides what is surplus (the chamber: net new logs only)
+    let plan = planFor()
+    if (plan.logCount && depositSmeltables && !scope()) {
       try {
         const r = await depositSmeltables({ ctx, force: true, quiet: true })
         for (const [n, c] of Object.entries((r && r.moved) || {})) if (T.logSpecies(n)) sum.toFurnace += c
         if (r && (r.full || r.cantReach)) sum.furnaceFull = true
       } catch (e) { if (e && e.name === 'AbortError') throw e; log(`depositSmeltables: ${e.message}`) }
-      plan = T.planUnload(counts(), C)
+      plan = planFor()
     }
     const want = { ...plan.saplings, ...plan.logs, ...plan.leaves }
     if (plan.sticks) want.stick = plan.sticks
     if (!Object.keys(want).length) return { ok: true }
     const r = await storeInChests(ctx, want)
+    if (scope() && scope().onMoved) scope().onMoved(r.moved)
     for (const [n, c] of Object.entries(r.moved)) {
       if (T.logSpecies(n)) sum.toChest += c
       else if (T.SAPLING_NAMES.has(n)) sum.saplingsStored += c
@@ -186,8 +198,8 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // haul to the final chests happens at the end (the chest is picked up again). The ledger lives in the state file so a restart can finish.
   const W = C.worksite || {}
   const chestInBag = () => bot.inventory.items().find(i => i.name === 'chest')
-  const storageDistance = (from = bot.entity.position) => C.storage.reduce((m, pos) => Math.min(m, from.distanceTo(new Vec3(pos[0], pos[1], pos[2]))), Infinity)
-  const useWorksite = () => !!W.enabled && (!!S.worksite || !!chestInBag()) && storageDistance() > (W.minDistance ?? 40)
+  const storageDistance = (from = bot.entity.position) => storeList().reduce((m, pos) => Math.min(m, from.distanceTo(new Vec3(pos[0], pos[1], pos[2]))), Infinity)
+  const useWorksite = () => !scope() && !!W.enabled && (!!S.worksite || !!chestInBag()) && storageDistance() > (W.minDistance ?? 40)
 
   async function placeWorksite(ctx) {
     const item = chestInBag(); if (!item) return false
@@ -255,6 +267,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
   // End of a job: bring the work-site chest's contents to the final chests (as often as the bag needs), then unload the rest.
   async function finalUnload(ctx, sum) {
+    if (scope()) return unload(ctx, sum)                                         // a scoped job never uses (or hauls) the base work-site chest
     for (let i = 0; S.worksite && i < 4; i++) { await haulWorksite(ctx, sum); await unload(ctx, sum) }
     if (S.worksite) sum.worksiteLeft = true
     else await unload(ctx, sum)
@@ -309,6 +322,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   async function replantPending(ctx, sum) {
     for (const e of [...S.pending]) {
       ctx.checkpoint()
+      if (!mine(e)) continue                                         // another scope's spot (the chamber's, or the base's while in the chamber)
       if (now() - (e.at || 0) > 7 * 86400000) { dropPending(e); continue }
       const p = new Vec3(e.x, e.y, e.z)
       const cur = bot.blockAt(p), floor = bot.blockAt(p.offset(0, -1, 0))
@@ -572,7 +586,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     await replantPending(ctx, sum)
     if (cut) {
       sum.trees++; S.stats.trees++; S.stats.logs += cut
-      if (!S.decay.some(e => e.x === tree.trunk.x && e.z === tree.trunk.z)) S.decay.push({ x: tree.trunk.x, y: tree.trunk.y, z: tree.trunk.z, at: now(), visits: 0, lastVisit: 0 })     // leaves decay on their own: come back for the saplings and apples
+      if (!S.decay.some(e => e.x === tree.trunk.x && e.z === tree.trunk.z)) S.decay.push({ x: tree.trunk.x, y: tree.trunk.y, z: tree.trunk.z, at: now(), visits: 0, lastVisit: 0, ...(scope() ? { scope: scope().id } : {}) })     // leaves decay on their own: come back for the saplings and apples
       save()
     }
     return cut
@@ -584,6 +598,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const wait = C.decayWaitMs ?? 120000
     for (const e of [...S.decay]) {
       ctx.checkpoint()
+      if (!mine(e)) continue
       const age = now() - e.at
       if (age > (C.decayGiveUpMs ?? 1500000) || e.visits >= (C.decayVisits ?? 3)) { S.decay = S.decay.filter(x => x !== e); continue }
       if (age < wait || now() - (e.lastVisit || 0) < wait) continue
@@ -732,23 +747,23 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     try {
       if (util.dimOf(bot) !== 'overworld') { if (manual) say('I only chop trees in the overworld.'); return manual ? { status: 'done' } : { status: 'retry', afterMs: 600000 } }
       await safehand.stow()
-      if (!followUp) { S.lastRun = now(); save() }                      // a follow-up visit (leftover pillar, work-site chest, decay drops) does not restart the 45-minute clock
+      if (!followUp && !scope()) { S.lastRun = now(); save() }                      // a follow-up visit (leftover pillar, work-site chest, decay drops) does not restart the 45-minute clock
       const wasUp = !!S.pillar
       await descend(ctx)                                     // an earlier stop may have left us on the pillar
       if (wasUp) { await ctx.sleep(C.fallSettleMs ?? 300); await collectDrops(ctx, bot.entity.position, 5, 8, C.scaffold) }      // the pillar blocks fall as items and need a moment to land
       guard()
       await replantPending(ctx, sum)
       await collectDecayed(ctx, sum)
-      if (farm.has() && !stopFlag) {                                           // lit farm upkeep first: empty lattice spots get a sapling, dark torch spots a torch
+      if (farm.has() && !stopFlag && !scope()) {                                           // lit farm upkeep first: empty lattice spots get a sapling, dark torch spots a torch
         try { await farm.tend(ctx, { quiet: true, sum, harvest: !followUp }) } catch (e) { if (e && (e.name === 'AbortError' || e instanceof Danger)) throw e; log(`farm tend: ${e && e.message}`) }
       }
       if (followUp) { if (!stopFlag) await finalUnload(ctx, sum); return finish(sum, false) }
-      const targets = areas(manual, center, radius).filter(a => !farmOnly || a.farm)
-      if (!targets.length) { if (!farmOnly) askForSite(); return { status: 'done' } }
+      const targets = scope() ? (scope().areas || []) : areas(manual, center, radius).filter(a => !farmOnly || a.farm)
+      if (!targets.length) { if (!farmOnly && !scope()) askForSite(); return { status: 'done' } }
       const cap = count || (manual ? C.maxTreesManual : C.maxTreesIdle)
       // A job far from the final chests and no chest in the bag: ask the crafting module for one (once), and come back when it is done.
       // Walter OK'd temporary chests near the tree farm. If it cannot make one the job goes ahead without (final chests as before).
-      if (W.enabled && W.craft !== false && requestChest && !chestInBag() && !S.worksite && !ctx.state.chestRequested && storageDistance(targets[0].pos) > (W.minDistance ?? 40)) {
+      if (!scope() && W.enabled && W.craft !== false && requestChest && !chestInBag() && !S.worksite && !ctx.state.chestRequested && storageDistance(targets[0].pos) > (W.minDistance ?? 40)) {
         ctx.state.chestRequested = true
         let asked = false
         try { asked = await requestChest() } catch (e) { log(`requestChest: ${e.message}`) }
@@ -770,7 +785,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
         if (area.site && !area.farm && !found.trees.length && !stopFlag) await plantEmptySite(ctx, area, sum)
         for (const tree of found.trees) {
           if (stopFlag || sum.trees >= cap || (wantLogs && sum.logs >= wantLogs)) break
-          if (!manual && isNight()) { stopFlag = true; break }
+          if (!manual && !scope() && isNight()) { stopFlag = true; break }     // a lit chamber underground does not care about the night
           ctx.checkpoint(); guard()
           if (bot.inventory.emptySlotCount() <= C.minFreeSlots) {
             if (useWorksite()) await toWorksite(ctx, sum)                       // far from the final chests: drop it here, haul once at the end
@@ -913,6 +928,8 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
 
   function abort() { stopFlag = true; halt() }
+  // Run fn with `sc` as the scope (see the top); a nested withScope replaces it for its own chain only.
+  function withScope(sc, fn) { return scopeStore.run(sc, fn) }
 
   // ---------- the lit lattice farm (farm.js, layout.js) ----------
   const torches = createTorches({ bot, canSee, log, now })
@@ -933,7 +950,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (S.pillar || S.worksite) return 'followup'
     if (farm.tendDue()) return 'followup'                                     // a lit farm: replant and relight every few minutes of daylight
     const wait = C.decayWaitMs ?? 120000
-    if (S.decay.some(e => now() - e.at >= wait && now() - e.at < (C.decayGiveUpMs ?? 1500000) && now() - (e.lastVisit || 0) >= wait)) return 'followup'
+    if (S.decay.some(e => !e.scope && now() - e.at >= wait && now() - e.at < (C.decayGiveUpMs ?? 1500000) && now() - (e.lastVisit || 0) >= wait)) return 'followup'
     return null
   }
   const due = () => dueKind() !== null
@@ -955,7 +972,8 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     }
   }
 
-  return { run, plantGrove, growGrove, finishRemnant, remnantTree, dueKind, abort, due, snapshot, markSite, forgetSites, descend, replantPending, unload, discover, farm, isRunning: () => running }
+  return { run, plantGrove, growGrove, finishRemnant, remnantTree, dueKind, abort, due, snapshot, markSite, forgetSites, descend, replantPending, unload, discover, farm, isRunning: () => running,
+    withScope, fetch, goto, collectDrops, countWhere }
 }
 module.exports.Danger = Danger
 module.exports.Full = Full
