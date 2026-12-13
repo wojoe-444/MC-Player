@@ -20,6 +20,27 @@ const SOURCES = {
 }
 const SMELT = { iron_ingot: 'raw_iron', gold_ingot: 'raw_gold' }
 
+function getParsedRecipes(mc, name) {
+  const it = mc.itemsByName[name]
+  const rs = it ? mc.recipes[it.id] : null
+  if (!rs || !rs.length) return null
+  const parsed = new Array(rs.length)
+  for (let ri = 0; ri < rs.length; ri++) {
+    const r = rs[ri]
+    const m = {}
+    const add = (id) => {
+      if (id == null || id === -1) return
+      const i = typeof id === 'object' ? (id.id ?? id[0]) : id
+      const n = mc.items[i] && mc.items[i].name
+      if (n) m[n] = (m[n] || 0) + 1
+    }
+    if (r.inShape) for (let row = 0; row < r.inShape.length; row++) for (let col = 0; col < r.inShape[row].length; col++) add(r.inShape[row][col])
+    if (r.ingredients) for (let j = 0; j < r.ingredients.length; j++) add(r.ingredients[j])
+    parsed[ri] = { m, keys: Object.keys(m), out: (r.result && r.result.count) || 1 }
+  }
+  return parsed
+}
+
 module.exports = function pursue(G, S, M, api, log, helpers) {
   const bot = S.bot, { goals } = S, v = S.v
   const st = G.state
@@ -51,25 +72,47 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   }
 
   // the cheapest recipe for an item (fewest distinct ingredients, prefer ones we already hold)
-  function recipeOf(name) {
-    const it = mc.itemsByName[name]; if (!it) return null
-    const rs = mc.recipes[it.id]; if (!rs || !rs.length) return null
-    const need = (r) => { const m = {}; const add = (id) => { if (id == null || id === -1) return; const i = typeof id === 'object' ? (id.id ?? id[0]) : id; const n = mc.items[i] && mc.items[i].name; if (n) m[n] = (m[n] || 0) + 1 }
-      if (r.inShape) for (const row of r.inShape) for (const c of row) add(c); if (r.ingredients) for (const c of r.ingredients) add(c); return m }
-    let best = null
-    for (const r of rs) { const m = need(r); const score = Object.keys(m).reduce((s, k) => s + (cnt(k) ? 0 : 1), 0); if (!best || score < best.score) best = { m, out: (r.result && r.result.count) || 1, score } }
+  function recipeOf(name, countCache) {
+    const rs = getParsedRecipes(mc, name)
+    if (!rs) return null
+    let best = null, bestScore = Infinity
+    for (let i = 0; i < rs.length; i++) {
+      const r = rs[i], keys = r.keys
+      let score = 0
+      for (let j = 0; j < keys.length; j++) {
+        const k = keys[j]
+        let c
+        if (countCache) {
+          c = countCache.get(k)
+          if (c === undefined) { c = cnt(k); countCache.set(k, c) }
+        } else {
+          c = cnt(k)
+        }
+        if (!c) {
+          score++
+          if (score >= bestScore) break
+        }
+      }
+      if (score < bestScore) {
+        best = { m: r.m, out: r.out, score }
+        bestScore = score
+        if (bestScore === 0) break
+      }
+    }
     return best
   }
   // walk the tree: returns the raw materials still missing, as [{name, n}]
-  function missing(name, n, depth = 0, seen = new Set()) {
-    const have = cnt(name); if (have >= n) return []
+  function missing(name, n, depth = 0, seen = new Set(), countCache = new Map()) {
+    let have = countCache.get(name)
+    if (have === undefined) { have = cnt(name); countCache.set(name, have) }
+    if (have >= n) return []
     const short = n - have
-    if (SMELT[name]) return missing(SMELT[name], short, depth + 1, seen)
+    if (SMELT[name]) return missing(SMELT[name], short, depth + 1, seen, countCache)
     if (SOURCES[name] || depth > 6 || seen.has(name)) return [{ name, n: short }]
-    const r = recipeOf(name); if (!r) return [{ name, n: short }]
+    const r = recipeOf(name, countCache); if (!r) return [{ name, n: short }]
     seen = new Set([...seen, name])
     const times = Math.ceil(short / r.out), out = []
-    for (const [k, c] of Object.entries(r.m)) out.push(...missing(k, c * times, depth + 1, seen))
+    for (const [k, c] of Object.entries(r.m)) out.push(...missing(k, c * times, depth + 1, seen, countCache))
     return out
   }
   // craft upward: try the goal, then its intermediates, whenever ingredients are present
@@ -86,17 +129,22 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   }
   const ironUnitsLow = () => (cnt('raw_iron') + cnt('iron_ingot') + cnt('iron_block') * 9) < 32   // the iron step mines while below this
   // can this step get the item at all? a raw source it knows, a smelt of one, or a recipe whose every ingredient it can get (the project graph plans with this, it never asks the step to try)
-  function canSource(name, depth = 0) {
-    if (SOURCES[name] || (SMELT[name] && canSource(SMELT[name], depth + 1))) return true
+  function canSource(name, depth = 0, countCache = new Map()) {
+    if (SOURCES[name] || (SMELT[name] && canSource(SMELT[name], depth + 1, countCache))) return true
     if (depth > 6) return false
-    const r = recipeOf(name); return !!r && Object.keys(r.m).length > 0 && Object.keys(r.m).every(k => canSource(k, depth + 1))
+    const r = recipeOf(name, countCache); return !!r && Object.keys(r.m).length > 0 && Object.keys(r.m).every(k => canSource(k, depth + 1, countCache))
   }
   if (PJ && PJ.bind) PJ.bind({ supports: (item) => canSource(item) })
-  function current() { const pj = PJ ? PJ.pursueGoal() : null; if (pj) return { name: pj[0], n: pj[1], project: true }; for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
+  function current(pj = PJ ? PJ.pursueGoal() : null) { if (pj) return { name: pj[0], n: pj[1], project: true }; for (const g of goalList()) { const [name, n] = Array.isArray(g) ? g : [g, 1]; if (cnt(name) < n && !(st.goalsDone || []).includes(name)) return { name, n } } return null }
 
   // the pickaxe each tool tier needs (SOURCES[..].tool): a goal blocked by tier pursues that pickaxe first
   const TIER_PICK = { 2: 'stone_pickaxe', 3: 'iron_pickaxe', 4: 'diamond_pickaxe' }
-  const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need: () => { const c = current(); return !!c && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && helpers.daylightOk() }, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
+  function need() {
+    // Even shadow projects refresh their graph and record offers on each poll.
+    const pj = PJ ? PJ.pursueGoal() : null
+    return helpers.daylightOk() && S.toolTier('pickaxe') >= 2 && S.count('torch') >= 12 && S.foodPoints() >= 6 && !!current(pj)
+  }
+  const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
   async function work(goal, depth) {
     if (!goal) { why('no goal left to pursue'); return false }
     if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth && !goal.project) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }

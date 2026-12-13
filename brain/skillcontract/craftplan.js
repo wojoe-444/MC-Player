@@ -6,6 +6,8 @@
 
 const MAX_DEPTH = 4          // the same depth S.craft recurses to
 const MAX_NODES = 4000       // search budget; past it the answer is "unknown"
+const COMMON = /^(cobblestone|oak_)/
+const LOG_SUFFIX = /_(log|stem)$/
 
 /**
  * @param {Object} o
@@ -23,53 +25,129 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
   const topRecipes = recipesOf(item) || []
   if (!topRecipes.length) return { ok: false, missing: [{ name: item, count }], needsTable: false, noRecipe: true, nodes: 0 }
 
-  // take(inv, name, n, depth, stack) -> { ok, inv (the ledger after), missing, table, used }. inv is copied on write: a failed branch leaves the caller's ledger alone.
-  // used = how many units of what the bag really holds this attempt spends: of two equally short attempts the one that uses what is in the bag is the one worth reporting.
-  const COMMON = /^(cobblestone|oak_)/
-  function take(inv, name, n, depth, stack) {
-    if (over) return { ok: true, inv, missing: [], table: false, used: 0 }
-    if (++nodes > MAX_NODES) { over = true; return { ok: true, inv, missing: [], table: false, used: 0 } }
-    const hold = inv[name] || 0
-    if (hold >= n) return { ok: true, inv: { ...inv, [name]: hold - n }, missing: [], table: false, used: n }
-    const short = n - hold
-    const base = { ...inv, [name]: 0 }
-    // an item already being made higher up (iron_ingot <- iron_block <- 9 iron_ingot) is a loop, not a source: it counts as short, and the attempt that needs it is the worst one
-    if (stack.has(name)) return { ok: false, inv, missing: [{ name, count: short, loop: true }], table: false, used: hold }
-    const rs = depth >= MAX_DEPTH ? [] : (recipesOf(name) || []).filter(r => allowTable || !r.requiresTable)
-    if (!rs.length) return { ok: false, inv, missing: [{ name, count: short }], table: false, used: hold }
-    let best = null
-    for (const r of rs) {
-      const per = Math.max(1, r.result && r.result.count || 1), times = Math.ceil(short / per)
-      let cur = base, miss = [], needTable = !!r.requiresTable, ok = true, used = hold
-      stack.add(name)
-      for (const ing of r.ingredients) {
-        const sub = take(cur, ing.name, ing.count * times, depth + 1, stack)
-        cur = sub.inv; used += sub.used
-        if (!sub.ok) { ok = false; miss = miss.concat(sub.missing) }
-        if (sub.table) needTable = true
-      }
-      stack.delete(name)
-      if (miss.some(m => m.loop && m.name === name)) continue            // this way needs the item itself: not a way to make it
-      if (ok) { cur = { ...cur, [name]: (cur[name] || 0) + times * per - short }; return { ok: true, inv: cur, missing: [], table: needTable, used } }
-      const total = miss.reduce((x, m) => x + m.count, 0), common = miss.some(m => COMMON.test(m.name)) ? 1 : 0
-      if (!best || total < best.total || (total === best.total && (used > best.used || (used === best.used && common > best.common)))) best = { total, miss, table: needTable, used, common }
+  // Mutable inventory ledger with lightweight undo log + state-version tracking:
+  // a failed branch rolls inv AND stateId back to the exact entry state without copying the full bag object.
+  const inv = Object.assign(Object.create(null), have)
+  const uKey = [], uVal = [], uState = []
+  let uLen = 0, stateId = 0, nextStateId = 0
+  const setInv = (k, v) => {
+    const prev = inv[k]
+    if (prev === v || (!prev && !v)) return
+    uKey[uLen] = k; uVal[uLen] = prev; uState[uLen] = stateId; uLen++
+    inv[k] = v
+    stateId = ++nextStateId
+  }
+  const rollback = (mark) => {
+    while (uLen > mark) {
+      uLen--
+      inv[uKey[uLen]] = uVal[uLen]
+      stateId = uState[uLen]
     }
-    // every way to make it needs the thing itself (a compress/decompress loop), or there was none: then the item is the raw material that is short
-    if (!best) return { ok: false, inv, missing: [{ name, count: short }], table: false, used: hold }
-    return { ok: false, inv, missing: best.miss, table: best.table, used: best.used }
   }
 
-  const stack = new Set()
-  let res = take({ ...have }, item, count, 0, stack)
+  // Per-call filtered recipe list cache and path-specific failed-subgoal memo (scoped to this planCraft call only).
+  const recCache = new Map()
+  const getRecipes = (name) => {
+    let rs = recCache.get(name)
+    if (rs !== undefined) return rs
+    const raw = recipesOf(name) || []
+    rs = allowTable ? raw : raw.filter(r => !r.requiresTable)
+    recCache.set(name, rs)
+    return rs
+  }
+  const failMemo = new Map()
+
+  // take(name, n, depth, stack) -> { ok, missing, table, used }.
+  // On ok: true, `inv` holds the updated ledger. On ok: false, `inv` is rolled back to its entry state.
+  // used = how many units of what the bag really holds this attempt spends: of two equally short attempts the one that uses what is in the bag is the one worth reporting.
+  function take(name, n, depth, stack) {
+    if (over) return { ok: true, missing: [], table: false, used: 0 }
+    if (++nodes > MAX_NODES) { over = true; return { ok: true, missing: [], table: false, used: 0 } }
+    const hold = inv[name] || 0
+    if (hold >= n) {
+      setInv(name, hold - n)
+      return { ok: true, missing: [], table: false, used: n }
+    }
+    const short = n - hold
+    // an item already being made higher up (iron_ingot <- iron_block <- 9 iron_ingot) is a loop, not a source: it counts as short, and the attempt that needs it is the worst one
+    if (stack.has(name)) return { ok: false, missing: [{ name, count: short, loop: true }], table: false, used: hold }
+    const rs = depth >= MAX_DEPTH ? [] : getRecipes(name)
+    if (!rs.length) return { ok: false, missing: [{ name, count: short }], table: false, used: hold }
+
+    // A path that did not encounter a loop can still loop under a different ancestor.
+    const mKey = JSON.stringify([stateId, depth, n, name, ...stack.keys()])
+    const cached = failMemo.get(mKey)
+    if (cached && nodes + cached.cost <= MAX_NODES) {
+      nodes += cached.cost // keep the same fail-open boundary as a full traversal
+      return cached.out
+    }
+    const startNodes = nodes
+
+    const entryMark = uLen
+    if (hold > 0) setInv(name, 0)
+    const baseMark = uLen
+    let best = null
+    stack.add(name)
+    for (let ri = 0; ri < rs.length; ri++) {
+      const r = rs[ri]
+      const per = Math.max(1, r.result && r.result.count || 1), times = Math.ceil(short / per)
+      const ings = r.ingredients
+      const miss = []
+      let needTable = !!r.requiresTable, ok = true, used = hold, selfLoop = false
+      for (let ii = 0; ii < ings.length; ii++) {
+        const ing = ings[ii]
+        const sub = take(ing.name, ing.count * times, depth + 1, stack)
+        used += sub.used
+        if (!sub.ok) {
+          ok = false
+          const sm = sub.missing
+          for (let j = 0; j < sm.length; j++) {
+            const m = sm[j]
+            if (m.loop && m.name === name) selfLoop = true
+            miss.push(m)
+          }
+        }
+        if (sub.table) needTable = true
+      }
+      if (selfLoop) { rollback(baseMark); continue }            // this way needs the item itself: not a way to make it
+      if (ok) {
+        stack.delete(name)
+        const leftover = times * per - short
+        if (leftover > 0) setInv(name, (inv[name] || 0) + leftover)
+        return { ok: true, missing: [], table: needTable, used }
+      }
+      rollback(baseMark)
+      let total = 0, common = 0
+      for (let j = 0; j < miss.length; j++) {
+        total += miss[j].count
+        if (!common && COMMON.test(miss[j].name)) common = 1
+      }
+      if (!best || total < best.total || (total === best.total && (used > best.used || (used === best.used && common > best.common)))) best = { total, miss, table: needTable, used, common }
+    }
+    stack.delete(name)
+    rollback(entryMark)
+    // every way to make it needs the thing itself (a compress/decompress loop), or there was none: then the item is the raw material that is short
+    const out = !best
+      ? { ok: false, missing: [{ name, count: short }], table: false, used: hold }
+      : { ok: false, missing: best.miss, table: best.table, used: best.used }
+    if (!over) failMemo.set(mKey, { out, cost: nodes - startNodes })
+    return out
+  }
+
+  let res = take(item, count, 0, new Set())
   let needsTable = !!res.table
   // a recipe that needs a table, and no table at hand: the table is one more thing to make (4 planks); the plan asks for it once
   if (res.ok && needsTable && !tableOk) {
-    const t = take(res.inv, 'crafting_table', 1, 1, new Set())
-    if (!t.ok) res = { ok: false, inv: res.inv, missing: t.missing, table: true }
+    const t = take('crafting_table', 1, 1, new Set())
+    if (!t.ok) res = { ok: false, missing: t.missing, table: true }
   }
   if (!res.ok && !over) {
     const merged = {}
-    for (const m of res.missing) { const nm = !(have[m.name] > 0) && /_(log|stem)$/.test(m.name) ? 'log' : m.name; merged[nm] = (merged[nm] || 0) + m.count }
+    for (let i = 0; i < res.missing.length; i++) {
+      const m = res.missing[i]
+      const nm = !(have[m.name] > 0) && LOG_SUFFIX.test(m.name) ? 'log' : m.name
+      merged[nm] = (merged[nm] || 0) + m.count
+    }
     return { ok: false, missing: Object.entries(merged).map(([name, c]) => ({ name, count: c })), needsTable, nodes }
   }
   return { ok: true, unknown: over || undefined, missing: [], needsTable, nodes }

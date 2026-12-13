@@ -59,13 +59,21 @@ module.exports = function makeRetries(G, S, api, log, deps = {}) {
     if (deps.terrain) return deps.terrain()
     if (typeof bot.blockAt !== 'function' || !p) return null
     const bx = Math.floor(p.x), by = Math.floor(p.y), bz = Math.floor(p.z)
+    const defAt = S.sightDefReader?.()
     let h = 5381, miss = 0, n = 0
     for (let dy = -1; dy <= 1; dy++) for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
-      let b = null; try { b = bot.blockAt(S.v(bx + dx, by + dy, bz + dz)) } catch { b = null }
+      const pos = S.v(bx + dx, by + dy, bz + dz)
+      let b = null, target = null
+      try {
+        // Keep all sight rays. Only non-log cells can avoid constructing a full Block.
+        const def = defAt && defAt(pos.x, pos.y, pos.z)
+        if (def && !LOG_RE.test(def.name)) { b = def; target = pos }
+        else target = b = bot.blockAt(pos)
+      } catch { b = null }
       if (!b) miss++
       n++
       // Hidden cells must not influence the decision to retry.
-      const name = b && S.canSee && S.canSee(b) ? b.name : '?'
+      const name = b && S.canSee && S.canSee(target) ? b.name : '?'
       if (LOG_RE.test(name)) {
         // Reuse this sight check. A name-only observation has no site identity.
         const q = b.position
