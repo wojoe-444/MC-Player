@@ -152,7 +152,10 @@ module.exports = function plan(G, S, M, api, log) {
             } finally { riding = false }
           }
         }
-      } catch (e) { log('PLAN', 'shaft-first go-to: ' + e.message) }
+      } catch (e) {
+        if (e?.name === 'AbortError' || e?.name === 'StepTimeout' || e?.name === 'Interrupt' || S.isAbort?.(e)) throw e
+        log('PLAN', 'shaft-first go-to: ' + e.message)
+      }
       return innerGoto(goal, o)
     }
     S._gotoNoShaft = innerGoto
