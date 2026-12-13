@@ -44,6 +44,7 @@ const { runScenario } = require('./lib/runner')
 const { scenarios, forOrder } = require('./scenarios')
 const Cu = require('./curriculum')
 const Settlement = require('./lib/settlement')
+const C1 = require('./lib/c1-chamber')
 const campaignScenarios = [...scenarios, Settlement.scenario]
 
 const REPO = path.resolve(__dirname, '..', '..')
@@ -60,11 +61,13 @@ const VERSION = crypto.createHash('sha1').update(['../bench/offline-preload.js',
 
 // Without --suite or --scenarios the answer is the original five (the very same array). Challenges (tools/offline/curriculum.js, issue #447) come only by --suite curriculum[:N] or by name.
 // A list with a challenge carries its own version (Cu.versionFor); the bed's VERSION above is untouched, so every cached default suite and run key stays valid.
+// The stocked C1 fixtures (lib/c1-chamber.js, issue #729) come only by name, and a list with one carries that file in its version too (C1.versionFor).
 function pickScenarios() {
   if (opt('for-order')) return forOrder(opt('for-order'))
-  return Cu.select({ suite: opt('suite', ''), names: opt('scenarios', '').split(',').filter(Boolean), level: Number(opt('level', 0)) })
+  const names = opt('scenarios', '').split(',').filter(Boolean), sel = (n) => Cu.select({ suite: opt('suite', ''), names: n, level: Number(opt('level', 0)) })
+  return C1.select(names, sel)
 }
-const versionOf = (list) => Cu.versionFor(list, VERSION)
+const versionOf = (list) => C1.versionFor(list, Cu.versionFor(list, VERSION))
 
 // the list is checked against the worlds first, so a refusal (a challenge on the held-out set or on hills) happens before anything is logged or run
 function pickWorlds(list = []) {
@@ -72,6 +75,7 @@ function pickWorlds(list = []) {
   if (set === 'acceptance' && list.some(Cu.isChallenge)) throw new Error('curriculum challenges never run on the held-out acceptance set')
   const worlds = Wd.select({ set, ids: opt('world', '').split(',').filter(Boolean), limit: Number(opt('limit', 0)), allowAcceptance: flag('allow-acceptance') })
   Cu.checkWorlds(list, worlds)
+  C1.checkWorlds(list, worlds)
   if (set === 'acceptance') St.noteAcceptanceUse(bedDir, { cmd, args: argv.slice(1).join(' ').slice(0, 300), worlds: worlds.length })
   return worlds
 }

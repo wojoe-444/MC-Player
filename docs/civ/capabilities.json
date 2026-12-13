@@ -1,0 +1,58 @@
+{
+ "_note": "CIV capability registry (issue #728, roadmap #725). Validated by tools/civ/registry.js and test/civ.registry.test.js; rules in docs/civ/DOCTRINE.md. Statuses record proof, never stock.",
+ "handoff": [
+  "Start at C1: a human-provided underground room with beds and surface access. Both bots share one strategy and divide labour by demand.",
+  "CIV-01 and CIV-02 are an offline foundation only: no live behaviour changed, nothing certified.",
+  "The C1 fixture (tools/offline/lib/c1-chamber.js) plans and simulates offline; it has never been built on a server or played.",
+  "Next: CIV-03 (shadow rewards) and CIV-04 (shared-server offline players) can use the C1 fixture; run it with `bed.js run --scenarios c1-chamber` once the bed is free."
+ ],
+ "nonGoals": [
+  "Wilderness bootstrap and whimsy changes (deferred by the roadmap; the bot's free time stays its own).",
+  "Fighting the dragon (the human does).",
+  "Rewarding hoarding or supplied inputs; inferring live stock from any flag or status here.",
+  "Automatic deployment, schedules or guard changes.",
+  "Unrelated optimisations found along the way (note them, defer them)."
+ ],
+ "capabilities": [
+  {
+   "id": "civ-01", "issue": 728, "title": "Capability registry and development doctrine", "status": "provisional",
+   "unlocks": ["civ-02", "civ-03"],
+   "assumptions": ["The registry is maintained by hand in pull requests; nothing reads it during play."],
+   "evidence": [{ "kind": "unit", "ref": "test/civ.registry.test.js", "at": "2026-12-13", "result": "pass", "summary": "validator rejects certification and demonstration without played evidence, stock fields, unknown unlocks" }],
+   "remaining": ["Used by at least one later CIV pull request to record played evidence."]
+  },
+  {
+   "id": "civ-02", "issue": 729, "title": "Reusable C1 chamber and stocked experiment fixtures", "status": "provisional",
+   "requires": ["civ-01"], "unlocks": ["civ-03", "civ-04", "civ-10", "civ-11", "civ-13"],
+   "assumptions": [
+    "The chests hold the declared stock when the bot starts (only end-of-run probes are read; no start-of-run content probe).",
+    "`data merge block ... {Items:[]}` empties a chest before a rebuild, so a reset never spills old stock (unverified on a server).",
+    "`execute if items block ... container.*` answers 'Test passed, count: N' on the 1.21.6 server (unverified on a server)."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/civ.c1-chamber.test.js", "at": "2026-12-13", "result": "pass", "summary": "plans through lib/fixture.js; stage simulated; starting bag and chest stock kept apart; retrieval needs chest loss and bag gain; unobserved probes never count" },
+    { "kind": "simulation", "ref": "tools/offline/curriculum.js simulate()", "at": "2026-12-13", "result": "pass", "summary": "ladders reach the surface with backing, beds, chests and stock slots where planned; rebuild is a reset" }
+   ],
+   "remaining": [
+    "Build the stage on the offline bed server and confirm the block counts and chest contents (Fx.verify plus a start-of-run stock probe).",
+    "One played run where the bot retrieves stock and carries it out, judged by the end probes."
+   ]
+  },
+  { "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "planned", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"] },
+  { "id": "civ-04", "issue": 731, "title": "Qualify shared-server offline test players", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-24"] },
+  { "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"] },
+  { "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23"] },
+  { "id": "civ-12", "issue": 732, "title": "Automate charcoal production and collection", "status": "planned", "unlocks": [] },
+  { "id": "civ-13", "issue": 733, "title": "Shared warehouse and demand-based restocking", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23", "civ-24"] },
+  { "id": "civ-14", "issue": 734, "title": "Expand underground rooms and corridors", "status": "planned", "unlocks": [] },
+  { "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "planned", "unlocks": [] },
+  { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
+  { "id": "civ-22", "issue": 737, "title": "Manufacture bulk building materials", "status": "planned", "unlocks": [] },
+  { "id": "civ-23", "issue": 738, "title": "Provision expeditions and replace lost kits", "status": "planned", "unlocks": ["civ-32"] },
+  { "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "planned", "unlocks": [] },
+  { "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "planned", "unlocks": [] },
+  { "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "planned", "unlocks": ["civ-32"] },
+  { "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "planned", "unlocks": ["civ-33"] },
+  { "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "planned", "unlocks": [] }
+ ]
+}
