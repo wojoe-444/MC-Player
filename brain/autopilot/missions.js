@@ -420,7 +420,10 @@ module.exports = function makeMissions(G, S, api, log, deps = {}) {
       else finish(root, 'abandoned', `prerequisite "${c.title}" is impossible: ${why}`)
       return
     }
-    if (t - lastSave > SAVE_EVERY || !ok) save(true)                         // a good run saves at most every 30 s; a failed one at once
+    // recordShipment saves the stage before this step is charged. Persist the
+    // matching run and progress too, so a restart cannot refund the work.
+    const shipmentRun = c.trip && (stepId === 'iron' || stepId === 'iron-smelt')
+    if (shipmentRun || t - lastSave > SAVE_EVERY || !ok) save(true)
   }
 
   // death: the items are gone and the resume point is stale; survival comes first, so a second death on one mission ends it

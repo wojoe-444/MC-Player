@@ -10,14 +10,16 @@ const Item = require('prismarine-item')(version)
 const windows = require('prismarine-windows')(version)
 const stone = 'stone_pickaxe'
 
-function rig(t, { mission = false, picks = [2, 2], cobble = 12, sticks = 6, logs = 16 } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-prep-'))
-  const registryPath = process.env.BOT_REGISTRY
-  process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
-  t.after(() => {
-    if (registryPath === undefined) delete process.env.BOT_REGISTRY
-    else process.env.BOT_REGISTRY = registryPath
-  })
+function rig(t, { mission = false, reload, budget, picks = [2, 2], cobble = 12, sticks = 6, logs = 16 } = {}) {
+  const dir = reload?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'pick-prep-'))
+  if (!reload) {
+    const registryPath = process.env.BOT_REGISTRY
+    process.env.BOT_REGISTRY = path.join(dir, 'registry.json')
+    t.after(() => {
+      if (registryPath === undefined) delete process.env.BOT_REGISTRY
+      else process.env.BOT_REGISTRY = registryPath
+    })
+  }
   const bot = Object.assign(new EventEmitter(), {
     version, registry, clickWindow() {}, equip() {}, unequip() {}, username: 'Synthetic', _placed: { v: 1 },
     health: 20, food: 20, time: { day: 3, timeOfDay: 5000 }, game: { dimension: 'overworld' },
@@ -35,31 +37,43 @@ function rig(t, { mission = false, picks = [2, 2], cobble = 12, sticks = 6, logs
     assert.ok(slot >= 9 && slot < 45)
     bot.inventory.updateSlot(slot, it)
   }
-  for (const n of picks) add(stone, 1, n)
-  add('crafting_table'); add('cobblestone', cobble); add('stick', sticks)
-  add('stone_axe'); add('stone_sword'); add('stone_shovel'); add('oak_log', logs); add('bread', 16); add('torch', 48); add('ladder', 12); add('furnace'); add('coal', 20)
-  let now = Date.now()
-  const api = { statePath: f => path.join(dir, f), now: () => now, profile: { get: () => ({ role: 'hillclimber', steps: null }) }, log() {} }
+  if (reload) {
+    for (const [slot, type, count, wear] of reload.items) {
+      const item = new Item(type, count)
+      if (wear != null) item.durabilityUsed = wear
+      bot.inventory.updateSlot(slot, item)
+    }
+    bot.entity.position = new Vec3(...reload.position)
+    bot.food = reload.food
+    bot.time = { ...reload.time }
+  } else {
+    for (const n of picks) add(stone, 1, n)
+    add('crafting_table'); add('cobblestone', cobble); add('stick', sticks)
+    add('stone_axe'); add('stone_sword'); add('stone_shovel'); add('oak_log', logs); add('bread', 16); add('torch', 48); add('ladder', 12); add('furnace'); add('coal', 20)
+  }
+  let now = reload?.now ?? Date.now()
+  const api = { pid: reload ? 102 : 101, statePath: f => path.join(dir, f), now: () => now, profile: { get: () => ({ role: 'hillclimber', steps: null }) }, log() {} }
   const S = require('../brain/autopilot/skills')({ bot, api, log() {} })
   clearInterval(bot._resyncTimer); clearInterval(bot._hotbarTimer)
   const M = require('../brain/autopilot/mining')(S, api, () => {})
   const G = require('../brain/autopilot/goals')(S, M, api, (tag, msg) => { if (tag === 'GOAL_ERR') throw Error(msg) })
-  t.after(() => { G.dispose(); fs.rmSync(dir, { recursive: true, force: true }) })
+  t.after(() => { G.dispose(); if (!reload) fs.rmSync(dir, { recursive: true, force: true }) })
   G.cool.storage = G.cool.seeds = Infinity // unrelated base chores already attempted
-  G.state.home = [0, 64, 0]
-  G.state.mine = { ladder: true, entry: [0, 65, 0], bottom: [0, 40, 0] }
+  if (!reload) G.state.home = [0, 64, 0]
+  if (!reload) G.state.mine = { ladder: true, entry: [0, 65, 0], bottom: [0, 40, 0] }
   // Keep the shared sleep marker in this rig's temporary state, including timer writes.
   const join = path.join
   const paths = t.mock.method(path, 'join', (...parts) =>
     parts.at(-1) === 'bots-sleep.json' ? join(dir, 'bots-sleep.json') : join(...parts))
   try { require('../brain/autopilot/plan')(G, S, M, api, () => {}) } finally { paths.mock.restore() }
   const kit = G.steps.find(s => s.id === 'tool-kit')
-  if (mission) {
+  if (reload) G.mission.init()
+  else if (mission) {
     G.mission.optIn(true); now += 3000
     assert.ok(G.mission.enabled())
-    assert.ok(G.mission.begin('iron-expedition').ok)
+    assert.ok(G.mission.begin('iron-expedition', { budget }).ok)
   }
-  return { S, G, M, kit, add, clock: api.now, advance: ms => { now += ms } }
+  return { S, G, M, kit, add, dir, clock: api.now, advance: ms => { now += ms } }
 }
 
 for (const mission of [false, true]) test('worn pair before iron, mission=' + mission, async t => {
@@ -388,13 +402,13 @@ test('mixed kit keeps the last two sticks for an iron pick', async t => {
   assert.equal(G.fails['tool-kit'], undefined)
 })
 
-async function delivery(t, { material, missingOutput = false, cycles }) {
-  const r = rig(t, { mission: true, picks: cycles ? [110, 90] : [], cobble: cycles ? 12 : 3, logs: cycles?.logs })
+async function delivery(t, { material, missingOutput = false, cycles, reload }) {
+  const r = rig(t, { mission: true, reload, budget: cycles?.budget, picks: cycles ? [110, 90] : [], cobble: cycles ? 12 : 3, logs: cycles?.logs })
   const { S, M, G, add, clock } = r
   const { bot } = S
   const night = cycles?.night
   // Start shortly before dusk. Only successful sleep skips game time.
-  let ticks = 3 * 24000 + 11300
+  let ticks = reload?.ticks ?? 3 * 24000 + 11300
   function advance(ms) {
     r.advance(ms)
     if (!night) return
@@ -405,9 +419,12 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
   if (material) add(material + '_pickaxe')
   if (cycles) {
     S.canSee = () => true
-    S.items().find(i => i.name === 'bread').count = 4
-    S.items().find(i => i.name === 'coal').count = cycles.coal
-    if (cycles.shield) bot.inventory.updateSlot(45, new Item(registry.itemsByName.shield.id, 1))
+    if (!reload) {
+      S.items().find(i => i.name === 'bread').count = 4
+      S.items().find(i => i.name === 'coal').count = cycles.coal
+      if (cycles.baseline) add('raw_iron', cycles.baseline)
+      if (cycles.shield) bot.inventory.updateSlot(45, new Item(registry.itemsByName.shield.id, 1))
+    }
     bot.consume = async () => {
       assert.equal(bot.heldItem.name, 'bread')
       consume(bot.heldItem.type, null, 1)
@@ -428,11 +445,11 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
   const travel = S.goto
   const costs = simulateCrafts({ ...r, advance })
   const home = new Vec3(0.5, 64, 0.5)
-  bot.entity.position = home
+  if (!reload) bot.entity.position = home
   bot.entity.onGround = true
   bot.entities = {}
   bot.world = { getBlockStateId: () => null }
-  if (night) G.state.mine.entry[0] = G.state.mine.bottom[0] = 9
+  if (night && !reload) G.state.mine.entry[0] = G.state.mine.bottom[0] = 9
   const shaft = { ...G.state.mine, id: 'fixture', wall: [1, 0] }
   const foot = new Vec3(...shaft.bottom)
   if (cycles?.chest) {
@@ -495,7 +512,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
   if (cycles) ores.push(foot.offset(0, 1, 1))
   const seam = cycles?.seam && foot.offset(-1, 0, 0)
   if (seam) costs.coalTargets = 0
-  let mined = 0
+  let mined = reload?.mined ?? 0
   S.block = p => {
     if (p.y >= 60) return bot.blockAt(p)
     const name = seam && seam.equals(p) ? 'coal_ore' : p.equals(foot) ? 'ladder' : ores.slice(mined).some(q => p.equals(q)) ? 'iron_ore' : 'stone'
@@ -532,6 +549,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     if (!item.count) bot.inventory.updateSlot(item.slot, null)
   }
   let output, fuel
+  const inputs = []
   bot.openFurnace = async () => ({
     inputItem() {}, fuelItem: () => fuel, outputItem: () => output, close() {},
     putFuel(id, meta, n) {
@@ -540,7 +558,8 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     },
     takeFuel() { add(fuel.name, fuel.count); fuel = null },
     putInput(id, meta, n) {
-      consume(id, meta, n)
+      inputs.push(n)
+      if (!cycles?.missingDebit) consume(id, meta, n)
       fuel.count -= Math.ceil(n / (fuel.name === 'coal' ? 8 : 1.5))
       assert.ok(fuel.count >= 0)
       if (!fuel.count) fuel = null
@@ -553,9 +572,10 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     }
   })
   const trip = G.ironRoute.trip()
+  const resumed = reload && G.mission.status()
   if (night) {
-    G.state.shelterDoor = [3, 64, 0]
-    G.state.lightAt = G.state.shelterPauseUntil = clock() + 3600000
+    if (!reload) G.state.shelterDoor = [3, 64, 0]
+    if (!reload) G.state.lightAt = G.state.shelterPauseUntil = clock() + 3600000
     const walk = S.goto
     M.LD.up = async () => { bot.entity.position = home.offset(9, 0, 0); return true }
     costs.walksHome = []
@@ -610,7 +630,7 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
       assert.equal(G.lastStep, 'iron-smelt')
       assert.equal(trip.delivered - before, 2)
       assert.equal(trip.cargo, 0)
-      assert.equal(S.count('raw_iron'), 0)
+      assert.equal(S.count('raw_iron'), cycles.baseline || 0)
       const prior = (G.state.dayStats || []).reduce((n, day) => n + (day.ingots || 0), 0)
       assert.equal(prior + G.state.dayStat.ingots, trip.delivered)
       mined = 0
@@ -618,8 +638,83 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     }
     advance(16000)
   }
-  return { steps, trip, S, costs, G }
+  const snapshot = () => ({
+    dir: r.dir, now: clock(), ticks, mined, food: bot.food, time: { ...bot.time },
+    position: bot.entity.position.toArray(),
+    items: bot.inventory.slots.flatMap((it, slot) => it ? [[slot, it.type, it.count, it.durabilityUsed]] : [])
+  })
+  return { steps, trip, S, costs, G, snapshot, resumed, inputs }
 }
+
+// Recreate the bot and all picker state from a new server inventory and the
+// two real checkpoint files. Each case starts in its own temporary directory.
+async function stopLoaded(t, night, turns, budget) {
+  const cycles = { night, logs: 6, coal: 8, shield: true, baseline: 1, turns, budget }
+  const first = await delivery(t, { cycles })
+  const before = first.G.mission.status().active
+  assert.deepEqual(first.steps, ['wood-stock', 'iron', 'night-home'].slice(0, turns))
+  assert.deepEqual(first.inputs, [])
+  assert.equal(first.S.count('raw_iron'), 3)
+  assert.deepEqual([before.trip.baseline, before.trip.cargo, before.trip.delivered], [1, 2, 0])
+  assert.equal(before.spent.runs, 1)
+  const reload = first.snapshot()
+  first.G.dispose()
+  return { cycles, before, reload }
+}
+
+for (const [stage, night, turns] of [['return', 'blocked', 2], ['overnight', 'blocked', 3], ['pre-smelt', null, 2]]) {
+  test('restart iron ' + stage, async t => {
+    const { cycles, before, reload } = await stopLoaded(t, night, turns)
+    const returning = stage === 'return'
+    assert.equal(before.trip.stage, returning ? 'return' : 'deliver')
+    const steps = returning ? ['night-home', 'iron-smelt'] : ['iron-smelt']
+    const next = await delivery(t, { cycles: { ...cycles, turns: steps.length }, reload })
+    const { resumed, G, S, costs, trip } = next
+    assert.equal(resumed.revalidation.restart, true)
+    assert.equal(resumed.counters.resumed, 1)
+    assert.equal(resumed.counters.started, 0)
+    assert.equal(resumed.active.id, before.id)
+    assert.deepEqual(resumed.active.trip, before.trip)
+    assert.deepEqual(resumed.active.spent, { ...before.spent, interrupts: before.spent.interrupts + 1 })
+    assert.deepEqual(next.steps, steps)
+    assert.equal(costs.walks, 0)
+    assert.deepEqual(costs.walksHome || [], returning ? [[4, false, false], [0, false, false]] : [])
+    assert.deepEqual(next.inputs, [2])
+    assert.deepEqual([trip.stage, trip.cargo, trip.delivered], ['prepare', 0, 2])
+    assert.deepEqual([S.count('raw_iron'), S.count('iron_ingot')], [1, 2])
+    const saved = JSON.parse(fs.readFileSync(G.mission.status().file)).missions.find(m => m.id === before.id)
+    assert.equal(saved.spent.runs, 2)
+    assert.deepEqual(saved.trip, trip)
+  })
+}
+
+test('restart iron cannot refund the final allowed run before smelting', async t => {
+  const { reload, before } = await stopLoaded(t, null, 2, { runs: 1 })
+  const { G } = rig(t, { reload })
+  const status = G.mission.status()
+  assert.equal(status.active, null)
+  assert.ok(status.revalidation.discarded.some(d => d.id === before.id && d.why === 'run budget used up'))
+})
+
+test('restart iron leaves baseline alone when the new cargo is gone', async t => {
+  const { cycles, reload } = await stopLoaded(t, null, 2)
+  reload.items.find(([, type]) => type === registry.itemsByName.raw_iron.id)[2] = 1
+  const next = await delivery(t, { cycles: { ...cycles, turns: 1 }, reload })
+  assert.deepEqual(next.steps, ['iron-smelt'])
+  assert.deepEqual(next.inputs, [])
+  assert.deepEqual([next.trip.stage, next.trip.cargo, next.trip.delivered], ['prepare', 0, 0])
+  assert.equal(next.S.count('raw_iron'), 1)
+})
+
+for (const missingDebit of [true, false]) test('restart iron requires ' + (missingDebit ? 'raw debit' : 'ingot receipt'), async t => {
+  const { cycles, reload } = await stopLoaded(t, null, 2)
+  const next = await delivery(t, { cycles: { ...cycles, turns: 1, missingDebit }, missingOutput: !missingDebit, reload })
+  assert.deepEqual(next.steps, ['iron-smelt'])
+  assert.deepEqual(next.inputs, [2])
+  assert.deepEqual([next.S.count('raw_iron'), next.S.count('iron_ingot')], missingDebit ? [3, 2] : [1, 0])
+  assert.equal(next.trip.delivered, 0)
+  assert.equal(next.G.state.dayStat?.ingots || 0, 0)
+})
 
 function overnight(t, night, turns) {
   return delivery(t, { cycles: { night, logs: 6, coal: 8, shield: true, turns } })
