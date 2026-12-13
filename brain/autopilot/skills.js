@@ -759,12 +759,15 @@ module.exports = function makeSkills({ bot, api, log }) {
         try { decision = choice.choose(S, logs, want, remaining, digRefusal) } catch { /* no reliable comparison */ }
         if (decision) start = decision.best.start
       }
-      const tree = []
+      // The ground pass takes 40 logs, but the remnant engine can follow
+      // the whole group. Bound protection discovery at its 400-log limit.
+      const group = []
       const seen = new Set([key(start.position)]), q = [start.position]
       const defAt = los.fastDefReader(bot)
-      while (q.length && tree.length < 40) {
-        const p = q.shift(); const b = S.block(p)
-        if (b && LOG_RE.test(b.name)) tree.push(b)
+      for (let i = 0; i < q.length && i < 400; i++) {
+        const p = q[i], b = S.block(p)
+        if (!b || !LOG_RE.test(b.name)) continue
+        group.push(b)
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
           const nx = p.x + dx, ny = p.y + dy, nz = p.z + dz, k = `${nx},${ny},${nz}`
           if (seen.has(k)) continue
@@ -773,14 +776,14 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (nb && LOG_RE.test(nb.name)) q.push(v(nx, ny, nz))
         }
       }
-      tree.sort((a, b) => a.position.y - b.position.y)
-      // The remnant finisher follows connected logs too. Leave a protected
-      // group intact, even when only its unprotected canopy was visible.
-      if (tree.some(restricted)) {
-        for (const b of tree) protectedLogs.add(key(b.position))
-        onProtected?.(tree)
+      // Refuse incomplete groups too (overflow or a stale block read).
+      if (group.length !== q.length || group.some(restricted)) {
+        protectedLogs.add(key(start.position))
+        for (const b of group) protectedLogs.add(key(b.position))
+        onProtected?.(group)
         continue
       }
+      const tree = group.slice(0, 40).sort((a, b) => a.position.y - b.position.y)
       const probe = tally.starts === 1 && S.woodProbe?.selection(logs, start, decision)
       const before = decision && { logs: S.logs(), at: now() }
       // Only batch drops for short straight trunks on level, open ground.
