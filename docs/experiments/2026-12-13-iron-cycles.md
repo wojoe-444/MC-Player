@@ -115,3 +115,35 @@ The serial offline tests use the picker, surface scan, group protections,
 chopper, mine decisions and delivery code. Sight, movement, block removal,
 drop collection, inventory transactions and time are simulated. Lighting
 is on cooldown. These counts give no live timing or pathfinding estimate.
+
+## Loaded return across dusk
+
+The ordinary iron mission started on day 3 at tick 11300 with six logs,
+eight coal, a shield and an established shaft nine blocks from the bed.
+The replay advances game time by one tick per 50 simulated milliseconds,
+including 16 seconds between picker turns. Sleep skips to the next day.
+Lighting and shelter construction are on cooldown. The picker, doorway
+approach logic, night-home loop, shipment and furnace receipt checks run
+against simulated movement, bed events, ore, inventory and furnace I/O.
+
+On #717 the normal return crossed dusk at tick 12820 and delivered two
+ingots on turn 4 after sleep. Blocking just the first loaded walk left
+the mission in return even after the separate shelter walk succeeded.
+Four home waits passed before iron became eligible at tick 1940. It
+spent turn 8 confirming arrival without walking. Turn 9 smelted the pair.
+
+After successful sleep, night-home can now record arrival for the same
+loaded return at the same home, with grounded feet, sufficient raw iron,
+the original owner and time left. No credit is issued there. The regular
+picker smelted on turn 4 in both runs and waited at home on turns 5 and 6.
+Morning hunger took priority, moving the smelt to turn 5. The failed
+iron walk still counted. Denied sleep, waking in darkness, cancellation,
+owner change, mission abort, deadline expiry, displacement, airborne feet,
+missing raw iron and changed cargo all prevented the new checkpoint.
+
+Across eight shipments the blocked run reached 16 verified ingots on
+turn 26 versus 31 on #717. Both slept twice. The second dusk shifted
+from just after a smelt to just before one, so the total depends on the
+clock alignment. Only one redundant iron action was directly eliminated.
+This measures picker turns, not live travel time, server sleep behavior
+or throughput. The shared sleep marker was redirected to temporary state.

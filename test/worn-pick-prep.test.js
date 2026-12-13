@@ -48,7 +48,11 @@ function rig(t, { mission = false, picks = [2, 2], cobble = 12, sticks = 6, logs
   G.cool.storage = G.cool.seeds = Infinity // unrelated base chores already attempted
   G.state.home = [0, 64, 0]
   G.state.mine = { ladder: true, entry: [0, 65, 0], bottom: [0, 40, 0] }
-  require('../brain/autopilot/plan')(G, S, M, api, () => {})
+  // Keep the shared sleep marker in this rig's temporary state, including timer writes.
+  const join = path.join
+  const paths = t.mock.method(path, 'join', (...parts) =>
+    parts.at(-1) === 'bots-sleep.json' ? join(dir, 'bots-sleep.json') : join(...parts))
+  try { require('../brain/autopilot/plan')(G, S, M, api, () => {}) } finally { paths.mock.restore() }
   const kit = G.steps.find(s => s.id === 'tool-kit')
   if (mission) {
     G.mission.optIn(true); now += 3000
@@ -386,8 +390,18 @@ test('mixed kit keeps the last two sticks for an iron pick', async t => {
 
 async function delivery(t, { material, missingOutput = false, cycles }) {
   const r = rig(t, { mission: true, picks: cycles ? [110, 90] : [], cobble: cycles ? 12 : 3, logs: cycles?.logs })
-  const { S, M, G, add, clock, advance } = r
+  const { S, M, G, add, clock } = r
   const { bot } = S
+  const night = cycles?.night
+  // Start shortly before dusk. Only successful sleep skips game time.
+  let ticks = 3 * 24000 + 11300
+  function advance(ms) {
+    r.advance(ms)
+    if (!night) return
+    ticks += ms / 50
+    bot.time = { day: Math.floor(ticks / 24000), timeOfDay: Math.floor(ticks % 24000) }
+  }
+  advance(0)
   if (material) add(material + '_pickaxe')
   if (cycles) {
     S.canSee = () => true
@@ -412,12 +426,13 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
   t.mock.method(Date, 'now', clock)
   S.wait = async ms => advance(ms)
   const travel = S.goto
-  const costs = simulateCrafts(r)
+  const costs = simulateCrafts({ ...r, advance })
   const home = new Vec3(0.5, 64, 0.5)
   bot.entity.position = home
   bot.entity.onGround = true
   bot.entities = {}
   bot.world = { getBlockStateId: () => null }
+  if (night) G.state.mine.entry[0] = G.state.mine.bottom[0] = 9
   const shaft = { ...G.state.mine, id: 'fixture', wall: [1, 0] }
   const foot = new Vec3(...shaft.bottom)
   if (cycles?.chest) {
@@ -538,30 +553,124 @@ async function delivery(t, { material, missingOutput = false, cycles }) {
     }
   })
   const trip = G.ironRoute.trip()
+  if (night) {
+    G.state.shelterDoor = [3, 64, 0]
+    G.state.lightAt = G.state.shelterPauseUntil = clock() + 3600000
+    const walk = S.goto
+    M.LD.up = async () => { bot.entity.position = home.offset(9, 0, 0); return true }
+    costs.walksHome = []
+    S.goto = async (goal, opts) => {
+      if (G.lastStep === 'iron' && (goal.x === 9 || night === 'normal' || trip.delivered)) {
+        bot.entity.position = home.offset(goal.x, 0, 0)
+        return { ok: true }
+      }
+      if (G.lastStep !== 'night-home') return walk(goal, opts)
+      costs.walksHome.push([goal.x, opts.dig, opts.escalate])
+      bot.entity.position = home.offset(goal.x, 0, 0)
+      return { ok: true }
+    }
+    bot.findBlock = ({ matching }) => matching.includes?.(registry.blocksByName.red_bed.id) ? bot.blockAt(home.floored()) : null
+    bot.sleep = async () => {
+      if (night === 'denied') throw Error('monsters nearby')
+      bot.isSleeping = true
+    }
+    S.wait = async ms => {
+      if (bot.isSleeping) {
+        if (night === 'cancel') throw Object.assign(Error('cancelled'), { name: 'AbortError' })
+        if (night !== 'early') ticks = (bot.time.day + 1) * 24000
+        bot.isSleeping = false
+        if (night === 'owner') S.ctx = { checkpoint() {} }
+        if (night === 'abort') G.mission.abort()
+        if (night === 'deadline') r.advance(660000) // wall clock stall while game time is paused
+        if (night === 'away') bot.entity.position = home.offset(9, 0, 0)
+        if (night === 'airborne') bot.entity.onGround = false
+        if (night === 'hungry') bot.food = 14
+        if (night === 'lost') consume(registry.itemsByName.raw_iron.id, null, 1)
+        if (night === 'changed') trip.cargo--
+      }
+      advance(ms)
+    }
+    costs.trace = []
+  }
   if (cycles?.timber) timberFixture(r, costs, home, cycles.timber)
   const steps = []
   for (let i = 0; i < (cycles?.turns ?? (cycles ? 32 : 4)) && trip.delivered < (cycles ? 16 : 1); i++) {
     const before = trip.delivered
-    if (cycles?.timber === 'cancel' && i === 21) {
+    if ((cycles?.timber === 'cancel' && i === 21) || (night === 'cancel' && i === 2)) {
       await assert.rejects(G.step(), { name: 'AbortError' })
       steps.push(G.lastStep)
       break
     }
     await G.step()
     steps.push(G.lastStep)
+    if (night) costs.trace.push([G.lastStep, bot.time.timeOfDay, trip.stage, trip.cargo, trip.delivered])
     if (cycles?.timber && !G.ironRoute.trip()) break
     if (cycles && trip.delivered > before) {
       assert.equal(G.lastStep, 'iron-smelt')
       assert.equal(trip.delivered - before, 2)
       assert.equal(trip.cargo, 0)
       assert.equal(S.count('raw_iron'), 0)
-      assert.equal(G.state.dayStat.ingots, trip.delivered)
+      const prior = (G.state.dayStats || []).reduce((n, day) => n + (day.ingots || 0), 0)
+      assert.equal(prior + G.state.dayStat.ingots, trip.delivered)
       mined = 0
       if ([4, 8].includes(trip.delivered)) bot.food = 14
     }
     advance(16000)
   }
   return { steps, trip, S, costs, G }
+}
+
+function overnight(t, night, turns) {
+  return delivery(t, { cycles: { night, logs: 6, coal: 8, shield: true, turns } })
+}
+
+for (const night of ['normal', 'blocked']) test('iron night delivery: ' + night, async t => {
+  const { costs, S, G } = await overnight(t, night, 6)
+  const blocked = night === 'blocked'
+  assert.deepEqual(costs.walksHome, blocked ? [[4, false, false], [0, false, false]] : [[0, false, false]])
+  assert.deepEqual(costs.trace, [
+    ['wood-stock', 11300, 'prepare', 0, 0],
+    ['iron', 12820, blocked ? 'return' : 'deliver', 2, 0],
+    ['night-home', 20, 'deliver', 2, 0],
+    ['iron-smelt', 760, 'prepare', 0, 2],
+    ['home', 1160, 'prepare', 0, 2],
+    ['home', 1560, 'prepare', 0, 2]
+  ])
+  assert.equal(G.fails.iron || 0, blocked ? 1 : 0)
+  assert.equal(G.state.dayStat.day, 4)
+  assert.equal(S.count('iron_ingot'), 2)
+  assert.equal(S.count('coal'), 7)
+})
+
+test('iron night arrival yields to morning hunger', async t => {
+  const { steps, trip } = await overnight(t, 'hungry', 5)
+  assert.deepEqual(steps.slice(2), ['night-home', 'eat', 'iron-smelt'])
+  assert.equal(trip.delivered, 2)
+})
+
+test('iron night cycles across two sleeps with only the first loaded walk blocked', async t => {
+  const { steps, trip, G, S } = await overnight(t, 'blocked', 32)
+  assert.equal(steps.length, 26)
+  assert.equal(steps.filter(id => id === 'night-home').length, 2)
+  assert.equal(steps.filter(id => id === 'iron').length, 8)
+  assert.equal(G.state.dayStat.day, 5)
+  assert.equal(trip.delivered, 16)
+  assert.equal(trip.cargo, 0)
+  assert.equal(S.count('raw_iron'), 0)
+  assert.equal(S.count('iron_ingot'), 13)
+  assert.equal(S.count('iron_pickaxe'), 1)
+})
+
+for (const night of ['denied', 'early', 'owner', 'cancel', 'abort', 'deadline', 'away', 'airborne', 'lost', 'changed']) {
+  test('iron night keeps return pending: ' + night, async t => {
+    const { steps, trip, S, G } = await overnight(t, night, 3)
+    assert.deepEqual(steps, ['wood-stock', 'iron', 'night-home'])
+    assert.equal(trip.stage, 'return')
+    assert.equal(trip.delivered, 0)
+    assert.equal(S.count('raw_iron'), night === 'lost' ? 1 : 2)
+    assert.equal(S.count('coal'), 8)
+    if (night === 'abort') assert.ok(!G.ironRoute.trip())
+  })
 }
 
 for (const material of ['diamond', 'netherite']) test('delivery with last cobble and ' + material, async t => {

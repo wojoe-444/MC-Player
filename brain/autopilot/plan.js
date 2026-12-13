@@ -268,6 +268,8 @@ module.exports = function plan(G, S, M, api, log) {
     { id: 'night-home', budget: 660000, need: () => S.isNight() && !bot.isSleeping && !!home() && Date.now() > (st.noSleepUntil || 0) && Math.floor(bot.entity.position.y) > 50 && (!st.waitBedForOthers || othersAsleep()), cool: 30000, run: async () => {
       st.waitBedForOthers = false
       const h = home()
+      const shipment = route.trip(), owner = S.ctx, deadline = S.stepDeadline
+      const cargo = shipment?.stage === 'return' ? shipment.cargo : 0
       // with a shelter round the bed: to the cell outside its door first, then in through the door to a floor cell beside the bed.
       // A plain go-to near the bed ended on the shelter roof twice (13:01, 14:48: 'cannot sleep: the bed is too far').
       let r
@@ -279,7 +281,7 @@ module.exports = function plan(G, S, M, api, log) {
       // the night does not skip while another player is up, so stay in bed until morning: getting up after 2 minutes sent it out among the mobs
       // the assistant (Walter 2026-11-05): a minute in bed, then up again if the other bot is not in bed too (the night cannot skip anyway);
       // when the other bot lies down later, back to bed (the need() above re-opens as soon as the shared file says so)
-      const t0 = Date.now(); let roseEarly = false
+      const t0 = Date.now(), asleep = bot.isSleeping; let roseEarly = false
       while (bot.isSleeping && S.isNight() && Date.now() - t0 < 600000) {
         await S.wait(1000); sleepMark(true)
         if (G.role === 'assistant' && Date.now() - t0 > 60000 && !othersAsleep()) { roseEarly = true; break }
@@ -288,6 +290,15 @@ module.exports = function plan(G, S, M, api, log) {
       sleepMark(false)
       if (roseEarly) { st.noSleepUntil = 0; st.waitBedForOthers = true; note('up after a minute: the other bot is not in bed') }
       else st.noSleepUntil = Date.now() + 5 * 60000
+      // The shelter walk can finish a failed loaded return. Record arrival
+      // only. The next picker still owns survival, fuel and the smelt receipt.
+      if (cargo && r?.ok && asleep && !bot.isSleeping && !S.isNight() && shipment === route.trip() &&
+          shipment.stage === 'return' && shipment.cargo === cargo && owner === S.ctx && !S.aborted() &&
+          deadline === S.stepDeadline && Date.now() < deadline && home()?.equals(h) && route.atHome() &&
+          cnt('raw_iron') >= shipment.baseline + cargo) {
+        S.check()
+        route.mark(shipment, 'deliver', 'home with loaded iron after sleep')
+      }
       return true } },
 
     { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || ((S.logs() >= 12 || hasPreparedFuel()) && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
