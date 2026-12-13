@@ -85,3 +85,7 @@ The runner now extracts up to 512 recent timing records per player from the last
 Run the diagnostic with --json to see timing intervals overlapping the 15 seconds before each disconnect, allowing one second of timestamp uncertainty. A stall can finish after the disconnect. These are associations. A process that dies while blocked might never write its final measurement.
 
 Compare these intervals with an independent host scheduling sample before changing startup. If slow initialization recurs, test loading dependencies before connection under matched conditions. Keep the existing timeout and restart limits. A full explanation of a failed run still leaves the failure in the record.
+
+### Independent scheduling samples
+
+For a future campaign run, add `--host-canary` to record an independent worker's one-second wall-clock samples. The JSON diagnostic reports `host.maxGapMs` for intervals overlapping the 30 seconds before each disconnect, including the full gap that spans it, and `host.minFreeMiB` for samples taken inside that window. Missing coverage, invalid timing or an absent file yields null. The earlier `pre.canaryS` is a bed loop estimate, shown as `bed_proxy_s` in the text report. Its units and sampling differ. The worker shares the runner process and disk. Wall clock adjustments and file writes can also stretch gaps, so these measurements alone cannot establish CPU starvation.

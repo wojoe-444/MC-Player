@@ -14,7 +14,7 @@
 //   node tools/offline/bed.js scheduled                                what Task Scheduler runs: stays out of the way while Walter's world is up, else judges main
 //   node tools/offline/bed.js install-task [--minutes 120] | uninstall-task | task-status       the "MC-Player Offline Tests" entry
 //   node tools/offline/bed.js campaign create NAME --scenario S [--set legacy|dev] [--world ID] [--bot ozo|smeo|ozo,smeo] [--board [--negotiate]]      an opt-in named world (--board: two bots share one board folder checkpointed with the world, issue #462, docs/SHARED-BOARD.md; --negotiate: and trade through it, issue #463, docs/NEGOTIATE.md) that can be stopped and resumed (docs/OFFLINE-CAMPAIGN.md); two bots play together (issue #461)
-//   node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change]      one segment: resume the last checkpoint (or build the stage the first time), play, stop, checkpoint
+//   node tools/offline/bed.js campaign run NAME [--commit REF | --dir PATH] [--minutes N | --scale X] [--allow-config-change] [--host-canary]      one segment: resume the last checkpoint (or build the stage the first time), play, stop, checkpoint
 //   node tools/offline/bed.js campaign stop NAME | restart NAME --agent ID | status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
 // Worlds and caching (run, compare, baseline): --set legacy|dev|acceptance (default legacy: the original world), --world ids, --limit N (the first N worlds), --allow-acceptance (needed for the
 //   held-out set; each use is logged), --fresh (ignore every cached run, run it anew and store it), --bot-random-seed N (seed the bot's Math.random), --bot ozo|smeo (profile), --modules PATH / --vendor-modules PATH
@@ -341,7 +341,7 @@ async function campaignRun(store, name, field, woodProbe) {
       }
       if (sc.settlement) for (const player of profile.bots) Object.assign(player.flags, Settlement.flags)
       const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60, campaign: { id: seg.id, epoch: seg.epoch, from: seg.from ? seg.from.seq : null, ...(many ? { bots } : {}) } }), code, profile, deps, repeatIndex: 0, botRandom, bedVersion: VERSION, world })
-      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg, field, woodProbe, approval: opt('approve-bakery') })
+      r = await runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: false, keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot: bots[0], ...(many ? { bots } : {}), campaign: seg, field, woodProbe, hostCanary: flag('host-canary'), approval: opt('approve-bakery') })
     } finally {
       for (const [s, h] of sigs) process.removeListener(s, h)
       const c = r && r.campaign || {}

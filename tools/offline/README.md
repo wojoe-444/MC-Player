@@ -179,6 +179,10 @@ node tools/offline/bed.js campaign stop NAME           ask the running segment t
 node tools/offline/bed.js campaign status [NAME] | verify NAME | cleanup NAME | reset NAME --confirm NAME | destroy NAME --confirm NAME
 ```
 
+Add `--host-canary` to `campaign run NAME` for optional scheduling evidence in the run folder's `host-canary.jsonl`. Off by default. An idle Node worker starts before server startup and stops when the segment returns, aborts or fails, or the bed exits. It writes at most 86,400 rows, about one per second. Each row contains only Unix wall time `atMs`, elapsed wall time since the previous observation `gapMs` (first is null), and whole free MiB `freeMiB` (null if unavailable).
+
+Compare timestamps with client and server logs. A 6,000 ms gap includes the normal 1,000 ms wait. Clock changes, file I/O and worker scheduling can all affect gaps. They do not establish why a client disconnected. Missing files, incomplete lines and time outside recorded intervals are unknown. This file has no effect on scoring or checkpoint decisions.
+
 A segment takes the same bed lock as every other run, the preflight and the 30 s guard (it never runs, and is aborted, while Walter's game or a live bot is up; `--ignore-world` is refused) and one segment lock per campaign.
 It never reads or writes the run cache, `results.jsonl` or `verdicts.jsonl`: a resumed run is not a fresh-seed run, and its manifest carries `campaign { id, epoch, from }` in the conditions so the keys can never match one.
 A resumed segment does not rebuild the stage: no stage commands, no mob kill, no `clear`/`give`/`tp`/`time set`; the bot's saved memory replaces the seed files. The scenario's pass/fail checks are about its own start, so only the

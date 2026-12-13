@@ -155,6 +155,7 @@ async function runScenario(o) {
   const pre = resumed ? { ok: true, problems: [] } : Fx.preCheck(plan)
   if (!pre.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid before the server started: ${pre.problems.join('; ')}`); return fixtureFail(pre.problems, { stage: 'plan', ok: false, problems: pre.problems }) }
   const samplesBy = Object.fromEntries(A.map(a => [a.id, []])), lifecycle = []
+  const stopCanary = o.hostCanary && require('./host-canary').start(o, runDir)
   try {
     // a resumed world's terrain as the checkpoint left it, read from the files before any server touches them (the proof later that nothing was rebuilt)
     let startCounts = null, startPillars = null, resumeCheck = null, stopReason = null, saved = null
@@ -473,6 +474,8 @@ async function runScenario(o) {
     collectRelaunches()
     cleanup()
     return finishFail(e)
+  } finally {
+    if (stopCanary) await stopCanary()
   }
   function cleanup() {
     // a campaign segment that could not be checkpointed keeps its world (moved into the run folder, so the next run cannot clear it) and its bot folders: nothing is deleted that is not saved somewhere
