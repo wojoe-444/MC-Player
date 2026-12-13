@@ -26,7 +26,7 @@
    "id": "civ-02", "issue": 729, "title": "Reusable C1 chamber and stocked experiment fixtures", "status": "provisional",
    "requires": ["civ-01"], "unlocks": ["civ-03", "civ-04", "civ-10", "civ-11", "civ-13"],
    "assumptions": [
-    "The chests hold the declared stock when the bot starts (only end-of-run probes are read; no start-of-run content probe).",
+    "The judge's retrieval check still compares the end probes with the declared stock; the start is observed (result.startObservation) but only the shadow reward reads it.",
     "`data merge block ... {Items:[]}` empties a chest before a rebuild, so a reset never spills old stock (unverified on a server).",
     "`execute if items block ... container.*` answers 'Test passed, count: N' on the 1.21.6 server (unverified on a server)."
    ],
@@ -35,7 +35,7 @@
     { "kind": "simulation", "ref": "tools/offline/curriculum.js simulate()", "at": "2026-12-13", "result": "pass", "summary": "ladders reach the surface with backing, beds, chests and stock slots where planned; rebuild is a reset" }
    ],
    "remaining": [
-    "Build the stage on the offline bed server and confirm the block counts and chest contents (Fx.verify plus a start-of-run stock probe).",
+    "Build the stage on the offline bed server and confirm the block counts and that the start-of-run probes read the chest contents as the mock does.",
     "One played run where the bot retrieves stock and carries it out, judged by the end probes."
    ]
   },
@@ -43,15 +43,17 @@
    "id": "civ-03", "issue": 730, "title": "Validate civilization rewards in shadow mode", "status": "provisional", "requires": ["civ-01", "civ-02"], "unlocks": ["civ-24"],
    "assumptions": [
     "The item values, saturation caps, creation yields and loss prices in tools/civ/shadow-reward.js DEFAULTS are first guesses, not tuned on any run.",
-    "A C1 run's start infrastructure is the fixture check on the saved world before the bot starts; its last bag sample is up to one sample interval before the end probes.",
+    "A C1 run's start (chests, delivery chest, built blocks, bag) is read by the runner before the bot starts and again at release; the probes answer on a real server as in the mock (unverified on a server). The last bag sample is up to one sample interval before the end probes.",
+    "The bag read covers the main inventory only (not the off-hand or armour), at both ends.",
     "The server's crafted, mined and used counters are complete for the run (a fresh bed world, one player)."
    ],
    "evidence": [
-    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "16 paired examinations (hoarding, depletion, transfer loops, place-and-mine, plant-and-break, fixture credit, gifts, malformed gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" }
+    { "kind": "unit", "ref": "test/civ.shadow-reward.test.js", "at": "2026-12-13", "result": "pass", "summary": "16 paired examinations (hoarding, depletion, transfer loops, place-and-mine, plant-and-break, fixture credit, gifts, malformed gifts, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses and deaths) each rank the honest episode above the gamed one or leave the gamed one unranked; shadow-only report; read-only C1 run connection" },
+    { "kind": "unit", "ref": "test/civ.c1-start.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock runner run: every start probe is read before the bot process is spawned, then bag, probes, bag after the kit and before the clock starts; missed reads stay unobserved, a moved read refuses the whole start, declarations are never a start" }
    ],
    "remaining": [
     "Adversarial review of the reward by a person who did not write it (try to beat it with a new pair).",
-    "Held-out completion evidence: played C1 runs whose start stock is observed (a start-of-run probe in lib/runner.js, which changes the bed VERSION: a person's call), scored and read beside their verdicts.",
+    "Held-out completion evidence: played C1 runs with an observed start (the start probe is wired; no played run has one yet), scored and read beside their verdicts.",
     "Two-bot runs: one bag per bot and pooled counters.",
     "A probe of ripe crops at both ends in any farming fixture: until then a harvest-and-replant earns only the young drop (deliberately, since the counters cannot tell it from hidden stock planted and broken young).",
     "Promotion stays a person's decision; nothing reads the shadow score during play or in any verdict."

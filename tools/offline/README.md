@@ -131,6 +131,11 @@ It also probes, at the end, every block it built (ladders, beds, table, furnace,
 crafted, mined and used counters as `detail.c1` in `result.json`. `node tools/civ/shadow-offline.js run <runDir>` reads them (read-only) for the shadow reward of issue #730; no check,
 pass, outcome or verdict depends on them.
 
+The start is observed as well (issue #730 follow-up). A scenario with `observeStart` (only C1) has the runner read every end probe before any bot process starts, and bag,
+probes, bag again after the kit is given, with the world still frozen. The raw answers are kept as `startObservation` in `result.json`. The shadow reward takes its starts only
+from there: a missed read is unobserved, a read that moved refuses the whole start, and the declared stock and kit stay assumptions. The hook changed `lib/runner.js`, so the
+bed's VERSION and every cached run key changed once; no other scenario reads or writes anything new.
+
 ## Matched experience experiment: retained versus reset memory (issue #453, opt-in, standalone)
 
 `experience.js` is its own command (`bed.js` does not know it): it plans, forks, runs and reads **paired arms from one checkpoint of a campaign**, the same frozen build and the same world and bag in both, the bot's memory kept in one (retained) and first-life in the other (reset).

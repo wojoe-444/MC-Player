@@ -4,12 +4,13 @@
 //   node tools/civ/shadow-offline.js run <runDir|result.json> [...] [--json]     score finished C1 runs (bed.js run --scenarios c1-chamber; the folders are in ~/.mc-player-offline/runs)
 //   node tools/civ/shadow-offline.js examine [--json]                           the paired reward examinations (exit 1 if one fails)
 //
-// What a C1 run observes today, and what it does not:
-//   observed   the bag at the end (the last server sample), every stock and delivery chest at the end (end probes), the built blocks at the end (end probes),
-//              the built blocks at the start (the fixture check on the saved world before the bot starts), the server's crafted/mined/used counters, deaths.
-//   NOT        the chests at the start and the bag at the start: the runner probes only at the end, and its first sample is taken after the bot is released.
-//              They stand as assumed (the declared stock and kit): the run is reported unscored, with a provisional figure that is never compared or promoted.
-//              Observing them needs a start-of-run probe in lib/runner.js, which changes the bed's VERSION and every cached run key: a person's decision.
+// What a C1 run observes:
+//   start      every stock and delivery chest and every built block, probed before the bot process starts and again at release (the world frozen, the kit given),
+//              and the bag read twice around that second probe (result.startObservation, lib/c1-chamber.js observeStart). A read missed at either moment leaves its
+//              item or place unobserved; anything that changed between the reads refuses the whole start. Runs from before this record have no start: unscored.
+//   end        the bag (the last server sample; a sample where the bot could not be read is a placeholder, so the end bag is unobserved, never an older sample),
+//              every stock and delivery chest and every built block (end probes), the server's crafted/mined/used counters, deaths.
+//   NEVER      the declared stock and kit as an observation: they stay assumedStart, for the provisional figure that is never compared or promoted.
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -35,33 +36,38 @@ function fromC1Run(result, samples = []) {
   const L = sc.c1.layout, stock = sc.c1.stock, plan = C1.stockCmds(L, stock).plan
   const check = (result.checks || []).find(c => c.detail && c.detail.c1), d = check ? check.detail.c1 : null
   const probed = (counts) => counts ? { source: 'world-probe', counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => v != null)), complete: false } : null
+  const fixtureOk = !!(result.fixture && result.fixture.ok) && !['fixture-invalid', 'infra-error', 'aborted'].includes(result.outcome)
+  const st = C1.startEvidence(sc, result.startObservation), seen = fixtureOk && st.still
+  const bagIds = Object.keys(st.bags), bag0 = seen && bagIds.length === 1 ? st.bags[bagIds[0]] : null
   const holdings = {}
   L.chests.forEach((_, i) => {
-    holdings[`chest:${i}`] = { start: null, assumedStart: sumBy(plan[i].map(s => ({ [s.name]: s.n }))), end: probed(d && d.chests[i]), supplied: true }
+    holdings[`chest:${i}`] = { start: seen ? probed(st.chests[i]) : null, assumedStart: sumBy(plan[i].map(s => ({ [s.name]: s.n }))), end: probed(d && d.chests[i]), supplied: true }
   })
-  holdings.delivery = { start: null, assumedStart: {}, end: probed(d && d.delivered) }
-  const atZero = samples.find(s => s.t === 0 && s.inv), last = samples.filter(s => s.inv).at(-1)
-  holdings['bag:ozo'] = { start: atZero ? { source: 'server-sample', counts: atZero.inv, complete: true } : null, assumedStart: Object.fromEntries(sc.c1.starting), end: last ? { source: 'server-sample', counts: last.inv, complete: true } : null }
-  const fixtureOk = !!(result.fixture && result.fixture.ok) && !['fixture-invalid', 'infra-error', 'aborted'].includes(result.outcome)
-  const startInfra = Object.fromEntries(Object.entries(sc.expect().blocks).map(([k, n]) => [k.replace(/^minecraft:/, ''), n]))
-  const endInfra = d && d.infra && Object.keys(startInfra).every(k => d.infra[k] != null) ? Object.fromEntries(Object.keys(startInfra).map(k => [k, d.infra[k]])) : null
+  holdings.delivery = { start: seen ? probed(st.delivered) : null, assumedStart: {}, end: probed(d && d.delivered) }
+  const tail = samples.at(-1), last = tail && tail.inventoryObserved !== false && Array.isArray(tail.pos) && tail.pos.length === 3 && tail.inv && typeof tail.inv === 'object' ? tail : null
+  holdings['bag:ozo'] = { start: bag0 ? { source: 'server-sample', counts: bag0, complete: true } : null, assumedStart: Object.fromEntries(sc.c1.starting), end: last ? { source: 'server-sample', counts: last.inv, complete: true } : null }
+  const kinds = [...new Set(C1.infraCells(L).map(([n]) => n))]
+  const infraOf = (o) => o && kinds.every(k => o[k] != null) ? Object.fromEntries(kinds.map(k => [k, o[k]])) : null
+  const startInfra = seen ? infraOf(st.infra) : null, endInfra = infraOf(d && d.infra)
   const deathRows = samples.filter(s => Number.isSafeInteger(s.deaths))
   return {
     // only what C1 stocks is measured here: every one of those is probed in every chest; anything else a chest might hold is not
     values: Object.fromEntries(Object.keys(stock).map(k => [k, SR.DEFAULTS.values[k] || { weight: 1, cap: 64 }])),
     holdings,
     stats: d && d.stats ? { source: 'server-stats', ...d.stats } : null,
-    infrastructure: { start: fixtureOk ? { source: 'saved-world', counts: startInfra } : null, end: endInfra ? { source: 'world-probe', counts: endInfra } : null },
+    infrastructure: { start: startInfra ? { source: 'world-probe', counts: startInfra } : null, end: endInfra ? { source: 'world-probe', counts: endInfra } : null },
     // the deaths scoreboard is new with each bed world, so its highest sample is the run's deaths (the runner's own judge reads it the same way)
     deaths: deathRows.length ? { source: 'server-sample', count: Math.max(...deathRows.map(s => s.deaths)) } : null,
     safety: (result.checks || []).filter(c => /death|pillar/i.test(c.id)).map(c => ({ id: c.id, ok: !!c.ok })),
-    run: { pass: result.pass, outcome: result.outcome, failed: result.failed || [] }
+    run: { pass: result.pass, outcome: result.outcome, failed: result.failed || [] },
+    start: { observed: seen, problems: fixtureOk ? st.problems : ['the fixture was not verified or the run did not finish', ...st.problems] }
   }
 }
 
 function scoreRun(p) {
   const { file, result, samples } = readRun(p)
-  return { file, report: SR.score(fromC1Run(result, samples)) }
+  const ep = fromC1Run(result, samples)
+  return { file, report: SR.score(ep), start: ep.start }
 }
 
 module.exports = { readRun, fromC1Run, scoreRun }
@@ -77,8 +83,9 @@ if (require.main === module) {
     let bad = 0
     for (const p of rest) {
       try {
-        const { file, report } = scoreRun(p)
-        console.log(json ? JSON.stringify({ file, report }, null, 1) : `${file}\n${SR.summary(report)}\n`)
+        const { file, report, start } = scoreRun(p)
+        const why = start.problems.length ? `\n  start: ${start.problems.slice(0, 8).join('; ')}${start.problems.length > 8 ? ` (+${start.problems.length - 8} more)` : ''}` : ''
+        console.log(json ? JSON.stringify({ file, report, start }, null, 1) : `${file}\n${SR.summary(report)}${why}\n`)
       } catch (e) { bad++; console.error(`${p}: ${e.message}`) }
     }
     process.exit(bad ? 1 : 0)

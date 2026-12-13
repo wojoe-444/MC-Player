@@ -42,7 +42,11 @@ proves its blocks without a server, and `bed.js run --scenarios c1-chamber` runs
 - **Repeatable reset.** `build()` always starts with `reset()`: it empties the containers, removes dropped items and clears the room. Building the stage again is a reset.
 - **No production resource injection.** These commands run only on the offline bed's own server, never in Walter's world.
 
-Still unproven (also listed in the registry): whether the stage builds on a real server, whether the chests hold the stock at the start (no start-of-run probe yet), and
+- **The start is observed, not declared (issue #730 follow-up).** Before the bot process starts, the runner reads every end probe (stock and delivery chests, built blocks).
+  After the kit is given, with the world still frozen, it reads the bag, every probe again and the bag again, and keeps the raw answers as `startObservation` in `result.json`.
+  The shadow reward takes its starts only from there. The judge's retrieval check still compares the end probes with the declared stock, so no verdict changed.
+
+Still unproven (also listed in the registry): whether the stage builds on a real server, whether the start probes answer as the mock does on a real 1.21.6 server, and
 whether the bot retrieves anything at all.
 
 ## Shadow rewards (issue #730)
@@ -75,5 +79,18 @@ ripe within the run earn only the young drop; `used` of carrots and potatoes als
 is bounded by the most a block can drop, so that slack of hidden stock can still ride beside a real harvest. No probe of ripe crops exists in any fixture yet, and C1 has no crops.
 
 Each rule has a paired examination (an honest and a gamed episode) in [`tools/civ/shadow-examinations.js`](../../tools/civ/shadow-examinations.js). They are hand-written and synthetic:
-they test the reward's rules, not any bot. Today's C1 runs come out unscored, because the runner probes the chests only at the end. Observing the start needs a probe in
-`lib/runner.js`, which changes the bed's VERSION and every cached run key. That is a person's decision. Promotion needs an adversarial review and held-out completion evidence.
+they test the reward's rules, not any bot. Promotion needs an adversarial review and held-out completion evidence.
+
+**C1 starts are observed before the bot acts.** `lib/c1-chamber.js` `observeStart` is called twice by `lib/runner.js`: before any bot process starts, and at release (kit given,
+world frozen, clock not started) as bag, probes, bag. `startEvidence` parses it, and `shadow-offline.js` uses it as the start of every chest, the delivery chest, the
+built blocks and the bag. It fails closed:
+
+- A read missed at either moment (an error, a refused command, an unparseable bag) leaves that item, kind or bag unobserved, and the run unscored. It is never zero.
+- Any read that differs between the two moments means something moved inside the window, so the whole start is refused, not just that item.
+- No record (runs from before this change, resumed campaign segments), a different schema, a fixture that was not verified or a run that did not finish leave every start unobserved.
+- The declared stock and kit are never an observation. They stay `assumedStart` and feed only the provisional figure. The built-block start no longer comes from the fixture's
+  declared counts (`Fx.verify` checks only "at least" those), but from the same cell probes as the end.
+
+Assumptions: the probes and the bag read answer on a real 1.21.6 server as they do in the mock (unverified on a server). `Inventory` holds the main slots only, so an item in the
+off-hand or armour (`equipment` in 1.21.5+) is outside both the start and the end bag. A frozen world still lets a joined bot act, which is why the window is read twice.
+Adding the hook changed `lib/runner.js`, so the bed's VERSION, and with it every cached run key, changed once. No check, verdict or default suite changed.
