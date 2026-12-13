@@ -130,3 +130,27 @@ test('jumpPlaceUnder: a hand that changed mid-climb is re-equipped; without a wa
     assert.strictEqual(b2.blockAt(new Vec3(5, 64, 5)).name, 'air', 'nothing was placed with the sword in hand')
   } finally { r2.stop() }
 })
+
+test('jumpPlaceUnder stops during re-equip without placing or releasing a replacement jump', async () => {
+  const r = await pillarRig()
+  const { bot, sim } = r
+  try {
+    sim.give('stone_sword', 1)
+    const eq = await motor.equip(bot, 'dirt')
+    await motor.equip(bot, 'stone_sword')
+    let replaced = false
+    const out = await motor.jumpPlaceUnder(bot, {
+      ref: bot.blockAt(new Vec3(5, 63, 5)), feetY: 64, held: eq.value,
+      stopped: () => replaced, ownsControls: () => !replaced,
+      reequip: async () => {
+        const held = await motor.equip(bot, 'dirt')
+        replaced = true
+        bot.setControlState('jump', true)
+        return held
+      }
+    })
+    assert.equal(out.by, 'aborted')
+    assert.equal(sim.count('dirt'), 10)
+    assert.equal(bot.getControlState('jump'), true)
+  } finally { r.stop() }
+})

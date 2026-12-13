@@ -82,7 +82,7 @@ async function place(bot, ref, face, o = {}) {
  * Jump and put a block under the feet at the top of the jump: the one implementation of "pillar one block up". The caller has checked headroom, chosen the
  * block and (if needed) cleared the feet cell. Up to `jumps` jumps; a refusal costs one jump, not the whole climb.
  * @param {any} bot
- * @param {{ ref: any, feetY: number, held: Held, reequip?: () => Promise<Outcome>, jumps?: number, minRise?: number, tick?: () => Promise<any>, stopped?: () => boolean, checkpoint?: () => void, log?: (s: string) => void, onGroundWait?: number }} o
+ * @param {{ ref: any, feetY: number, held: Held, reequip?: () => Promise<Outcome>, jumps?: number, minRise?: number, tick?: () => Promise<any>, stopped?: () => boolean, ownsControls?: () => boolean, checkpoint?: () => void, log?: (s: string) => void, onGroundWait?: number }} o
  *   ref: the block under the feet (placed against its top face); feetY: the y of the feet cell at the start
  * @returns {Promise<Outcome>}  Ok({ refusals, tries }) when a block went in and the bot is one block higher; Refused otherwise
  */
@@ -99,17 +99,21 @@ async function jumpPlaceUnder(bot, o) {
       if (jump) { bot.setControlState('jump', false); for (let i = 0; i < 4; i++) await wait(); if (Math.floor(bot.entity.position.y + 1e-6) !== o.feetY) break }
       // from the ground only: a jump started while still dropping onto the last block puts the place on the way down (server a tick behind)
       for (let w = 0; w < 20 && !bot.entity.onGround && !stopped(); w++) await wait()
+      if (stopped()) break
       bot.setControlState('jump', true)
       for (let i = 0; i < 40 && !placed && !stopped(); i++) {
         await wait()
+        if (stopped()) break
         if (o.checkpoint) { try { o.checkpoint() } catch (e) { thrownByCaller = e; throw e } }
         const p = bot.entity.position, vy = bot.entity.velocity ? bot.entity.velocity.y : 0
         // near the top of the jump, never on the way down; one more tick first so the server has the position that puts the feet above the cell
         if (p.y >= o.feetY + minRise && vy > -0.05) {
           await wait()
+          if (stopped()) break
           if (bot.entity.position.y < o.feetY + minRise || (bot.entity.velocity ? bot.entity.velocity.y : 0) < -0.1) continue
           const at = { tick: i, dy: +(bot.entity.position.y - o.feetY).toFixed(3), vy: +(bot.entity.velocity ? bot.entity.velocity.y : 0).toFixed(3), held: bot.heldItem ? bot.heldItem.name : null, slot: bot.quickBarSlot, jump }
           if (!heldValid(bot, held) && o.reequip) { const r = await o.reequip(); if (r.ok) held = r.value }
+          if (stopped()) break
           const r = await place(bot, o.ref, new Vec3(0, 1, 0), { held })
           if (r.ok) { placed = true; attempts.push({ ...at, ok: true }); log('pillar ok ' + JSON.stringify(at)) } else {
             refusals++; lastWhy = r.reason; lastBy = r.by; attempts.push({ ...at, ok: false, why: r.reason }); count(bot, 'pillar:refused')
@@ -125,7 +129,7 @@ async function jumpPlaceUnder(bot, o) {
   } catch (/** @type {any} */ e) {
     if (e === thrownByCaller || (e && e.name === 'AbortError')) throw e
     log('pillar: ' + (e && e.message)); return refused('body', String(e && e.message || e), false)
-  } finally { bot.setControlState('jump', false) }
+  } finally { if (!o.ownsControls || o.ownsControls()) bot.setControlState('jump', false) }
   for (let i = 0; i < 6; i++) await wait()                                      // land on the new block
   if (!placed) return refused(stopped() ? 'aborted' : lastBy, lastWhy, !stopped(), { attempts })
   if (bot.entity.position.y < o.feetY + 0.9) return refused('body', 'placed, but did not end up one block higher', true, { attempts })
