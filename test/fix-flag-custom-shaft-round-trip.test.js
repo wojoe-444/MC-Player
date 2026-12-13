@@ -282,7 +282,7 @@ function persistentFurnace({ bot, skills, bag, clock }) {
   skills.wait = async ms => {
     clock.now += ms
     for (let elapsed = 0; elapsed < ms; elapsed += 1000) {
-      if (!heat && f.input && f.fuel?.name === 'coal') {
+      if (!heat && f.input && ['coal', 'charcoal'].includes(f.fuel?.name)) {
         heat = 80
         if (!--f.fuel.count) f.fuel = null
       }
@@ -1723,4 +1723,78 @@ test('torch reserve releases the last coal when preparation ends during a craft'
   }
   assert.ok(await G.steps.find(s => s.id === 'torches').run())
   assert.deepEqual([bag.torch, bag.coal], [28, 0])
+})
+
+function ordinarySmelt(t) {
+  const r = ladderPrep(t, { torch: 20, stick: 3, furnace: 1, coal: 1, charcoal: 0, raw_iron: 0 })
+  r.G.mission.optIn(false)
+  r.skills.ensureFurnace = async () => ({ name: 'furnace' })
+  r.S.smelt = r.skills.smelt
+  return { ...r, furnace: persistentFurnace(r), smelt: r.G.steps.find(s => s.id === 'iron-smelt') }
+}
+
+test('mixed fuel: three ordinary torch and mining cycles use one furnace visit each', async t => {
+  const { G, skills, smelt, furnace, bag, clock } = ordinarySmelt(t)
+  const torches = G.steps.find(s => s.id === 'torches')
+  let elapsed = 0
+  for (let i = 1; i <= 3; i++) {
+    assert.ok(torches.need())
+    assert.ok(await torches.run())
+    assert.deepEqual([bag.torch, bag.coal + bag.charcoal], [24, 0])
+    // Simulate torch use, mining pickups and charcoal restock between loads.
+    bag.torch -= 4
+    bag.raw_iron += 12
+    bag.coal++
+    bag.charcoal += 2
+    const start = clock.now
+    for (let j = 0; j < 2 && smelt.need(); j++) assert.ok(await smelt.run())
+    elapsed += clock.now - start
+    assert.deepEqual([bag.raw_iron, bag.iron_ingot, bag.coal + bag.charcoal], [0, 12 * i, 1])
+    await skills.wait(90000) // let any leftover heat expire
+  }
+  assert.deepEqual([furnace.opens, furnace.closes, elapsed], [3, 3, 360000])
+})
+
+test('mixed fuel: a preloaded coal stays in the furnace and covers the batch with one more coal', async t => {
+  const { smelt, furnace, bag } = ordinarySmelt(t)
+  Object.assign(bag, { raw_iron: 12, charcoal: 2 })
+  furnace.fuel = { name: 'coal', count: 1 }
+  assert.ok(await smelt.run())
+  assert.deepEqual([bag.iron_ingot, bag.coal, bag.charcoal, furnace.opens], [12, 0, 2, 1])
+})
+
+test('mixed fuel: prefer coal on ties and never count project charcoal toward a full load', t => {
+  const { skills, bag } = ordinarySmelt(t)
+  const plan = n => skills.fuelPlan(n, { emptyFuelSlot: true })
+  bag.charcoal = 2
+  assert.equal(plan(8).name, 'coal')
+  for (const n of [9, 12, 14]) assert.equal(plan(n).name, 'charcoal')
+  assert.equal(plan(15).name, 'coal')
+  bag.coal++
+  assert.equal(plan(12).name, 'coal')
+  bag.coal--
+  skills.inProjectField = () => true
+  skills.projectBill = () => ({ charcoal: 1 })
+  assert.equal(plan(12).name, 'coal')
+})
+
+test('mixed fuel: an uncollected furnace output earns no ingots', async t => {
+  const { bot, smelt, furnace, bag, G } = ordinarySmelt(t)
+  Object.assign(bag, { raw_iron: 12, charcoal: 2 })
+  const open = bot.openFurnace
+  bot.openFurnace = async () => ({ ...await open(), takeOutput() { throw Error('click refused') } })
+  const credits = []
+  G.dayCount = (name, n) => credits.push([name, n])
+  assert.equal(await smelt.run(), false)
+  assert.deepEqual(credits, [['ingots', 0]])
+  assert.deepEqual([furnace.output.count, bag.iron_ingot || 0], [12, 0])
+})
+
+test('mixed fuel: cancellation closes the furnace without claiming output', async t => {
+  const { skills, smelt, furnace, bag } = ordinarySmelt(t)
+  Object.assign(bag, { raw_iron: 12, charcoal: 2 })
+  skills.wait = async () => { throw Object.assign(Error('stop'), { name: 'AbortError' }) }
+  await assert.rejects(smelt.run(), { name: 'AbortError' })
+  assert.deepEqual([furnace.opens, furnace.closes, furnace.input.count, furnace.fuel.name, bag.coal, bag.iron_ingot || 0],
+    [1, 1, 12, 'charcoal', 1, 0])
 })
