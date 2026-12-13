@@ -119,6 +119,8 @@ These are the reusable parts. Each has a plain definition, the rule that makes i
 
 ## The rules that held it together
 
+**Count usable resources when planning replacements.** If the action takes a target total, add the usable deficit to the physical count. Verify the usable gain before clearing the failure cooldown.
+
 **Tie local retry budgets to verified progress.** Keep the overall deadline. When progress can reverse, record the furthest point reached at each attempt so retracing the same stretch earns no extra retries.
 
 **Check for redundant writes after merging shared state.** A local addition followed by a removal can still require a deletion if a peer saved the same key. Read the current file, apply the pending changes and compare the result with what you read. Even when publication is redundant, refresh the local view.
@@ -177,6 +179,7 @@ This is the section to take seriously. The design in the doc was approved on 202
 
 | What happened | Why | What fixed it | The general rule |
 | --- | --- | --- | --- |
+| Both offline pickers sent a miner with two almost broken picks to work. | The kit counted both picks and crafting already saw its target of two. | Request four total when supplies cover two replacements and verify the usable count rose by two. | Test the planner and the action together when they count different things. *(Transfers.)* |
 | A scripted ladder descent stopped at the fourth snag, Y21. | Three earlier corrections exhausted the ride allowance. | Renew after four new blocks since the last attempt. The script reached Y16. It tests retry logic only and gives no estimate of field frequency. | Test separated failures and repeated failures at one spot under the same deadline. *(Transfers.)* |
 | A tiny placement save occupied 34 seconds in an iron trial. The slow operation and whether the save changed anything are unknown. | Even an unchanged merge ran directory creation, a temporary write and a rename. | Skip those three calls for identical JSON. In `test/placed.save.test.js`, virtual I/O fell from 20 to 2 ms for a cancelled placement. A changed save still cost 20 ms. | Measure avoided calls separately from elapsed gameplay time. A slow read or a necessary write can still stall the loop. *(Transfers.)* |
 | [A path-search speedup](../REVIEW-629-GAMEPLAY-PARITY.md) (#629) kept every block-break decision for the whole search. It matched the old answers on every benchmark. A review found that protection added mid-search was ignored. | The cache treated the break check as world-only because every rule in the list it knew about was flagged that way. A separate module changed the check itself on the shared prototype to read bot state. That state changes with no world event. | Offline fixture pins the stale answer, and the parent passes it. No production change yet. | A cache key must cover every input the cached function reads, including overrides installed elsewhere. Flags on one extension list are not proof. Benchmarks with fixed state cannot catch this. Change the state between bursts. *(Transfers.)* |
