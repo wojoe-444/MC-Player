@@ -157,7 +157,20 @@
     "Tool durability: a worn pickaxe in the kit chest counts as present today."
    ]
   },
-  { "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-24", "issue": 739, "title": "Coordinate settlement work by demand", "status": "provisional",
+   "requires": ["civ-13"], "unlocks": [],
+   "assumptions": [
+    "The fixture world of the CIV-13 and CIV-22 tests: a chest slot holds 64, fetch and store move items between chest and bag, 4 stone craft into 4 stone bricks, walking always arrives.",
+    "Both bot processes see one plan file on a shared disk; the exclusive lock (brain/board/store.js acquire) holds across them (unverified across two real bots).",
+    "The brick, charcoal and restock inputs are supplied stocked chests (fixtures), not the settlement's own renewable output."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/coord.test.js", "at": "2026-12-13", "result": "pass", "summary": "two bots on one plan file through the real brick, charcoal and restock loops: different work and no duplicate batch, handoff after interruption and after a lapsed lease, switching at saturation and back on new demand, owner cancellation mid-batch, zones, danger, stale reads, no credit without an observed chest gain; disabling each rule fails a test" }],
+   "remaining": [
+    "One offline-server run with two real bot processes on the C1 fixture: both opt in, split two targets, one is stopped mid-batch and the other finishes; judged by end probes of the chests, not by the plan file.",
+    "A bounded played run on observed, unsupplied stock (bricks from the bots' own cobblestone, bread from the food plot) with the joint output read from the chests."
+   ]
+  },
   { "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "planned", "unlocks": [] },
   { "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "planned", "unlocks": ["civ-32"] },
   { "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "planned", "unlocks": ["civ-33"] },
