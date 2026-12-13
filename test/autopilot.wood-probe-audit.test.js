@@ -23,8 +23,8 @@ const trunks = () => [NEAR, FAR].map(position => ({ position, name: 'oak_log' })
 
 // One observer for a whole journey, sampled on a fixed two-second grid like its setInterval.
 // Each trip ends on a grid sample, so its recorded time depends only on its own dwell.
-function journey(bot, mem, clock, walks = WALK) {
-  const observer = createObserver({ bot, mem, now: () => clock.t, Vec3, cfg: { rays: 0 } })
+function journey(bot, mem, clock, walks = WALK, cfg) {
+  const observer = createObserver({ bot, mem, now: () => clock.t, Vec3, cfg: { rays: 0, ...cfg } })
   let next = clock.t, at = () => bot.entity.position
   const until = end => {
     while (next <= end) { clock.t = next; bot.entity.position = at(next); observer.sample(); next += 2000 }
@@ -59,14 +59,14 @@ function makeBot(bag = []) {
 }
 
 // Real memory, observer and picker gate without the skill stack, for enumeration.
-function light(t, walks) {
+function light(t, walks, cfg) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wood-review-'))
   const bot = makeBot(), clock = { t: T0 }
   const open = () => memory.open({ dir, world: { id: 'wood-review' }, player: bot.username, now: () => clock.t })
   bot._memory = { world: open() }
   t.after(() => { bot._memory.world.dispose(); fs.rmSync(dir, { recursive: true, force: true }) })
   const S = { bot, dist: p => bot.entity.position.distanceTo(p), inZone: () => true, hazardNear: () => ({}) }
-  return { bot, clock, ...journey(bot, bot._memory.world, clock, walks),
+  return { bot, clock, ...journey(bot, bot._memory.world, clock, walks, cfg),
     restart: () => { bot._memory.world.save(); bot._memory.world.dispose(); bot._memory.world = open() },
     decide: () => { bot.entity.position = ORIGIN; return choose(S, trunks(), 6, 150000, () => false) },
     cost: tree => bot._memory.world.travelCost(ORIGIN, tree === 'near' ? NEAR : FAR) }
@@ -133,10 +133,11 @@ function rig(t, { stock = false } = {}) {
 const DWELLS = Array.from({ length: 16 }, (_, i) => 8 + i / 2)
 const tally = list => list.reduce((m, k) => ({ ...m, [k]: (m[k] || 0) + 1 }), {})
 
-function oneTrip(t, tree, dwell, walks) {
-  const r = light(t, walks)
+function oneTrip(t, tree, dwell, walks, cfg) {
+  const r = light(t, walks, cfg)
   r.stay(16000)
   r.trip(tree, dwell)
+  r.restart()
   const c = r.cost(tree)
   return { label: c.known ? `${c.basis}:${c.secs}` : 'none',
     legs: JSON.stringify(r.bot._memory.world.data.legs.map(l => [l.a.map(Math.round), l.b.map(Math.round), l.secs])) }
@@ -155,12 +156,12 @@ test('the recorded walk depends on when the bot leaves, not only on the route', 
 
 // Group the sixteen dwells by what one trip records, then run the full four-trip journey once
 // per unordered pair of groups for each trunk, weighted by the dwells behind it.
-function switchRate(t, walks) {
+function switchRate(t, walks, cfg) {
   const pairs = {}
   for (const tree of ['near', 'far']) {
     const by = new Map()
     for (const dwell of DWELLS) {
-      const { legs } = oneTrip(t, tree, dwell, walks)
+      const { legs } = oneTrip(t, tree, dwell, walks, cfg)
       if (!by.has(legs)) by.set(legs, { dwell, n: 0 })
       by.get(legs).n++
     }
@@ -169,7 +170,7 @@ function switchRate(t, walks) {
   }
   let switched = 0, total = 0
   for (const near of pairs.near) for (const far of pairs.far) {
-    const r = light(t, walks)
+    const r = light(t, walks, cfg)
     r.stay(16000)
     r.trip('near', near.x.dwell); r.trip('near', near.y.dwell); r.trip('far', far.x.dwell); r.trip('far', far.y.dwell)
     r.restart()
@@ -239,3 +240,102 @@ for (const stock of [false, true]) {
     assert.equal(await second.step(), 16)
   })
 }
+
+const SLIDE = { slideIdleStart: true }
+
+test('sliding departure retains every walk across phases and limits lead on the fixed grid', t => {
+  for (const walks of [WALK, { near: 4, far: 5 }]) for (const tree of ['near', 'far']) {
+    for (const dwell of DWELLS) {
+      const { label } = oneTrip(t, tree, dwell, walks, SLIDE)
+      const elapsed = walks[tree]
+      const sampled = 2 * (Math.ceil((dwell + elapsed) / 2) - Math.floor(dwell / 2))
+      assert.equal(label, 'walked:' + sampled, JSON.stringify({ tree, dwell, elapsed }))
+    }
+  }
+  assert.equal(switchRate(t, WALK, SLIDE), 38656)
+  assert.equal(switchRate(t, { near: 4, far: 5 }, SLIDE), 0)
+})
+
+test('sliding start includes a brief stop, splits at six idle seconds and ignores short legs', t => {
+  for (const pause of [4, 6]) {
+    const r = light(t, WALK, SLIDE)
+    r.stay(14000)
+    r.walk(NEAR, 4)
+    r.stay(pause * 1000)
+    const end = NEAR.offset(16, 0, 0)
+    r.walk(end, 4)
+    r.stay(6000)
+    r.walk(end.offset(15, 0, 0), 4)
+    r.stay(6000)
+    r.restart()
+    const legs = r.bot._memory.world.data.legs.map(l => [l.a[0], l.b[0], l.secs])
+    assert.deepEqual(legs, pause === 4 ? [[0, 32, 12]] : [[0, 16, 4], [16, 32, 4]])
+  }
+})
+
+test('irregular samples and sub-threshold position jitter use the last quiet sample', t => {
+  const r = light(t, WALK, SLIDE)
+  // Actual walk from 9.5 to 15.5 seconds. Last quiet sample at 8.1, arrival seen at 16.2.
+  for (const [ms, x] of [[0, 0], [2100, 0.1], [3800, 0], [6050, 0.2], [8100, 0],
+    [10100, 1.6], [11900, 6.4], [14150, 12.4], [16200, 16], [18100, 16.1], [22400, 16]]) {
+    r.clock.t = T0 + ms
+    r.bot.entity.position = ORIGIN.offset(x, 0, 0)
+    r.observer.sample()
+  }
+  r.restart()
+  assert.equal(r.bot._memory.world.data.legs[0].secs, 8.1)
+})
+
+test('a changed route keeps the full range and vetoes a switch after restart', t => {
+  const walks = { ...WALK }
+  const r = light(t, walks, SLIDE)
+  r.trip('near', 14)
+  r.stay(14000)
+  r.walk(ORIGIN.offset(8, 0, 24), 10)
+  r.walk(stand(NEAR), 10)
+  r.stay(10000)
+  r.walk(ORIGIN, 12)
+  r.trip('far', 14)
+  r.trip('far', 14)
+  r.restart()
+  assert.deepEqual(r.cost('near').range, [12, 20])
+  assert.deepEqual(r.cost('far').range, [6, 6])
+  assert.ok(!r.decide())
+})
+
+test('death and observer stop/start interrupt a walk before it can close', t => {
+  for (const event of ['death', 'stop']) {
+    const r = light(t, WALK, SLIDE)
+    r.observer.start()
+    try {
+      r.stay(14000)
+      r.walk(NEAR, 4)
+      if (event === 'death') r.bot.emit('death')
+      else { r.observer.stop(); r.observer.start() }
+      r.stay(8000)
+      assert.equal(r.observer.stats.errors, 0)
+    } finally { r.observer.stop() }
+    r.restart()
+    assert.equal(r.cost('near').known, false)
+  }
+})
+
+test('observer restart discards unfinished travel and pooled timings identify mixed history', t => {
+  const r = light(t)
+  r.trip('near', 12)
+  r.stay(8000)
+  r.walk(FAR, 6)
+  r.restart()
+  assert.equal(r.cost('far').known, false)
+  assert.equal(r.bot._memory.world.data.legs[0].slidingOk, undefined)
+  r.bot.entity.position = ORIGIN
+  for (const cfg of [SLIDE, undefined]) {
+    const j = journey(r.bot, r.bot._memory.world, r.clock, WALK, cfg)
+    j.trip('near', 12)
+    j.stay(8000)
+    r.restart()
+    const leg = r.bot._memory.world.data.legs.find(l => l.a[0] === 0)
+    assert.deepEqual([leg.slidingOk, leg.ok, leg.min, leg.max], [1, cfg ? 2 : 3, 12, 16])
+    assert.equal(r.cost('far').known, false)
+  }
+})

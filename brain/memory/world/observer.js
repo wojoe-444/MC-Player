@@ -50,6 +50,7 @@ function sampleView(bot) {
 function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log = () => {}, Vec3 = null }) {
   const V = Vec3 || require('vec3').Vec3
   const C = Object.assign({}, DEFAULTS, cfgIn)
+  const slideStart = C.slideIdleStart === true
   const dirs = fib(C.rays)
   const stats = { samples: 0, rays: 0, hits: 0, recorded: 0, followed: 0, probed: 0, corrected: 0, refused: 0, mobs: 0, containers: 0, budgetCuts: 0, errors: 0, lastSampleAt: null, lastError: null }
   let timer = null, first = null, spin = 0, leg = null, lastPos = null, lastWin = null
@@ -132,14 +133,16 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
     if (leg && leg.dim !== dim) { leg = null; lastPos = null }
     if (lastPos && I.dist(lastPos, here) > 80) leg = null          // a respawn or a long jump is not a walk
     const moved = lastPos ? I.dist(lastPos, here) > 0.4 : false
-    if (!leg) leg = { from: here, t0: t, lastMove: t, dim }
-    if (moved) leg.lastMove = t
+    // Keep the last stationary sample until departure. Once moving, count short
+    // stops as part of the trip, even if the route doubles back to its origin.
+    if (!leg || (slideStart && !leg.started && !moved)) leg = { from: here, t0: t, lastMove: t, dim }
+    else if (moved) { leg.lastMove = t; leg.started = true }
     lastPos = here
     const idle = t - leg.lastMove >= C.legIdleMs, long = t - leg.t0 >= C.legMaxMs
     if (idle || long) {
       const net = I.dist(leg.from, here)
-      if (net >= C.legMinDist) mem.observeTravel({ dim: leg.dim, from: leg.from, to: here, ms: Math.max(1000, (idle ? leg.lastMove : t) - leg.t0), ok: true, via: 'walked' })
-      leg = idle ? null : { from: here, t0: t, lastMove: t, dim }
+      if (net >= C.legMinDist) mem.observeTravel({ dim: leg.dim, from: leg.from, to: here, ms: Math.max(1000, (idle ? leg.lastMove : t) - leg.t0), ok: true, via: 'walked', slideIdleStart: slideStart })
+      leg = idle && !slideStart ? null : { from: here, t0: t, lastMove: t, dim }
     }
   }
 
@@ -185,6 +188,7 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
     first = setTimeout(sample, 500); if (first.unref) first.unref()
   }
   function stop() {
+    if (slideStart) { leg = null; lastPos = null }
     if (timer) clearInterval(timer); timer = null
     if (first) clearTimeout(first); first = null
     for (const [ev, fn] of listeners.splice(0)) bot.removeListener(ev, fn)

@@ -7,11 +7,26 @@ $env:NODE_PATH = 'C:/Users/walte/Downloads/MC-Player/node_modules'
 node --test --test-concurrency=1 test/autopilot.wood-probe-audit.test.js
 ```
 
-Nine checks pass in about 20 s. The #569 test (`test/autopilot.wood-choice.test.js`) still passes 33 of 33.
+The first nine checks preserve the default controls. The remaining checks exercise the opt-in timing change.
 
 ## Follow-up
 
-The findings below describe #569. The current regression checks the original reverse estimate through the default map query and requires both timber steps to choose the faster forward walk through a direction-specific query. The one-hour wall clock and observer timing are unchanged.
+The findings below describe #569. The current regression checks the original reverse estimate through the default map query and requires both timber steps to choose the faster forward walk through a direction-specific query. The one-hour wall clock and default observer timing are unchanged.
+
+### A3 timing experiment
+
+Set `api.worldMemoryCfg.observer.slideIdleStart = true` when constructing the bot's memory, or pass `cfg: { slideIdleStart: true }` directly to `createObserver`. Only boolean true opts in. The observer keeps the latest stationary position and time until movement exceeds 0.4 blocks between samples. The sample that closes a leg immediately anchors the next one. A pause under six sampled seconds during travel still counts toward elapsed time. The 16-block net minimum, three-minute cap, picker gates and replay judge are unchanged.
+
+The synthetic test saves and reopens the store before reading each trip. With 16 departure phases on the same two-second grid, all corrected walks were retained. True 12 and 6 second walks each measured exactly on four phases and two seconds high on twelve. True 4 second walks measured 4 or 6 seconds and true 5 second walks measured 6 or 8. The four-trip test weights equivalent phase pairs as in the original controls.
+
+| True near / far seconds | Default switches out of 65,536 | Sliding start switches out of 65,536 |
+| --- | ---: | ---: |
+| 12 / 6 (saving) | 9,001 | 38,656 |
+| 4 / 5 (slower alternative) | 9 | 0 |
+
+These results apply to this grid and these routes. Sampling can include time on both sides of a walk. With irregular samples the test's six-second walk measured 8.1 seconds. Slow drift can be missed, and larger jitter can start a leg. Short work stops can still merge destinations. A changed route with the same endpoints pools with older trips, so the tested 12-to-20 second spread vetoes the switch. Death, stopping the opted-in observer and reopening memory discard unfinished walks.
+
+This changes shared map evidence for resource and stock queries, forward-model return and hop estimates, timber selection, probe reports and preflight. Turning the option off affects future observations only. Inspect each saved `legs[]` entry's `slidingOk` (missing means zero) against `ok`. Equal positive counts mean all successes used sliding starts. A positive count below `ok` identifies mixed history, including when a later default run adds a success. Zero means no tagged successes. The pooled mean, extremes and latest timestamp cannot recover separate histories. Consumers still read the pooled cost. Use separate fresh synthetic stores for comparisons.
 
 ## Original verdict
 

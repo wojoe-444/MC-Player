@@ -176,6 +176,8 @@ function createWorldMemory(opts) {
     let leg = D.legs.find(l => l.dim === g0.dim && near(l.a, a) && near(l.b, b))
     if (!leg) { leg = { dim: g0.dim, a: [a.x, a.y, a.z], b: [b.x, b.y, b.z], n: 0, ok: 0, secs: 0, min: null, max: null, dist: Math.round(d), t: g0.t }; D.legs.push(leg); if (D.legs.length > CAPS.legs) D.legs.shift() }
     leg.n++; leg.t = Math.max(leg.t, g0.t)
+    // Count corrected successes alongside the pooled times, including across mode changes.
+    if (ok && o.slideIdleStart === true) leg.slidingOk = (leg.slidingOk || 0) + 1
     if (ok) { const s = o.ms / 1000; leg.secs = (leg.secs * leg.ok + s) / (leg.ok + 1); leg.ok++; leg.min = leg.min == null ? s : Math.min(leg.min, s); leg.max = leg.max == null ? s : Math.max(leg.max, s) }
     touch(); return { ok: true, leg: { n: leg.n, ok: leg.ok, secs: Math.round(leg.secs * 10) / 10 } }
   }
