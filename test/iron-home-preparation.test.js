@@ -198,13 +198,14 @@ for (const [x, goalX, paths] of [[5.5, 5, 0], [7.5, 7, 0], [3.5, 7, 1]]) test('s
   assert.equal(G.mission.shipment().delivered, 0)
 })
 
-for (const failure of ['zone', 'interrupted', 'hazard']) test('shaft approach stops on ' + failure, async t => {
+for (const failure of ['zone', 'interrupted', 'hazard', 'changed lip']) test('shaft approach stops on ' + failure, async t => {
   const { bot, sim, S, G, run, calls } = await shaftApproach(t, 5.5)
   if (failure === 'zone') S.zone = () => ({ workZone: { x: 5, z: 5, r: 1 } })
   if (failure === 'interrupted') bot.lookAt = async () => { bot._combat = { engaged: () => true } }
+  if (failure === 'changed lip') bot.lookAt = async () => { sim.set(5, 63, 5, 'magma_block') }
   if (failure === 'hazard') sim.set(7, 63, 5, 'magma_block')
   assert.equal(await run(), 'no path to registered shaft bottom')
-  assert.equal(calls.length, failure === 'interrupted' ? 1 : 0)
+  assert.equal(calls.length, ['interrupted', 'changed lip'].includes(failure) ? 1 : 0)
   assert.deepEqual(sim.cell().toArray(), [5, 64, 5])
   assert.ok(!bot.controlState.forward && !bot.controlState.sneak)
   assert.equal(G.mission.shipment().delivered, 0)
