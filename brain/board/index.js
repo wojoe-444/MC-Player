@@ -13,7 +13,12 @@
 //   A hold is a note of intent. It does not let anyone take an item from a chest or a player; permission() says so.
 'use strict'
 const path = require('path')
+const crypto = require('crypto')
 const Store = require('./store')
+// This process's hello key, made once when the module is first loaded. A pid alone is not enough: the OS may give a restarted bot the pid of the process before it, and the
+// board then took the new hello for a retry of the old one and dropped it as a duplicate (hellos stayed 1, silently). The nonce tells two processes apart; registering again in
+// the SAME process (a reconnect) keeps the same key, so a process still says hello once.
+const PROCESS_KEY = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`
 
 module.exports = function register(api) {
   const { bot } = api
@@ -49,7 +54,7 @@ module.exports = function register(api) {
 
   // say once that this process is here (which pid, when): the proof two processes share one board. Needs the world's clock, so it waits for the first time packet.
   let said = false
-  const hello = () => { if (said) return; const r = board.hello({ op: `hello-${process.pid}` }); if (r.ok) { said = true; log(`on the board of ${world} as ${writer} (pid ${process.pid}, seq ${r.seq})`) } else if (r.code !== 'no-clock') { said = true; log(`hello failed: ${r.code}: ${r.reason}`) } }
+  const hello = () => { if (said) return; const r = board.hello({ op: `hello-${PROCESS_KEY}` }); if (r.ok) { said = true; log(`on the board of ${world} as ${writer} (pid ${process.pid}, seq ${r.seq})`) } else if (r.code !== 'no-clock') { said = true; log(`hello failed: ${r.code}: ${r.reason}`) } }
   try { hello() } catch (e) { log('hello: ' + e.message) }
   if (!said) { const onTime = () => { try { hello() } catch (e) { log('hello: ' + e.message) } if (said) bot.removeListener('time', onTime) }; bot.on('time', onTime) }
 
