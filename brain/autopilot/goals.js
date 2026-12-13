@@ -5,6 +5,10 @@ const { LOG_RE, PLANK_RE, FOOD_VALUE, RAW_MEAT, PASSIVE_FOOD, ORE_RE } = require
 
 module.exports = function makeGoals(S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
+  let probe
+  if (process.env.OFFLINE_WOOD_PROBE === '1' && process.env.BENCH_PORT && /^campaign:/.test(process.env.BOT_WORLD_ID)) {
+    try { probe = require('./wood-probe')(S, api) } catch {}
+  }
   const file = api.statePath('autopilot-state.json')
   const load = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return {} } }
   const G = { state: load(), fails: {}, cool: {}, lastStep: null, log: [] }
@@ -458,11 +462,20 @@ module.exports = function makeGoals(S, M, api, log) {
     }
     if (!s.synthetic) { try { if (G.retry) G.retry.begin(s.id) } catch { /* fail open */ } }
     const t0 = Date.now(); let out = null
+    if (probe && (s.id === 'wood' || s.id === 'wood-stock')) {
+      try { S.woodProbe = probe(s.id) } catch {}
+    }
     try { r = await s.run() } catch (e) {
       if (e && e.name === 'StepTimeout') { note(`${s.id}: time budget used up, moving on`); r = false; out = 'timeout' }
-      else if (S.isAbort(e)) { stepEnd(s.id, 'aborted', t0); throw e }
+      else if (S.isAbort(e)) { out = 'aborted'; stepEnd(s.id, out, t0); throw e }
       else { log('GOAL_ERR', `${s.id}: ${e.stack || e.message}`); r = false; out = 'error' }
-    } finally { S.stepDeadline = 0 }
+    } finally {
+      S.stepDeadline = 0
+      if (S.woodProbe) {
+        try { S.woodProbe.finish(out || (r ? 'ok' : 'fail')) } catch {}
+        delete S.woodProbe
+      }
+    }
     stepEnd(s.id, out || (r === 'explore' ? 'explore' : r ? 'ok' : 'fail'), t0)
     // a hand-over to explore is judged by its walk: one that got somewhere passes (picked again in 2 s); one that walked nowhere fails like any
     // failed run, so its cooldown grows. Counted as a pass, a stuck explore re-picked the food step every 2 s (autopilot-stalled:food, smeo 16:04)

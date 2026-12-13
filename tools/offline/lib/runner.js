@@ -37,6 +37,7 @@ const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|MC_EMAIL|^A
 function botEnv(runDir, port, { botRandom = null, sharedDir = null, campaign = null, name = NAME, board = null, negotiate = false } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_ENV.test(k) && !/^BOT_(?:BOARD(?:_|$)|NEGOTIATE$|SETTLEMENT$)/i.test(k)) env[k] = v
+  for (const k of Object.keys(env)) if (/^OFFLINE_WOOD_PROBE$/i.test(k)) delete env[k]
   delete env.OFFLINE_PROJECT_TRIAL
   const pre = path.join(__dirname, '..', '..', 'bench', 'offline-preload.js').split(path.sep).join('/')
   const shared = sharedDir || path.join(runDir, 'bot-shared')
@@ -82,6 +83,8 @@ async function waitLoaded(rc, pts, ms = 60000) {
 //    worldUp / guardEveryMs (tests: the "is Walter's game up" probe and how often it runs; default guard.worldUp every 30 s) }
 async function runScenario(o) {
   const { sc, bedDir, log = () => {} } = o, ports = o.ports || G.PORTS
+  const wood = o.woodProbe && require('./wood-probe')
+  if (wood) wood.validate(o)
   const field = o.field
   if (field && (o.ignoreWorld || o.worldUp || o.guardEveryMs || o.ports || sc !== field.sc ||
       !o.campaign?.fresh || !o.campaign.config.board || o.campaign.config.negotiate ||
@@ -102,7 +105,7 @@ async function runScenario(o) {
   const settlement = sc.settlement && Settlement.approved(camp, A, o.world, o.approval)
   const minutes = sc.minutes * (o.minutesScale || 1)
   const checkpoint = () => readJson(path.join(A[0].stateDir, 'autopilot-projects.json'), null)
-  if ((trial || field) && fs.existsSync(runDir)) throw Error('trial needs a fresh run directory')
+  if ((trial || field || wood) && fs.existsSync(runDir)) throw Error('trial needs a fresh run directory')
   fs.mkdirSync(runDir, { recursive: true })
   fs.rmSync(path.join(serverDir, 'world'), { recursive: true, force: true })                 // a fresh flat world every run
   const wspec = o.world || { id: 'legacy', seed: 7, terrain: 'flat' }, plan = Fx.plan(sc, wspec), manifest = o.manifest || null
@@ -126,6 +129,7 @@ async function runScenario(o) {
       return finishFail(new Error(`campaign ${r.code}: ${r.reason}`))
     }
     resumed = r.resumed ? r : null
+    if (wood && (resumed?.seq !== o.woodProbe.seq || !Number.isSafeInteger(resumed.clock.dayTime))) return finishFail('wood checkpoint mismatch')
   }
   const pre = resumed ? { ok: true, problems: [] } : Fx.preCheck(plan)
   if (!pre.ok) { log(`  ${sc.name} [${wspec.id}]: fixture invalid before the server started: ${pre.problems.join('; ')}`); return fixtureFail(pre.problems, { stage: 'plan', ok: false, problems: pre.problems }) }
@@ -142,8 +146,10 @@ async function runScenario(o) {
     const [sx, sy, sz, syaw] = sc.start
     let before, fx = null, wb, pillarsBefore
     if (resumed) {
-      // the world is the checkpoint's: frozen at once, and nothing of the stage is built again (no commands, no mob kill, no bag, no teleport, no clock); its rules, border and forced chunks are saved in it
+      // Freeze the restored world without rebuilding the stage, changing the bag or teleporting.
       await c('tick freeze')
+      // Only disposable wood replays undo daylight drift during server startup.
+      if (wood) await c('time set ' + resumed.clock.dayTime)
       await c('scoreboard objectives add deaths deathCount')               // already in the saved world: the server says so and nothing changes
       before = startCounts; pillarsBefore = startPillars
     } else {
@@ -174,7 +180,7 @@ async function runScenario(o) {
     wb = W.blocks(world); pillarsBefore = W.pillars(wb.at, box, { ground: SURF }); wb.close()
     }
 
-    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id, omitJudge: !!trial || !!field })
+    for (const a of A) C.prepareBot(a.botDir, { codeDir: o.codeDir, commit: o.commit, modules: o.modules, vendorModules: o.vendorModules, bot: a.id, omitJudge: !!trial || !!field || !!wood })
     // no account, token or key file in any bot folder, whatever the checkout held (prepareBot leaves them out; this is the proof, before a bot starts)
     for (const a of A) { const s = Ag.findSecrets(a.botDir); if (s.length) throw new Error(`secret-looking file in the bot folder of ${a.id}: ${s.slice(0, 3).join(', ')}`) }
     // each bot's world memory (#448) is named by (world, player): the world is the campaign's, the player is the bot's profile name. What a resumed bot starts with is read here, before it runs.
@@ -194,6 +200,12 @@ async function runScenario(o) {
       log(`  ${sc.name}: campaign ${camp.name}: shared board ${bp.created ? 'created' : 'restored'} (seq ${bp.summary.seq}, world ${bp.summary.world})`)
     }
     const envs = Object.fromEntries(A.map(a => [a.id, botEnv(runDir, ports.game, { botRandom: o.botRandom != null ? o.botRandom : null, name: a.username, ...(camp ? { campaign: camp, sharedDir: Ag.sharedDirOf(a.botDir) } : {}), ...(boardOn ? { board: { dir: boardDir, agent: a }, negotiate: !!camp.config.negotiate } : {}) })]))
+    if (wood) {
+      const env = envs.ozo
+      for (const k of Object.keys(env)) if (/^(AUTOPILOT_WOOD_CHOICE|BOT_WORLDMEM)$/i.test(k)) delete env[k]
+      Object.assign(env, wood.flags(o.woodProbe.arm))
+      if (!A[0].memoryAtResume.worldOk || !A[0].memoryAtResume.playerOk || fs.existsSync(path.join(A[0].stateDir, 'wood-probe.jsonl'))) throw Error('missing memory or old wood evidence')
+    }
     const survey = field && field.monitor(field.arm, boardDir)
     if (field) field.prepare(field.arm, A, envs, worldId)
     if (settlement) Settlement.prepare(settlement, A, envs, resumed)
@@ -235,6 +247,10 @@ async function runScenario(o) {
       if (!resumeCheck.ok) {
         base.campaign.resume = resumeCheck
         throw new Error('resume verification failed before unfreeze, previous checkpoint preserved')
+      }
+      if (wood) {
+        base.woodStart = first.ozo
+        if (first.ozo.day !== resumed.clock.dayTime % 24000 || !camp.expect.inventory) throw Error('unverified wood start')
       }
       await c('tick unfreeze')
     } else {
@@ -302,6 +318,10 @@ async function runScenario(o) {
     await sleep(500)
     if (boardOn) { Bd.settle(boardDir); boardAtStop = Bd.summarize(boardDir) }          // a bot killed while it held the board's lock leaves the lock behind: gone with its owner
     await srv.stop(); srv = null
+    if (wood) {
+      base.woodProbe = wood.collect(readJsonl(path.join(A[0].stateDir, 'wood-probe.jsonl')), o.woodProbe.arm)
+      if (aborted || stopReason || seconds < minutes * 60 || sup.report().ozo.restarts) base.woodProbe.status = 'incomplete'
+    }
     if (trial && envs.ozo.OFFLINE_PROJECT_ARM) {
       const file = path.join(A[0].stateDir,'project-decisions.jsonl')
       base.project.strategy = require('./project-comparison').evidence(file, envs.ozo.OFFLINE_PROJECT_ARM)
@@ -316,7 +336,7 @@ async function runScenario(o) {
     }
     const afterCounts = T.blockCounts(world, ...box)
     // a campaign segment: the server is stopped (the world is flushed) and every bot is gone, so this is the moment of the checkpoint. It comes BEFORE the judging, so a bug in the judging cannot lose the segment.
-    if (camp) {
+    if (camp && !wood) {
       try {
         const pds = Object.fromEntries(A.map(a => [a.id, CI.readPlayerData(world, a.uuid)])), d0 = (a) => samplesBy[a.id].find(x => x.deaths != null)
         const deathsOf = (a) => ({ start: d0(a) ? d0(a).deaths : null, end: Math.max(0, ...samplesBy[a.id].map(x => x.deaths || 0)) })
