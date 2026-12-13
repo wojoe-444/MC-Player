@@ -25,7 +25,9 @@ function capture(dir) {
       const at = Date.parse(m[1])
       const stall = /^event loop stalled (\d{1,9}) ms \(step ([\w.-]{1,64}), task ([\w.-]{1,64})\)$/.exec(m[2])
       const slow = /^slow (timer|event '[\w:.-]+'|'[\w:.-]+' handler) (\d{1,9}) ms[,;]/.exec(m[2])
-      if (stall) rows.push({ at, ms: +stall[1], kind: 'stall', step: stall[2], task: stall[3] })
+      const startup = /^startup ([1-9]\d{0,9}) (require|setup|register|start) (\d{1,9}) ms (ok|failed)$/.exec(m[2])
+      if (startup) rows.push({ at, ms: +startup[3], kind: 'startup', pid: +startup[1], phase: startup[2], status: startup[4] })
+      else if (stall) rows.push({ at, ms: +stall[1], kind: 'stall', step: stall[2], task: stall[3] })
       else if (slow) {
         const source = /\/(brain\/[\w./-]+\.js:\d+:\d+|join\.js:\d+:\d+)\)?$/.exec(m[2].replaceAll('\\', '/'))
         rows.push({ at, ms: +slow[2], kind: slow[1], source: source?.[1] ?? null })
@@ -38,8 +40,10 @@ function capture(dir) {
 
 // A stalled callback can report only after the loop resumes. Compare the
 // interval, allowing one second for server timestamp precision.
-function overlap(lag, at) {
+function overlap(lag, at, life) {
   if (!lag || !Array.isArray(lag.rows)) return null
-  return { truncated: lag.truncated, rows: lag.rows.filter(r => r.at >= at - 15000 && r.at - r.ms <= at + 1000) }
+  return { truncated: lag.truncated, rows: lag.rows.filter(r =>
+    r.at >= at - 15000 && r.at - r.ms <= at + 1000 &&
+    (r.kind !== 'startup' || !life || (r.pid === life.pid && r.at >= life.start))) }
 }
 module.exports = { capture, overlap }

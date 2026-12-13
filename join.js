@@ -978,18 +978,23 @@ function routeChat(user, text, fromCmd = false) {
 }
 bot.once('spawn', () => setTimeout(() => {
   if (process.env.NO_BRAIN) return console.log('BRAIN disabled (NO_BRAIN)')
+  const startup = process._offlineBrainStartup
   try {
-    BRAIN = require('./brain')({
+    startup?.('require')
+    const attach = require('./brain')
+    startup?.('setup')
+    BRAIN = attach({
       dir: process.cwd(), stateDir: require('path').join(process.cwd(), 'brain', 'state'),
       bot, say, goals, tryGoto, stopNav, navigateRaw, navActive: () => !!navGoal, handleCommand, farm, excavation,
       jobs: { bedRoutine, indexChests, inspectStations, craftToolSet, runNavTest, runDoorTest, usePortal },
       routines, saveRoutines: () => require('fs').writeFileSync(ROUTINE_FILE, JSON.stringify(routines)),
       sleepWanted: () => !sleepBusy && Date.now() >= sleepRetryAt && sleepIsDue(),
       stopAllLegacy: () => { testing = false; indexing = false; excavation.stop(); farm.stop(); stopNav() }
-    })
+    }, startup)
+    startup?.('done')
     console.log('BRAIN loaded')
     try { BRAIN.scheduler.on('log', narrateSchedulerLog) } catch (e) { console.log('NARRATE_HOOK_ERROR', e.message) }
-  } catch (e) { BRAIN = null; console.log('BRAIN_LOAD_ERROR', e.stack || e.message) }
+  } catch (e) { startup?.('failed'); BRAIN = null; console.log('BRAIN_LOAD_ERROR', e.stack || e.message) }
 }, 4000))
 bot.on('kicked', r => console.log('KICKED', JSON.stringify(r).slice(0, 600)))
 bot.on('error', e => console.log('ERROR', e.stack || e.message))
