@@ -2,7 +2,13 @@
 
 **Audited revision:** main at `995bc3d`. **Question:** after the scheduled restart of Ozo, can an ordinary Ozo and Smeo keep harvesting, replanting, handing over and baking, with wheat conserved? **Method:** I traced the path by reading. Then I drove the production bakery, field, station, plan, board, negotiation and memory code through synthetic events in [`test/offline.audit-settlement-liveness.test.js`](../test/offline.audit-settlement-liveness.test.js). **Not done:** no server, bed, Minecraft, active or saved runs, campaign, live or held-out data, paid calls, schedules or process control. Production code, judges and existing tests are unchanged. The results show how the code reacts to the events I made up. They do not show how often those events happen in play.
 
-## Verdict
+## Follow-up after the audit
+
+The original findings below describe 995bc3d. The replant now refreshes an increased seed count only while the inspected plot is still empty. After placement, it accepts a one-seed debit observed on the equipped slot together with a visible wheat crop. The private action record preserves this confirmation before posting the receipt. A debit on another slot cannot substitute for it. The original net bag check remains available.
+
+The two interrupted pickup cases are mandatory regressions. The later pickup test emits a separate inventory update for consumption. A coalesced update that hides the debit, or a crash before the confirmation is saved, can still leave this action unresolved. The bot will not claim credit just because wheat appeared. No Minecraft measurement establishes how often these packet sequences occur. The independent server checks are unchanged.
+
+## Original verdict
 
 | Question | Answer |
 | --- | --- |

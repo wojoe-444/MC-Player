@@ -4,9 +4,7 @@
 // station, plan, board, negotiation and memory code. The world, bags, drops,
 // walking and process deaths are synthetic. No server, bed, run or live data.
 //
-// CONTROL tests pass today. GAP tests assert the desired behaviour, are marked
-// todo and currently fail without failing the run. Drop the todo mark when a
-// fix lands.
+// Late drops must not hide a measured debit or manufacture an unobserved one.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
@@ -211,17 +209,23 @@ test('CONTROL a mature cut waits for bag space without digging, then resumes', a
 })
 
 // A seed item entity from the cut that reaches the bag only after the replant
-// has saved its before-image. The baseline is never re-taken, so every later
-// turn compares against a count the bag can no longer return to.
-function straggler(when) {
+// has saved its before-image can hide the seed consumed by placement.
+function straggler(when, silent = false) {
   return async t => {
     const s = scenario(t)
+    const bot = s.w.agents.ozo.bot
+    bot.inventory = Object.assign(new (require('events').EventEmitter)(), bot.inventory)
+    bot.QUICK_BAR_START = 36
+    bot.quickBarSlot = 1
     let pending = 0, deliveredAfterBaseline = false
     const baseline = () => fs.existsSync(path.join(s.w.agents.ozo.folder, s.id + '.replant.0.0.json'))
     s.hooks.event = (who, kind, a) => {
       if (who !== 'ozo') return
       if (kind === 'pickup' && s.count('ozo/pickup') === 1) { a.bag.wheat_seeds -= 1; pending = 1 }
       if (when === 'after placing' && kind === 'wheat_seeds' && pending && baseline()) {
+        const n = a.bag.wheat_seeds
+        const seeds = count => ({ name: 'wheat_seeds', count })
+        bot.inventory.emit('updateSlot', silent ? 38 : 37, seeds(n + 1), seeds(n))
         a.bag.wheat_seeds += pending; pending = 0; deliveredAfterBaseline = true
       }
     }
@@ -240,11 +244,18 @@ function straggler(when) {
       last = await s.tick('ozo')
       if (last.state === 'blocked') reasons.push(last.why)
     }
+    assert.equal(bot.inventory.listenerCount('updateSlot'), 0)
+    if (silent) {
+      assert.equal(replanted(), false)
+      assert.equal(s.count('ozo/wheat_seeds'), 4)
+      return
+    }
     assert.ok(replanted(), 'the supplier should recover from an unrelated seed pickup; after 12 turns it is stuck with ' + JSON.stringify([...new Set(reasons)]))
     await s.drive(s.done)
     assert.equal(s.bag('ozo').wheat + s.bag('smeo').wheat + s.stock.wheat, 0)
     assert.equal(s.bag('smeo').bread, 2)
   }
 }
-test('GAP a late seed pickup while equipping for the replant leaves the supplier permanently blocked', { todo: 'replant baseline is never re-taken' }, straggler('while equipping'))
-test('GAP a late seed pickup after placing the replant leaves the supplier permanently blocked', { todo: 'replant baseline is never re-taken' }, straggler('after placing'))
+test('late seeds while equipping refresh the empty plot baseline', straggler('while equipping'))
+test('late seeds after placement preserve a measured held-slot debit', straggler('after placing'))
+test('a debit on another slot cannot confirm a replant', straggler('after placing', true))
