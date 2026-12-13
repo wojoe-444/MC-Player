@@ -503,7 +503,7 @@ async function delivery(t, { material, missingOutput = false, cycles, reload }) 
   }
   Object.assign(M.LD, {
     nearestShaft: () => shaft, shafts: () => [shaft], clearPlug: async () => 0,
-    rideTo: async () => { if (cycles) advance(60000); bot.entity.position = foot.offset(0.5, 0, 0.5); return true }
+    rideTo: cycles?.physics ? M.LD.rideTo : async () => { if (cycles) advance(60000); bot.entity.position = foot.offset(0.5, 0, 0.5); return true }
   })
   if (!cycles?.shortage) M.LD.up = async () => { bot.entity.position = home; return true }
   const Block = require('prismarine-block')(version)
@@ -1122,7 +1122,7 @@ test('iron checkpoints preserve both pickups and charged steps across eight deli
 })
 
 // Fixed side seams. Only expose a face from the adjacent open tunnel cell.
-function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, { sparse: mode, shortage, blockedClimbs = 0 }, reload) {
+function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, { sparse: mode, shortage, blockedClimbs = 0, physics }, reload) {
   const { bot } = S
   const Block = require('prismarine-block')(version)
   const cells = new Map(), drops = []
@@ -1189,6 +1189,7 @@ function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, { sp
   const back = () => walk(new Vec3(...shaft.bottom))
   S.goto = async (goal, opts) => {
     if (shortage) (costs.goals ??= []).push([goal.x, goal.y, goal.z, opts.dig, opts.escalate, opts.ms, opts.maxMs])
+    if (physics && goal.y === shaft.entry[1]) return { ok: false }
     if (shortage && goal.y === shaft.entry[1]) {
       walk(new Vec3(...shaft.entry))
       return { ok: true }
@@ -1204,7 +1205,7 @@ function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, { sp
     back()
     return { ok: true }
   }
-  M.LD.rideTo = async () => { costs.down++; advance(15000); bot.entity.position = new Vec3(...shaft.bottom).offset(0.5, 0, 0.5); return true }
+  if (!physics) M.LD.rideTo = async () => { costs.down++; advance(15000); bot.entity.position = new Vec3(...shaft.bottom).offset(0.5, 0, 0.5); return true }
   if (!shortage) M.LD.up = async () => {
     back()
     costs.up++
@@ -1213,8 +1214,9 @@ function sparseMine({ S, G, M, add, advance }, costs, shaft, home, consume, { sp
     bot.entity.position = home
     return true
   }
-  if (shortage) {
-    if (!reload) consume(registry.itemsByName.ladder.id, null, 5)
+  if (shortage && !reload) consume(registry.itemsByName.ladder.id, null, 5)
+  if (physics) physicalShaft(S, M.LD, costs, advance, physics, cells)
+  else if (shortage) {
     const down = M.LD.rideTo
     M.LD.rideTo = async (sh, y) => {
       if (y < sh.entry[1]) return down()
@@ -1387,4 +1389,106 @@ for (const [sparse, turns] of [
   assert.deepEqual([next.trip.delivered, next.S.count('raw_iron'), next.S.count('iron_ingot')], [1, 1, 1])
   const { spent } = next.G.mission.status().active
   assert.deepEqual([spent.runs, spent.failsTotal], [3, 1])
+})
+
+// Use the mined branch for collisions. Damage occurs after descent, before the loaded return.
+function physicalShaft(S, L, costs, advance, damage, cells) {
+  const { Physics, PlayerState } = require('prismarine-physics')
+  const Block = require('prismarine-block')(version)
+  const { bot } = S
+  const cache = new Map()
+  const world = { getBlock(p) {
+    const q = p.floored(), key = String(q)
+    if (!cache.has(key)) {
+      const rung = !q.x && !q.z && q.y >= 40 && q.y < 65
+      const b = rung ? Block.fromProperties(registry.blocksByName.ladder.id, { facing: 'west', waterlogged: false }, 0)
+        : Block.fromStateId(registry.blocksByName[q.y >= 65 ? 'air' : cells.get(key) || 'stone'].defaultState, 0)
+      b.position = q
+      cache.set(key, b)
+    }
+    return cache.get(key)
+  } }
+  const physics = Physics(registry, world)
+  costs.rides = []
+  const { up, rideTo: ride } = L
+  L.rideTo = async (sh, y, ...args) => {
+    if (y > sh.bottom[1]) return ride(sh, y, ...args)
+    costs.down++
+    return simulate(() => ride(sh, y, ...args))
+  }
+  L.up = async sh => {
+    if (++costs.up === 1) cache.clear()
+    if (costs.up === 1 && damage !== 'intact') {
+      const p = new Vec3(0, 42, 0)
+      const b = Block.fromStateId(registry.blocksByName[damage].defaultState, 0)
+      b.position = p
+      cache.set(String(p), b)
+    }
+    return simulate(() => up(sh))
+  }
+  async function simulate(run) {
+    const { block, wait, placeAgainst, canSee } = S
+    const { lookAt, clearControlStates, setControlState } = bot
+    const timeout = global.setTimeout
+    Object.assign(bot.entity, { effects: {}, velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0 })
+    bot.controlState = {}
+    bot.lookAt = async p => { const d = p.minus(bot.entity.position); bot.entity.yaw = Math.atan2(-d.x, -d.z) }
+    bot.clearControlStates = () => { bot.controlState = {} }
+    bot.setControlState = (k, value) => { bot.controlState[k] = value }
+    S.block = world.getBlock
+    S.canSee = b => b.position.equals(new Vec3(1, 42, 0)) && S.dist(b.position) < 4
+    S.placeAgainst = async (ref, face, name) => {
+      const p = ref.position.plus(face)
+      if (name !== 'ladder' || !p.equals(new Vec3(0, 42, 0)) || world.getBlock(p).name !== 'air') return false
+      await placeAgainst(ref, face, name)
+      cache.delete(String(p))
+      return true
+    }
+    let ticks = 0, powered = 0
+    function tick(ms) {
+      for (let i = 0; i < ms; i += 50) {
+        advance(50)
+        ticks++
+        if (bot.controlState.forward) powered++
+        const state = new PlayerState(bot, { forward: false, back: false, left: false, right: false, ...bot.controlState })
+        physics.simulatePlayer(state, world).apply(bot)
+        bot.emit('physicsTick')
+      }
+    }
+    S.wait = async ms => tick(ms)
+    global.setTimeout = (fn, ms) => { tick(ms); fn() }
+    try {
+      return await run()
+    } finally {
+      costs.rides.push({ ticks, powered, end: bot.entity.position.floored() })
+      global.setTimeout = timeout
+      Object.assign(S, { block, wait, placeAgainst, canSee })
+      Object.assign(bot, { lookAt, clearControlStates, setControlState })
+    }
+  }
+}
+
+for (const physics of ['intact', 'air', 'bedrock']) test('physical shaft ' + physics, async t => {
+  defaultSearch(t)
+  const cycles = { logs: 6, coal: 8, shield: true, turns: physics === 'bedrock' ? 5 : 3, sparse: 'late', baseline: 1, shortage: true, physics }
+  const { steps, costs, trip, S, G, inputs } = await delivery(t, { cycles })
+  const blocked = physics === 'bedrock'
+  assert.deepEqual([costs.down, costs.cuts, costs.blocks, costs.deeper], [1, 49, 48, []])
+  assert.equal(S.count('ladder'), physics === 'air' ? 6 : 7)
+  assert.equal(S.count('raw_iron'), blocked ? 2 : 1)
+  assert.equal(trip.delivered, blocked ? 0 : 1)
+  assert.deepEqual(inputs, blocked ? [] : [1])
+  const [down, ...returns] = costs.rides
+  assert.deepEqual(down.end, new Vec3(0, 40, 0))
+  assert.equal(returns.length, blocked ? 3 : 1)
+  for (const r of returns) {
+    assert.deepEqual(r.end, blocked ? new Vec3(0, 40, 0) : new Vec3(1, 65, 0))
+    assert.ok(r.powered > 0 && r.powered <= (blocked ? 210 : 230))
+  }
+  if (blocked) {
+    assert.deepEqual(steps, ['wood-stock', 'iron', 'iron', 'mission-hold', 'iron'])
+    const end = G.mission.status().history.at(-1)
+    assert.deepEqual([end.status, end.runs, end.value], ['failed', 3, 0])
+    assert.deepEqual(costs.goals.slice(2), Array(3).fill([1, 65, 0, false, false, 20000, undefined]))
+  } else assert.deepEqual(steps, ['wood-stock', 'iron', 'iron-smelt'])
 })
