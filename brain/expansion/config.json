@@ -1,0 +1,23 @@
+{
+  "_note": "Underground expansion (CIV-14 #734): one room and its corridor off the home chamber a human made, same floor level, dug from the floor (no pillars). Times in ms.",
+  "defaultHeight": 3,
+  "minHeight": 2,
+  "maxHeight": 4,
+  "maxSide": 9,
+  "maxCorridor": 24,
+  "hardMaxY": 150,
+  "minLight": 8,
+  "extraDiggable": [],
+  "protectedBoxes": [],
+  "maxActionsPerRun": 120,
+  "maxRunMs": 300000,
+  "maxContinues": 12,
+  "continueAfterMs": 3000,
+  "minFreeSlots": 2,
+  "dropWaitMs": 250,
+  "homeReach": 1.5,
+  "dangerRadius": 8,
+  "minHealth": 10,
+  "dangerRetries": 5,
+  "dangerRetryMs": 30000
+}

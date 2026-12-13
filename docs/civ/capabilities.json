@@ -56,7 +56,24 @@
     "Check private and reserved chest refusals and the work zone on a server (S.fetch skill contract, charcoal io)."
    ]
   },
-  { "id": "civ-14", "issue": 734, "title": "Expand underground rooms and corridors", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-14", "issue": 734, "title": "Expand underground rooms and corridors", "status": "provisional",
+   "requires": ["civ-02"], "unlocks": [],
+   "assumptions": [
+    "A human-made home chamber (C1) with a solid floor; the new room is on the same floor level (no stairs).",
+    "A pickaxe and enough torches for the plan are in the bag (supplied); the module never crafts or fetches them.",
+    "The client knows the blocks around the cell about to be dug (as the excavation job already assumes); hidden hazards are only checked next to that cell and through the air pocket a dig would join."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/expansion.plan.test.js", "at": "2026-12-13", "result": "pass", "summary": "corridor and dig order, torch cover, refusals, every stop reason of the check before a dig, pockets, verification from blocks" },
+    { "kind": "unit", "ref": "test/expansion.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock rock world: 5x5x3 room and corridor dug, lit, verified and walked home; stops before lava, cave, gravel and structures; zones; stop and restart; budgets; inputs; loads through brain/index.js" }
+   ],
+   "remaining": [
+    "One played run on the offline bed (C1 fixture plus rock round it): the room dug, every floor cell lit (observed block light), the bot walks home.",
+    "Server checks: raycast through torches, torch placement on a floor top face, drop pickup from the next cell, stopDigging mid-dig, pathing in a 1-wide corridor.",
+    "A played stop before a real hazard (lava or a cave) with nothing past it dug."
+   ]
+  },
   { "id": "civ-20", "issue": 735, "title": "Establish renewable iron production", "status": "planned", "unlocks": [] },
   { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
   {
