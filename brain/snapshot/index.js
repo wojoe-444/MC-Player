@@ -23,14 +23,52 @@ function blockString(b) {
   return keep.length ? `${b.name}[${keep.map(k => `${k}=${props[k]}`).join(',')}]` : b.name
 }
 
+// Stock Java blocks derive name and properties from state alone. Keep the first
+// full read for each state. Never cache missing blocks or reuse across captures.
+function snapshotReader(bot) {
+  const read = p => blockString(bot.blockAt(p)) || '?'
+  let source
+  try {
+    if (!require('../autopilot/fastscan').canFastScan(bot)) return read
+    source = Function.prototype.toString.call(require('prismarine-chunk/src/pc/1.18/ChunkColumn'))
+  } catch { return read }
+  const states = new Map(), checked = new Map()
+  const local = new Vec3(0, 0, 0)
+  return p => {
+    let id
+    try {
+      const col = bot.world.getColumnAt(p)
+      if (!col) return '?'
+      if (!checked.has(col)) {
+        const proto = Object.getPrototypeOf(col)
+        const methods = ['getBlock', 'getBlockStateId', 'getBiome', 'getBlockLight', 'getSkyLight', 'getBlockEntity']
+        checked.set(col, col.registry === bot.registry && methods.every(k => col[k] === proto[k]) &&
+          source.includes(Function.prototype.toString.call(col.getBlock)) &&
+          source.includes(Function.prototype.toString.call(col.getBlockStateId)))
+      }
+      if (checked.get(col)) {
+        local.set(p.x & 15, Math.floor(p.y), p.z & 15)
+        id = col.getBlockStateId(local)
+      }
+    } catch { return read(p) }
+    if (!Number.isInteger(id)) return read(p)
+    if (states.has(id)) return states.get(id)
+    const b = bot.blockAt(p)
+    const s = blockString(b) || '?'
+    if (b && b.stateId === id && s !== '?') states.set(id, s)
+    return s
+  }
+}
+
 // cells in order x fastest, then z, then y: run-length encoded as [paletteIndex, runLength, ...]. Unloaded cells are palette entry "?" (skipped on rebuild).
 function encodeWorld(bot, center, radius = RADIUS) {
   const [cx, cy, cz] = center, size = radius * 2 + 1
+  const read = snapshotReader(bot)
   const palette = [], index = new Map(), runs = []
   const idx = (s) => { let i = index.get(s); if (i === undefined) { i = palette.length; palette.push(s); index.set(s, i) } return i }
   for (let y = 0; y < size; y++) for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) {
     let s = '?'
-    try { s = blockString(bot.blockAt(new Vec3(cx - radius + x, cy - radius + y, cz - radius + z))) || '?' } catch { /* unloaded */ }
+    try { s = read(new Vec3(cx - radius + x, cy - radius + y, cz - radius + z)) } catch { /* unloaded */ }
     const i = idx(s), n = runs.length
     if (n && runs[n - 2] === i) runs[n - 1]++; else runs.push(i, 1)
   }
