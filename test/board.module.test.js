@@ -67,10 +67,27 @@ test('two bot processes, each with the environment the runner built, reach one b
   assert.deepStrictEqual(s2.results[0].records.map(r => r.id).sort(), ['ozo/iron', 'ozo/pond', 'smeo/wool'])
   assert.ok(s2.results[1].ok && s2.results[1].permission === false)
   assert.strictEqual(s2.results[2].records.find(r => r.id === 'ozo/iron').available, 1)
-  const sum = Bd.summarize(dir); assert.ok(sum.ok, JSON.stringify(sum))
-  assert.strictEqual(sum.writers.ozo.hellos, 2); assert.strictEqual(sum.writers.smeo.hellos, 2, 'each process said hello once; a restart says it again')
-  assert.strictEqual(sum.writers.ozo.pids.length, 2); assert.ok(sum.writers.ozo.pids.includes(o.pid) && sum.writers.smeo.pids.includes(s2.pid))
+  const sum = Bd.summarize(dir), detail = JSON.stringify({ sum, procs: { o, s, o2, s2 } }); assert.ok(sum.ok, detail)
+  // every process says, in its own log, that its hello reached the board (a hello that failed, e.g. on a lock, used to be silent)
+  for (const p of [o, s, o2, s2]) assert.ok(p.logs.some(l => l.includes(`as ${p.writer} (pid ${p.pid},`)), `pid ${p.pid} (${p.writer}) said no hello: ${detail}`)
+  assert.strictEqual(sum.writers.ozo.hellos, 2, detail); assert.strictEqual(sum.writers.smeo.hellos, 2, 'each process said hello once; a restart says it again: ' + detail)
+  // the board lists each writer's distinct pids: both of its processes' pids, which are two unless the OS reused the first pid for the restart (see the test below)
+  const distinct = (...ps) => [...new Set(ps)].sort((a, b) => a - b), sorted = (a) => [...a].sort((x, y) => x - y)
+  assert.deepStrictEqual(sorted(sum.writers.ozo.pids), distinct(o.pid, o2.pid), detail); assert.deepStrictEqual(sorted(sum.writers.smeo.pids), distinct(s.pid, s2.pid), detail)
   assert.strictEqual(sum.world, WORLD)
+})
+
+test('a restart that the OS gives the pid of the process before it still says hello again; reloading the module in one process still says it once', async () => {
+  const { dir, envs } = setup()
+  const o = await runBot(childEnv(envs.ozo), { age: 100, registers: 2, reload: true, calls: [] })
+  const once = Bd.summarize(dir); assert.ok(once.ok, JSON.stringify(once)); assert.strictEqual(once.writers.ozo.hellos, 1, 'a reconnect in the same process is not a new process: ' + JSON.stringify({ once, o }))
+  // the controlled interleaving: the restarted process reports the first one's pid, as Windows may hand it out again once the first has exited
+  const o2 = await runBot(childEnv(envs.ozo), { age: 200, reusePid: o.pid, calls: [{ verb: 'view' }] })
+  assert.strictEqual(o2.pid, o.pid); assert.ok(o2.results[0].ok, JSON.stringify(o2))
+  const sum = Bd.summarize(dir), detail = JSON.stringify({ sum, procs: { o, o2 } }); assert.ok(sum.ok, detail)
+  assert.ok(o2.logs.some(l => l.includes(`as ozo (pid ${o.pid},`)), detail)
+  assert.strictEqual(sum.writers.ozo.hellos, 2, 'the restart said hello again although its pid is the old one: ' + detail)
+  assert.deepStrictEqual(sum.writers.ozo.pids, [o.pid], detail); assert.strictEqual(sum.writers.smeo.hellos, 0, detail)
 })
 
 test('private stays private: the module reads nothing of the bot but its clock; what the bot does not publish is not on the board; the board lives outside both bots\' folders', async () => {

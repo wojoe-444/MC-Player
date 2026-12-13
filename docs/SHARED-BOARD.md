@@ -2,7 +2,7 @@
 
 Status 2026-12-11: **built and tested with local fixtures and real child processes; not yet run against a Minecraft server.** Depends on #441 (contracts) only for vocabulary, and on #461 (two agents in one campaign) for the wiring.
 Base: main at 91cc122 (includes #482). Code: `brain/board/` (`model.js` rules, `store.js` journal and lock, `index.js` the bot's door, `meta.json`), `tools/offline/lib/board.js` (the bed's side), small hooks in
-`tools/offline/lib/{runner,campaign-run,campaign}.js` and `bed.js`. Tests: `test/board.test.js` (14), `test/board.module.test.js` (4), `test/offline.board.test.js` (6), helpers `test/board.worker.js` and `test/board.module.worker.js`.
+`tools/offline/lib/{runner,campaign-run,campaign}.js` and `bed.js`. Tests: `test/board.test.js` (14), `test/board.module.test.js` (5), `test/offline.board.test.js` (6), helpers `test/board.worker.js` and `test/board.module.worker.js`.
 
 ## What it is
 
@@ -51,7 +51,7 @@ bed.js campaign run NAME                                            as before; t
   the restored one. The bed writes the header; a bot never creates a board.
 * **Two variables per bot, nothing else.** `botEnv` adds `BOT_BOARD_DIR` and `BOT_BOARD_WRITER` (= the agent id). No credential, no private path and no other writable shared state is added (`assertBoardIsolated` fails the start if the
   board overlaps a bot folder, a bot would carry a path into it, a writer id is shared or wrong, or the board holds a sign-in/key file; `assertIsolated` still refuses credential-like variables).
-* **Both processes get the same door.** `brain/board` is in the module list; with the two variables set it opens the board as that writer (the world id must match `BOT_WORLD_ID`), defines `bot._board` and says `hello` once with its pid
+* **Both processes get the same door.** `brain/board` is in the module list; with the two variables set it opens the board as that writer (the world id must match `BOT_WORLD_ID`), defines `bot._board` and says `hello` once per process with its pid (the hello's retry key is the pid plus a nonce made when the module first loads and retained across hot reloads, so a restart that gets a reused pid still says hello)
   after the world's first time packet. Without the variables it returns nothing and defines nothing: a single-player bot is exactly what it was. `BOT_BOARD=0` switches it off.
 * **Checkpoints and rollback.** The store got a general `shared` folder bucket (`save({ shared: { board } })`, `restore({ shared: { board } })`, manifest `shared`, stored under `shared/board/`, restored by the same
   stage-verify-swap as the world and the agents, never over a folder that is not ours). So **the world, both bots and the board are one moment**: restoring checkpoint k gives the board of checkpoint k, and a segment that dies before it
