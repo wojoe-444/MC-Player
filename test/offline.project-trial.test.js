@@ -94,6 +94,7 @@ for (const root of ['observatory','mining-base']) {
     t.mock.method(process,'kill',pid => kills.push(-pid))
     t.mock.method(cp,'spawn',(_,args,{ cwd, env }) => {
       joins++
+      fs.appendFileSync(path.join(cwd, 'idle.log'), new Date(now).toISOString() + ' lag event loop stalled 2500 ms (step gather, task autopilot)\n')
       fs.appendFileSync(path.join(cwd, 'join.log'), `SUPERVISOR started join.js pid ${100 + joins} at ${new Date(now).toISOString()}\n`)
       if (joins === 1) fs.appendFileSync(path.join(cwd, 'join.log'),
         `SUPERVISOR join.js exited (code 1) after 1s; restarting in 6s\nSUPERVISOR started join.js pid 201 at ${new Date(now).toISOString()}\n`)
@@ -166,6 +167,7 @@ for (const root of ['observatory','mining-base']) {
     assert.equal(result.checks.some(c => /field|diagnos/.test(c.id)),false)
     for (const bad of [worldId, JSON.stringify(tmp).slice(1,-1), 'OzoOffline', 'solo"']) assert.equal(JSON.stringify(field).includes(bad),false,bad)
     const kept = JSON.parse(fs.readFileSync(path.join(bedDir,'runs',result.id,'result.json')))
+    assert.deepEqual(kept.clientLag.ozo.rows.map(r => r.ms), [2500, 2500])
     assert.deepEqual(kept.relaunches.ozo, {
       childStarts: 3, childExits: 1, automaticChildRestarts: 1,
       supervisorRestarts: 0, plannedRestarts: 1, otherRequestedRestarts: 0, unrequestedRestarts: 1
