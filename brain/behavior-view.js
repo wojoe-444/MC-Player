@@ -3,9 +3,40 @@
 // usage:  const bsm = new BotStateMachine(bot, root);  const view = attachBehaviorView(bsm, '<stateDir>/behavior-tree.json')
 const fs = require('fs')
 const path = require('path')
+const { randomUUID } = require('crypto')
 const { NestedStateMachine } = require(path.join(__dirname, '..', 'vendor', 'node_modules', 'mineflayer-statemachine'))
 
+// This sibling of behavior/ stays cached across module reloads. Serialize even
+// a rename already submitted by a stopped view before publishing its successor.
+const writers = new Map()
+async function drain(file, writer) {
+  try {
+    while (writer.pending) {
+      const { owner, json } = writer.pending
+      writer.pending = null
+      let tmp
+      try {
+        await fs.promises.mkdir(path.dirname(file), { recursive: true })
+        if (owner.stopped) continue
+        tmp = file + '.' + randomUUID() + '.tmp'
+        await fs.promises.writeFile(tmp, json)
+        if (owner.stopped) continue
+        await fs.promises.rename(tmp, file)
+        tmp = null
+      } catch {
+        // Best effort. Keep the last good file and retry on the next snapshot.
+      } finally {
+        if (tmp) { try { await fs.promises.unlink(tmp) } catch {} }
+      }
+    }
+  } finally {
+    writers.delete(file)
+  }
+}
+
 function attachBehaviorView(bsm, file, opts = {}) {
+  file = path.resolve(file)
+  const owner = { stopped: false }
   const maxHist = opts.history || 40
   const ids = new Map()      // state object -> unique id
   const used = new Set()
@@ -43,6 +74,7 @@ function attachBehaviorView(bsm, file, opts = {}) {
   }
   let prevLeaf = null
   function write(record) {
+    if (owner.stopped) return
     try {
       const active = activePath()
       const leaf = active[active.length - 1] || null
@@ -50,16 +82,29 @@ function attachBehaviorView(bsm, file, opts = {}) {
       if (record && leaf !== prevLeaf) { history.push({ at: new Date().toISOString(), from: prevLeaf, to: leaf }); if (history.length > maxHist) history.shift() }
       prevLeaf = leaf
       const doc = { updatedAt: new Date().toISOString(), machine: opts.machine || 'root', nodes, transitions, active, history }
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      const tmp = file + '.tmp'
-      fs.writeFileSync(tmp, JSON.stringify(doc))
-      fs.renameSync(tmp, file)
+      // Freeze the history at capture time. Coalesce snapshots, never events.
+      const pending = { owner, json: JSON.stringify(doc) }
+      const current = writers.get(file)
+      if (current) current.pending = pending
+      else {
+        const writer = { pending }
+        writers.set(file, writer)
+        void drain(file, writer)
+      }
     } catch (e) { /* export must never break the bot */ }
   }
-  bsm.on('stateChanged', () => write(true))
+  const changed = () => write(true)
+  bsm.on('stateChanged', changed)
   const timer = setInterval(() => write(false), opts.everyMs || 5000)
   timer.unref && timer.unref()
   write(true)
-  return { write, stop: () => clearInterval(timer) }
+  function stop() {
+    owner.stopped = true
+    clearInterval(timer)
+    bsm.removeListener('stateChanged', changed)
+    const writer = writers.get(file)
+    if (writer && writer.pending && writer.pending.owner === owner) writer.pending = null
+  }
+  return { write, stop }
 }
 module.exports = { attachBehaviorView }
