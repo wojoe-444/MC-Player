@@ -33,8 +33,12 @@ function record(file) {
 if (!isMainThread && require.main === module) record(workerData)
 
 function start(o, runDir) {
-  if (o.hostCanary !== true || !o.campaign || o.ignoreWorld) return null
+  if (o.hostCanary !== true || o.ignoreWorld) return null
+  if (!o.campaign && !require('./baseline-canaries').eligible(o)) return null
+  if (o.campaign && o.baselineCanaries) return null
   try {
+    // The runner has written only the manifest at this point. Avoid mixing old evidence.
+    if (!o.campaign && fs.readdirSync(runDir).some(name => name !== 'manifest.json')) return null
     const worker = new Worker(__filename, {
       workerData: path.join(runDir, 'host-canary.jsonl'), env: {}, execArgv: [], trackUnmanagedFds: true
     })

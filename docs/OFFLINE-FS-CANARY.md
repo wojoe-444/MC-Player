@@ -1,5 +1,8 @@
 # Offline filesystem latency diagnostic
 
+For the guarded dev iron baseline and read-only analysis of aborted runs,
+see [iron baseline timing diagnostics](OFFLINE-IRON-BASELINE-CANARIES.md).
+
 For a future authorized ordinary offline campaign segment, append both
 `--host-canary --fs-canary` to the existing campaign run command. Both are off by
 default. The filesystem flag alone does nothing. The probe requires a fresh run
