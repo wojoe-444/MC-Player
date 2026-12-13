@@ -32,7 +32,10 @@ test('1.21.6 ore material differential through Mineflayer digTime only', () => {
       const tool = ['iron', 'copper', 'lapis'].includes(ore) ? stone : iron
       bot.heldItem = tool
       assert.equal(bot.digTime(original), prefix ? 6750 : 4550, name)
+      const expected = tool === stone ? (prefix ? 1700 : 1150) : (prefix ? 1150 : 750)
+      assert.equal(bot.digTime(candidate), expected, name)
       assert.equal(bot.digTime(candidate), bot.digTime(coal), name)
+      assert.deepEqual(candidate.harvestTools, original.harvestTools, name)
       for (const b of [original, candidate]) {
         assert.equal(minimumTool(b, [iron, stone]), tool, name)
         assert.equal(!!b.canHarvest(stone.type), tool === stone, name)
