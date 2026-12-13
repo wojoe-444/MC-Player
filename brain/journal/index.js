@@ -40,7 +40,8 @@ function botNames(root = ROOT) {
 // (telemetry flags), compacted (acquired). After a shrink the whole file is read again and the caller drops rows at or before st.lastT.
 function readNew(file, st, { whole = false } = {}) {
   let size
-  try { size = fs.statSync(file).size } catch { return { text: '', rewound: false } }
+  try { size = fs.statSync(file, { throwIfNoEntry: false })?.size } catch { /* unreadable this pass */ }
+  if (size == null) return { text: '', rewound: false }
   let text = '', rewound = false
   if (size < st.pos) {
     try { const old = fs.statSync(file + '.1'); if (old.size > st.pos) text += readRange(file + '.1', st.pos, Math.min(old.size, st.pos + MAX_READ_BYTES)) } catch { /* rewritten in place, not rotated */ }
@@ -104,8 +105,12 @@ module.exports = function register(api) {
     for (const [date, list] of byDate) {
       list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
       const file = path.join(dir, `${date}.jsonl`)
-      let size = 0; try { size = fs.statSync(file).size } catch { /* new day */ }
-      const keep = size > MAX_DAY_BYTES ? list.filter(e => e.sal) : list
+      // Salient events survive the cap at any size. Otherwise check afresh, even within the same day.
+      let keep = list
+      if (list.some(e => !e.sal)) {
+        let size = 0; try { size = fs.statSync(file).size } catch { /* new day */ }
+        if (size > MAX_DAY_BYTES) keep = list.filter(e => e.sal)
+      }
       counts.dropped += list.length - keep.length
       if (!keep.length) continue
       try { fs.appendFileSync(file, keep.map(e => JSON.stringify(e)).join('\n') + '\n'); counts.written += keep.length; dirty.add(date) } catch { /* a log is a nicety */ }
