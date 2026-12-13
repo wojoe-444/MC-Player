@@ -65,7 +65,7 @@ escalation disabled. A landing outside home leaves cargo in return
 for the picker. Injury with food selects eat first. A foreign dig
 opens no extension. Losing the drop or failing the ascent still charges
 one shortage failure, even when a blocked climber has gained raw iron.
-The latter case remains unresolved. Cancellation, task replacement and
+The failed climb is examined below. Cancellation, task replacement and
 timeout prevent pickup accounting. A denied smelt, missing input debit
 or missing output earns zero.
 
@@ -75,6 +75,35 @@ block beside the entry at y65. It cannot establish how often a late
 drop occurs or whether the extra descent would have found more ore
 on a different map. To compare, load the plan from 2a18dec and inspect
 the late case before its assertions.
+
+## Late pickup with a failed first climb
+
+The same seven-ladder fixture now stalls the first ride at the foot.
+The raw count rises from one to two during the walk back. The next
+ride succeeds. At 77f279e the failed turn left the shipment in prepare
+with zero cargo. On turn three the picker climbed, crafted ladders,
+set the baseline to two and went back down. It cut to y32 and reached
+81 cumulative cuts. Turn four ended with another shortage.
+
+| Through turn four | Descents | Climb attempts | Cuts | Extension depth | Verified ingots |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 77f279e | 2 | 3 | 129 | 8 | 0 |
+| Count gain before reporting failure | 1 | 2 | 49 | 0 | 1 |
+
+The failed turn now records one cargo in return and charges one
+failure without another movement request. The picker selects iron
+to return on turn three and iron-smelt on turn four. One raw remains.
+A clean restart at the foot also finishes with three charged mission
+runs and one cumulative failure. With every ride blocked, the picker
+holds once and the mission fails after three failed runs, scoring zero.
+Injury selects eat before retry. Missing gain leaves prepare unchanged.
+Cancellation, replacement of the task or shipment, and expiry prevent
+credit. Denied smelting or either missing inventory receipt scores zero.
+
+To compare, run the sparse shortage retry late case with the plan from
+77f279e and inspect the per-turn counts before assertions. This models
+an intact ladder with scripted ride outcomes. It does not test a broken
+rung, a real obstruction clearing, or the frequency of this sequence.
 
 ## Reproduce offline
 
