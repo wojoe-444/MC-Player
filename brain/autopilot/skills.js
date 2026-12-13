@@ -1119,6 +1119,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     const inv = {}; for (const it of bot.inventory.items()) inv[it.name] = (inv[it.name] || 0) + it.count
     if (S.inProjectField?.()) for (const [name, qty] of Object.entries(S.projectBill())) inv[name] = Math.max(0, (inv[name] || 0) - qty)
     try { const j = (S.junk ? S.junk() : []).filter(i => /^wooden_/.test(i.name)); if (j.length && j.length >= n) return { name: j[0].name, per: 1, have: j.filter(i => i.name === j[0].name).length } } catch {}
+    // A furnace takes one fuel type at a time. Avoid running dry and reopening
+    // it when charcoal alone covers the load. Keep the existing choice for
+    // loads reaching the watchdog's 150 s furnace wait at 10 s per item.
+    if (n > 8 && n < 15 && inv.coal === 1 && inv.charcoal >= 2) {
+      return { name: 'charcoal', per: 8, have: inv.charcoal }
+    }
     for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
     for (const n of Object.keys(inv)) if (inv[n] && PLANK_RE.test(n)) return { name: n, per: 1.5, have: inv[n] }
     for (const n of Object.keys(inv)) if (LOG_RE.test(n) && !/stripped/.test(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
