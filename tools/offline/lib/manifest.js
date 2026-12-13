@@ -33,7 +33,7 @@ function conditions({ sc, world, plan, timeLimitSec, campaign }) {
 // Runtime experiment switches affect play even when the commit and profile file match.
 function experimentFlags(env = process.env) {
   const flags = {}
-  for (const key of ['AUTOPILOT_RETRY', 'AUTOPILOT_MISSIONS', 'AUTOPILOT_IRON_SEARCH', 'AUTOPILOT_IRON_REVISIT', 'BRAIN_SKILLCONTRACT', 'BOT_WORLDMEM', 'BOT_EXPERIENCE', 'BRAIN_TRACE', 'BOT_ROUTES', 'BOT_TRAVELNET', 'BRAIN_SKILLLEARN', 'AUTOPILOT_FORWARD', 'AUTOPILOT_WOOD_CHOICE', 'AUTOPILOT_PROPOSALS', 'AUTOPILOT_INTERESTS', 'AUTOPILOT_PROJECTS', 'AUTOPILOT_PROJECT_EXECUTE']) {
+  for (const key of ['AUTOPILOT_RETRY', 'AUTOPILOT_MISSIONS', 'AUTOPILOT_IRON_SEARCH', 'AUTOPILOT_IRON_REVISIT', 'BRAIN_SKILLCONTRACT', 'BOT_WORLDMEM', 'OFFLINE_WALK_TIMING', 'BOT_EXPERIENCE', 'BRAIN_TRACE', 'BOT_ROUTES', 'BOT_TRAVELNET', 'BRAIN_SKILLLEARN', 'AUTOPILOT_FORWARD', 'AUTOPILOT_WOOD_CHOICE', 'AUTOPILOT_PROPOSALS', 'AUTOPILOT_INTERESTS', 'AUTOPILOT_PROJECTS', 'AUTOPILOT_PROJECT_EXECUTE']) {
     if (env[key] != null) flags[key] = /^(1|0|true|false|on|off|shadow)$/i.test(env[key]) ? env[key] : 'other'
   }
   return flags

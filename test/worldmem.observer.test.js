@@ -154,3 +154,30 @@ test('disposable offline trials use distinct map identities even at identical sp
   assert.strictEqual(a.BOT_WORLD_ID, 'offline:trial-a')
   assert.notStrictEqual(a.BOT_WORLD_ID, b.BOT_WORLD_ID)
 })
+
+test('offline walk timing is campaign-only and recorded in experiment flags', () => {
+  const env = { OFFLINE_WALK_TIMING: '1', BOT_WORLD_ID: 'campaign:demo:1', BENCH_PORT: '25630' }
+  const prior = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]))
+  const { experimentFlags } = require('../tools/offline/lib/manifest')
+  assert.deepEqual(experimentFlags(env), { OFFLINE_WALK_TIMING: '1' })
+  try {
+    for (const [worldId, port, enabled] of [['campaign:demo:1', '25630', true], ['offline:demo', '25630', false], ['campaign:demo:1', '', false]]) {
+      Object.assign(process.env, env, { BOT_WORLD_ID: worldId, BENCH_PORT: port })
+      const { bot, c, dir, api } = scene()
+      const mod = register({ bot, now: c.now, memoryGit: false, worldId, worldMemoryCfg: { observer: { rays: 8 } },
+        statePath: f => path.join(dir, 'state', f), profile: api.profile, log() {} })
+      mod.start()
+      try {
+        const sample = () => { c.adv(2000); bot._memory.look() }
+        sample(); sample(); sample()
+        for (let i = 1; i <= 5; i++) { bot.entity.position = new Vec3(0.5 + 4 * i, 64, 0.5); sample() }
+        sample(); sample(); sample()
+        const [leg] = bot._memory.world.data.legs
+        assert.equal(leg.slidingOk, enabled ? 1 : undefined)
+        assert.equal(leg.secs, enabled ? 10 : 14)
+      } finally { mod.stop() }
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prior)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+})

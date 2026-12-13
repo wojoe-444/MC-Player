@@ -168,7 +168,12 @@ module.exports = function register(api) {
   function startWorld() {
     if (wm || !worldEnabled()) return
     try {
-      const r = WM.attach({ bot, api, dir, log: (m) => api.log && api.log('memory', m), cfg: api.worldMemoryCfg || {} })
+      let cfg = api.worldMemoryCfg || {}
+      if (process.env.OFFLINE_WALK_TIMING === '1' && process.env.BENCH_PORT &&
+          /^campaign:/.test(process.env.BOT_WORLD_ID) && cfg.observer?.slideIdleStart == null) {
+        cfg = { ...cfg, observer: { ...cfg.observer, slideIdleStart: true } }
+      }
+      const r = WM.attach({ bot, api, dir, log: (m) => api.log && api.log('memory', m), cfg })
       if (r.mem) { wm = r; wmWhy = null; if (api.log) api.log('memory', `world memory on: ${r.identity.world.id} (${r.identity.world.source}) for ${r.identity.player}`) } else wmWhy = r.reason
     } catch (e) { wmWhy = 'error: ' + e.message; if (api.log) api.log('memory', 'world memory did not start: ' + e.message) }
     if (!wm && !wmTimer) { wmTimer = setInterval(() => { startWorld(); if (wm) { clearInterval(wmTimer); wmTimer = null } }, 10000); if (wmTimer.unref) wmTimer.unref() }
