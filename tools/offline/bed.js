@@ -8,7 +8,7 @@
 //   node tools/offline/bed.js run [--commit REF | --dir PATH] [--scenarios a,b] [--repeat N]      one code through the scenarios, one suite
 //   node tools/offline/bed.js compare --candidate REF|--candidate-dir PATH [--baseline REF] [--scenarios a,b | --for-order KEY] [--repeat N] [--json FILE]
 //                                                                      candidate against baseline (default origin/main): runs what is not cached, writes a verdict
-//   node tools/offline/bed.js baseline --commit REF [--scenarios a] [--set dev|legacy|acceptance] [--world id,id] [--limit N] [--repeat N] [--fresh]
+//   node tools/offline/bed.js baseline --commit REF [--scenarios a] [--set dev|legacy|acceptance] [--world id,id] [--limit N] [--repeat N] [--fresh] [--host-canary --fs-canary]
 //                                                                      a baseline pinned to one immutable commit: stage timings, fixture problems apart from bot failures (never --dir, never --ignore-world)
 //   node tools/offline/bed.js worlds [--set dev|legacy|acceptance]    the world sets (the frozen acceptance set shows only its pin unless --allow-acceptance)
 //   node tools/offline/bed.js scheduled                                what Task Scheduler runs: stays out of the way while Walter's world is up, else judges main
@@ -35,6 +35,7 @@ const Fx = require('./lib/fixture')
 const M = require('./lib/manifest')
 const Pr = require('./lib/pairing')
 const Bl = require('./lib/baseline')
+const Canaries = require('./lib/baseline-canaries')
 const Wd = require('./worlds')
 const Cp = require('./lib/campaign')
 const CR = require('./lib/campaign-run')
@@ -87,7 +88,7 @@ async function env({ needServer = true } = {}) {
 
 // one code (a commit or a folder) through the scenarios x worlds x repeats -> suite. Every run gets a manifest (lib/manifest.js); a commit's finished runs are cached by
 // their runKey (a --fresh run ignores the cache, and its result replaces the entry). A folder (the fixer's working copy) is never cached.
-async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD], fresh = false, abortOn } = {}) {
+async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD], fresh = false, abortOn, diagnostic } = {}) {
   let codeDir, commit = null, label
   if (spec.dir) { codeDir = path.resolve(spec.dir); label = 'dir:' + path.basename(codeDir); try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: codeDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() + '+changes' } catch { /* not a checkout */ } }
   else { const m = C.fromCommit(bedDir, REPO, spec.commit); codeDir = m.dir; commit = m.sha; label = spec.commit }
@@ -100,8 +101,9 @@ async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD],
   const runs = []
   for (let k = 0; k < repeat; k++) for (const world of worlds) for (const sc of list) {
     const plan = Fx.plan(sc, world)
-    const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60 }), code, profile, deps, repeatIndex: k, botRandom, bedVersion: versionOf([sc]), world, fresh })
-    const got = await St.cachedOrRun(bedDir, { manifest, fresh, dirty: !!spec.dir, run: () => runScenario({ sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: flag('ignore-world'), keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot }) })
+    const manifest = M.runManifest({ cond: M.conditions({ sc, world, plan, timeLimitSec: sc.minutes * scale * 60 }), code, profile, deps, repeatIndex: k, botRandom, bedVersion: Canaries.version(versionOf([sc]), diagnostic), world, fresh })
+    const run = () => runScenario({ ...diagnostic, sc, codeDir, commit, codeLabel: label, bedDir, jar: e.jar, java: e.java, modules: e.modules, vendorModules: e.vendorModules, ignoreWorld: flag('ignore-world'), keep: flag('keep'), minutesScale: scale, log, depsDiffer: C.depsDiffer(codeDir, REPO), world, manifest, botRandom, bot })
+    const got = diagnostic ? { result: await run() } : await St.cachedOrRun(bedDir, { manifest, fresh, dirty: !!spec.dir, run })
     const r = got.result
     if (got.cached) log(`  ${sc.name} [${world.id}] #${k}: cached run from ${got.at}`)
     runs.push(r)
@@ -111,8 +113,8 @@ async function runSuite(spec, list, e, { repeat = 1, worlds = [Wd.LEGACY_WORLD],
   const slim = (r) => ({ id: r.id, scenario: r.scenario, pass: r.pass, failed: r.failed, checks: r.checks, flags: r.flags, seconds: r.seconds, error: r.error, outcome: r.outcome || Fx.outcome(r), world: r.world, cached: r.cached || undefined,
     manifest: r.manifest && { conditionKey: r.manifest.conditionKey, runKey: r.manifest.runKey, world: r.manifest.world, repeatIndex: r.manifest.repeatIndex, profile: r.manifest.profile, dependencies: { resolved: r.manifest.dependencies && r.manifest.dependencies.resolved } },
     stages: r.stages, furthestStage: r.furthestStage, stalledBefore: r.stalledBefore, stepSeconds: r.stepSeconds, fixture: r.fixtureInvalid ? r.fixture : undefined })
-  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: versionOf(list), repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, fresh, runs: runs.map(slim) }
-  if (!spec.dir && s.complete) St.saveSuite(bedDir, s)
+  const s = { ...Sc.suite(runs, { code: label, commit, label }), version: Canaries.version(versionOf(list), diagnostic), repeat, worlds: worlds.map(w => w.id), set: worlds[0] && worlds[0].set, fresh, runs: runs.map(slim) }
+  if (!diagnostic && !spec.dir && s.complete) St.saveSuite(bedDir, s)
   return s
 }
 
@@ -243,15 +245,16 @@ async function baseline() {
   if (!opt('commit')) throw new Error('baseline needs --commit REF')
   const sha = C.resolveCommit(REPO, opt('commit')), want = opt('scenarios', 'iron-shaft-round-trip').split(',').filter(Boolean)
   const list = Cu.select({ names: want })        // the originals and, by name, the challenges
-  const worlds = pickWorlds(list), repeat = Number(opt('repeat', 1)), fresh = flag('fresh')
+  const diagnostic = Canaries.request({ hostCanary: flag('host-canary'), fsCanary: flag('fs-canary'), set: opt('set'), list, allowAcceptance: flag('allow-acceptance') })
+  const worlds = pickWorlds(list), repeat = Number(opt('repeat', 1)), fresh = !!diagnostic || flag('fresh')
   const e = await env(); if (!e.ok) { console.log('could not run: missing ' + e.missing.join(', ')); return 2 }
   const release = St.lock(bedDir); if (!release) { console.log('not now: another offline bed run holds the lock'); return 2 }
   try {
     const pf = await G.preflight({ bedDir }); if (!pf.ok) { console.log('not now: ' + pf.reason); return 2 }
     const startedAt = new Date().toISOString()
-    const s = await runSuite({ commit: sha }, list, e, { repeat, worlds, fresh })
+    const s = await runSuite({ commit: sha }, list, e, { repeat, worlds, fresh, diagnostic })
     if (s.aborted) { console.log('aborted: ' + s.aborted); return 2 }
-    const rep = Bl.report({ sha, ref: opt('commit'), scenarios: list, worlds, repeat, fresh, runs: s.runs, startedAt, finishedAt: new Date().toISOString(), bedVersion: versionOf(list), guard: { clientClosedAtStart: true, checkedEvery: '30 s while a run goes', preflight: pf.reason || 'ok' }, scale: Number(opt('scale', 1)) })
+    const rep = Bl.report({ sha, ref: opt('commit'), scenarios: list, worlds, repeat, fresh, runs: s.runs, startedAt, finishedAt: new Date().toISOString(), bedVersion: Canaries.version(versionOf(list), diagnostic), guard: { clientClosedAtStart: true, checkedEvery: '30 s while a run goes', preflight: pf.reason || 'ok' }, scale: Number(opt('scale', 1)) })
     const out = path.join(bedDir, 'baselines'); fs.mkdirSync(out, { recursive: true })
     const stem = path.join(out, `${sha.slice(0, 9)}-${want.join('+')}-${startedAt.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')}`)
     fs.writeFileSync(stem + '.json', JSON.stringify(rep, null, 1)); fs.writeFileSync(stem + '.md', Bl.markdown(rep))

@@ -45,23 +45,41 @@ function classify(processes, { bedDir = '' } = {}) {
 }
 
 // -> [{ pid, name, cmd }], or null when the list could not be read (treated as "up": when in doubt, stay out of the way)
-function listProcesses() {
+function listProcesses(onFailure) {
+  const started = process.hrtime.bigint()
+  function failed(r, kind = 'exit') {
+    // The runner persists the reason. Never include command lines, stderr or exception text.
+    const elapsed = Number((process.hrtime.bigint() - started) / 1000000n)
+    const code = r.error?.code
+    if (code) kind = ['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(code) ? code : 'spawn-error'
+    const status = Number.isInteger(r.status) ? r.status : 'none'
+    const signal = /^SIG[A-Z0-9]{1,10}$/.test(r.signal) ? r.signal : 'none'
+    if (typeof onFailure === 'function') onFailure([kind, elapsed + 'ms', 'status=' + status, 'signal=' + signal].join(' '))
+    return null
+  }
   if (process.platform !== 'win32') {
     const r = spawnSync('ps', ['-eo', 'pid=,comm=,args='], { encoding: 'utf8', timeout: 20000 })
-    if (r.status !== 0) return null
+    if (r.error || r.status !== 0) return failed(r)
     return r.stdout.split('\n').filter(Boolean).map(l => { const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l); return m ? { pid: +m[1], name: path.basename(m[2]), cmd: m[3] } : null }).filter(Boolean)
   }
   const ps = "Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' or Name='java.exe' or Name='node.exe'\" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js') { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress"
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
-  if (r.status !== 0) return null
+  if (r.error || r.status !== 0) return failed(r)
   const txt = String(r.stdout || '').trim()
-  if (!txt) return []
-  try { const j = JSON.parse(txt); return (Array.isArray(j) ? j : [j]).map(x => ({ pid: x.ProcessId, name: x.Name, cmd: x.CommandLine || '', ageSec: typeof x.Age === 'number' ? x.Age : undefined, conn: typeof x.Conn === 'number' ? x.Conn : undefined })) } catch { return null }
+  // This Node process itself must appear in the Windows query.
+  if (!txt) return failed(r, 'empty-output')
+  try {
+    const j = JSON.parse(txt)
+    const rows = Array.isArray(j) ? j : [j]
+    if (!rows.length || rows.some(x => !Number.isInteger(x?.ProcessId) || typeof x.Name !== 'string' || !x.Name)) return failed(r, 'invalid-output')
+    return rows.map(x => ({ pid: x.ProcessId, name: x.Name, cmd: x.CommandLine || '', ageSec: typeof x.Age === 'number' ? x.Age : undefined, conn: typeof x.Conn === 'number' ? x.Conn : undefined }))
+  } catch { return failed(r, 'invalid-output') }
 }
 
 function worldUp({ bedDir, list = listProcesses } = {}) {
-  const procs = list()
-  if (!procs) return { up: true, reasons: ['could not read the process list'] }
+  let detail = ''
+  const procs = list === listProcesses ? listProcesses(info => { detail = ' (' + info + ')' }) : list()
+  if (!procs) return { up: true, reasons: ['could not read the process list' + detail] }
   return classify(procs, { bedDir })
 }
 
