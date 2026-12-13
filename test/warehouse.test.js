@@ -228,6 +228,19 @@ test('interrupted after the withdrawal: the take is recorded from the bag, and t
   assert.strictEqual(book.active().length, 0)
 })
 
+test('a missing deposit readback cannot confirm delivery or leave phantom cargo', async () => {
+  const scene = world([[W1, chest({ bread: 30 })], [FARM, chest()]])
+  const bot = botIn(scene, { bag: { bread: 5 } })
+  const read = bot.io.readChest
+  bot.io.readChest = async pos => scene.count(FARM, 'bread') ? { error: 'closed' } : read(pos)
+  const state = {}
+  const result = await runRestock(bot.io, { warehouse: [W1], requests: [req(FARM, 'bread', 10)] }, state, { book: tmpBook(), by: 'A' })
+  assert.strictEqual(result.status, 'short')
+  assert.strictEqual(state.totals.delivered, 0)
+  assert.strictEqual(state.carry.length, 0)
+  assert.strictEqual(bot.bag.bread, 5)
+})
+
 test('interrupted during the delivery: the bag loss is recorded, so the bot never gives its own items away later', async () => {
   const w = world([[W1, chest({ bread: 30 })], [FARM, chest()]])
   const book = tmpBook()
@@ -238,7 +251,7 @@ test('interrupted during the delivery: the bag loss is recorded, so the bot neve
   await assert.rejects(runRestock(a.io, cfg, st, { book, by: 'A' }), { name: 'AbortError' })
   assert.strictEqual(w.count(FARM, 'bread'), 10)
   assert.strictEqual(st.carry.length, 0)
-  assert.deepStrictEqual(book.holds().map(h => [h.taken, h.delivered, h.state]), [[10, 10, 'closed']])
+  assert.deepStrictEqual(book.holds().map(h => [h.taken, h.delivered, h.state]), [[10, 0, 'closed']])
   stopNow = false
   const r = await runRestock(a.io, cfg, st, { book, by: 'A' })
   assert.strictEqual(r.status, 'stocked')

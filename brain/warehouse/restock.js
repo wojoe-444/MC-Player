@@ -113,9 +113,14 @@ async function put(io, pos, item, want, settle) {
     done = true
   } finally {
     moved = Math.max(0, Math.min(want, bag0 - io.count(item)))
-    if (!done) settle(moved, 0)
+    if (!done) settle(0, moved)
   }
-  return { moved }
+  try {
+    return { moved, after: await io.readChest(pos) }
+  } catch (error) {
+    settle(0, moved)
+    throw error
+  }
 }
 
 function spread(entries, n, fn) {
@@ -145,11 +150,14 @@ async function deliver(io, book, st, req, save, log) {
     st.totals.delivered += delivered; st.totals.lost += lost
     save()
   }
-  const { moved } = await put(io, req.chest, req.item, give, book1)
-  const after = await io.readChest(req.chest)
-  const arrived = after && !after.error ? Math.max(0, Math.min(moved, tally(after, req.item) - b0)) : moved
+  const { moved, after } = await put(io, req.chest, req.item, give, book1)
+  if (!after || after.error) {
+    book1(0, moved)
+    return { delivered: 0, error: 'could not verify consumer chest after deposit' }
+  }
+  const arrived = Math.max(0, Math.min(moved, tally(after, req.item) - b0))
   book1(arrived, moved - arrived)
-  const now = after && !after.error ? tally(after, req.item) : b0 + arrived
+  const now = tally(after, req.item)
   log(`delivered ${arrived} ${req.item} to ${keyOf(req.chest)} (${b0} -> ${now})${moved > arrived ? `; ${moved - arrived} left my bag and did not arrive` : ''}`)
   return { delivered: arrived, after: now }
 }
@@ -171,9 +179,8 @@ async function giveBack(io, book, st, c, save, log) {
   if (inBag <= 0 || !(await io.goto(c.from, 'warehouse chest'))) return
   const before = await io.readChest(c.from)
   if (!before || before.error) return
-  const { moved } = await put(io, c.from, c.item, inBag, record)
-  const after = await io.readChest(c.from)
-  const arrived = after && !after.error ? Math.max(0, Math.min(moved, tally(after, c.item) - tally(before, c.item))) : moved
+  const { moved, after } = await put(io, c.from, c.item, inBag, record)
+  const arrived = after && !after.error ? Math.max(0, Math.min(moved, tally(after, c.item) - tally(before, c.item))) : 0
   record(arrived, moved - arrived)
 }
 
