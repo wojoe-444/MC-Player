@@ -60,7 +60,14 @@ module.exports = function register(api) {
   try { hello() } catch (e) { log('hello: ' + e.message) }
   if (!said) { const onTime = () => { try { hello() } catch (e) { log('hello: ' + e.message) } if (said) bot.removeListener('time', onTime) }; bot.on('time', onTime) }
 
-  if (env.BOT_TEACH_COAL === '1') require('./teaching').install(api)
+  if (env.BOT_TEACH_COAL === '1') {
+    // Publication order and retry keys from the same replay as the last
+    // synchronous view. Keep these details off the public board door.
+    require('./teaching').install(api, id => {
+      const s = board.state, seq = s.records.get(id)?.seq
+      if (!s.ignored && seq && s.ops.get(id)?.seq === seq) return { epoch: s.header.created, seq }
+    })
+  }
   return { name: 'board', status: door.status }
 }
 module.exports.meta = require('./meta.json')

@@ -3,6 +3,7 @@
 // One short, voluntary coal survey per two-player board. Board facts are
 // directions only. The only memory input below is a fresh local observation.
 const fs = require('fs')
+const { canon, sha } = require('./model')
 const { Vec3 } = require('vec3')
 const { PRIORITY } = require('../scheduler')
 const { eyeOf, blockVisibleFrom } = require('../los')
@@ -30,12 +31,13 @@ function exclusions(api, mem) {
   return zones
 }
 
-function install(api) {
+function install(api, publication) {
   const { bot, scheduler, statePath } = api
   const board = bot._board
   if (board.unit !== 'tick' || !scheduler || !statePath ||
       Object.keys(board.summary().writers || {}).sort().join(',') !== 'ozo,smeo') return
   const teacher = board.writer === 'ozo'
+  const feedback = teacher && process.env.BOT_TEACH_COAL_FEEDBACK === '1'
   const policy = statePath('teaching.json')
   const receipt = statePath('coal-check.json')
   const memory = () => bot._memory?.world
@@ -88,11 +90,39 @@ function install(api) {
         Object.keys(b).sort().join(',') !== 'block,dim,x,y,z') return
     return vec(b)
   }
+  function identity() {
+    return bot.username?.toLowerCase() === 'ozooffline' && ['ozo', 'ozooffline'].includes(memory().player)
+  }
+  // Only a successful local publication can arm a look. Memory uses local
+  // milliseconds, unrelated to board ticks. Even a same-ms repeat changes n.
+  function snapshot(p, expiresAt) {
+    const r = cell(p), source = publication(lead)
+    if (!source || !identity() || r?.k !== 'coal_ore' || r.st !== 'p' || r.s !== 'sight' ||
+        !Number.isSafeInteger(r.t) || !Number.isSafeInteger(r.n) || r.t > (api.now?.() ?? Date.now())) return
+    return { world: board.world, player: memory().player, writer: board.writer, lead, dim, p,
+      ...source, expiresAt, seenAt: r.t, count: r.n }
+  }
+  function recheck(records, check, allowed) {
+    const p = current(records), sighting = records.find(r => r.id === lead)
+    if (!p || !allowed(p) || fuel() < 6 || eyeOf(bot).distanceTo(p) > 6 ||
+        api.nav?.nav?.current || api.nav?.nav?.digDepth || bot.pathfinder?.goal || bot.pathfinder?.movements?.canDig ||
+        check.owner !== 'smeo' || check.status !== 'open' || check.item !== undefined || sighting.item !== undefined ||
+        check.body?.lead !== lead || check.body.result !== 'corrected' || Object.keys(check.body).length !== 2 ||
+        check.createdAt < sighting.createdAt || check.createdAt > bot.time.age ||
+        check.createdAt >= sighting.expiresAt || check.expiresAt - check.createdAt !== 72000) return
+    const saved = snapshot(p, sighting.expiresAt), answer = publication(reply)
+    if (!saved || !answer || answer.seq <= saved.seq) return
+    const file = statePath('coal-feedback-' + sha(canon(saved)) + '.json')
+    if (fs.existsSync(file) || canon(read(statePath('coal-publication.json'))) !== canon(saved)) return
+    return { action: 'recheck', p, file, receipt: { ...saved, reply, replySeq: answer.seq, repliedAt: check.createdAt } }
+  }
   function plan() {
     const allowed = willing()
     if (!allowed) return
     const records = facts()
-    if (!records || records.some(r => r.id === reply)) return
+    if (!records) return
+    const check = records.find(r => r.id === reply)
+    if (check) return feedback ? recheck(records, check, allowed) : undefined
     if (teacher) {
       if (records.some(r => r.owner === 'ozo') || fuel() < 6) return
       const seen = memory().cellsNear(dim, bot.entity.position, 6, 64,
@@ -118,11 +148,11 @@ function install(api) {
     return { action: 'follow', p, created: records.find(r => r.id === lead).createdAt }
   }
 
-  function observe(p) {
+  function observe(p, coalOnly = false) {
     const eye = eyeOf(bot)
     if (eye.distanceTo(p) > 6 || !blockVisibleFrom(bot, eye, p)) return
     const name = bot.blockAt(p)?.name
-    if (!name || (teacher && name !== 'coal_ore') ||
+    if (!name || (coalOnly && name !== 'coal_ore') ||
         ['container', 'station', 'bed'].includes(classify(name)?.cat)) return
     // World memory independently checks the ray, dimension, range and light.
     const m = memory()
@@ -138,10 +168,23 @@ function install(api) {
     if (!job) return
     if (job.action === 'report') return report(job.result)
     const { p } = job
-    if (job.action === 'share') {
-      if (observe(p)) return board.fact({ lid: 'coal-sighting', topic, ttl: 6000, op: 'coal-sighting',
-        body: { dim, block: 'coal_ore', x: p.x, y: p.y, z: p.z } })
+    if (job.action === 'recheck') {
+      // Claim before looking. A hidden cell, failed save or crash spends
+      // this opportunity too. No navigation, retry or public response.
+      ctx.checkpoint()
+      fs.writeFileSync(job.file, JSON.stringify(job.receipt), { flag: 'wx' })
+      observe(p)
       return
+    }
+    if (job.action === 'share') {
+      if (!observe(p, true)) return
+      const result = board.fact({ lid: 'coal-sighting', topic, ttl: 6000, op: 'coal-sighting',
+        body: { dim, block: 'coal_ore', x: p.x, y: p.y, z: p.z } })
+      if (feedback && result.ok && !result.duplicate) {
+        const saved = snapshot(p, result.expiresAt)
+        if (saved && saved.seq === result.seq) fs.writeFileSync(statePath('coal-publication.json'), JSON.stringify(saved))
+      }
+      return result
     }
     const valid = () => {
       try {
