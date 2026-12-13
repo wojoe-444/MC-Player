@@ -177,8 +177,15 @@ module.exports = function ladder(bot, S, goals, v, log) {
       await S.goto(new goals.GoalNear(col.x, col.y, col.z, 2), { dig: true, ms: 45000, escalate: false }).catch(() => {})
       if (Math.abs(bot.entity.position.y - y) > 1.5) return false
     }
-    for (const n of [...sides.filter(open), ...sides.filter(c => !open(c))]) {
-      if (!open(n)) {
+    // Partition once in distance order. Only the first open side can be
+    // used before any await. Recheck every fallback after a failed approach.
+    const ready = [], blocked = []
+    for (const c of sides) {
+      if (open(c)) ready.push(c)
+      else blocked.push(c)
+    }
+    for (const n of [...ready, ...blocked]) {
+      if (n !== ready[0] && !open(n)) {
         if (S.dist(n.offset(0.5, 0.5, 0.5)) > 4.5 || !solid(n.offset(0, -1, 0))) continue
         if ((await S.clearCell(n)) !== 'ok' || (await S.clearCell(n.offset(0, 1, 0))) !== 'ok') continue
       }
