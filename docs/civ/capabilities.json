@@ -171,7 +171,21 @@
     "A bounded played run on observed, unsupplied stock (bricks from the bots' own cobblestone, bread from the food plot) with the joint output read from the chests."
    ]
   },
-  { "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "provisional",
+   "requires": ["civ-13"], "unlocks": [],
+   "assumptions": [
+    "A human sets the order (item, level, price limit, budget) and stocks the warehouse with emeralds (a stocked fixture, not renewable income); the selling villager already exists, has a job and is known to the villager module.",
+    "Villager offers are fixtures: a trade takes the price from the bag and gives the item at once; a restock is the fixture resetting uses, and the price rise from demand is set by hand.",
+    "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts)."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/supply.test.js", "at": "2026-12-13", "result": "pass", "summary": "an iron pickaxe order bought from observed offers and verified in the chest; after demand the second order waits while sold out, then buys after the restock at a raised price with ledger, seller receipts, warehouse loss and book in agreement; interruption and a crash inside the trade window booked once; reserve, other consumers, own emeralds and own pickaxe kept; price limit block and budget wait; chat module over real fetch and store skills and the real villager trader" }],
+   "remaining": [
+    "A played run with a real villager: offers read from a real trade window on 1.21.6, a real restock at its workstation and the price change from real demand.",
+    "Emeralds earned by the settlement (iron from civ-20 or crop sales) instead of a supplied warehouse stock, so the supply is renewable end to end.",
+    "Tool durability: a worn pickaxe in the order chest counts as present today."
+   ]
+  },
   { "id": "civ-31", "issue": 741, "title": "Establish a protected Nether supply route", "status": "planned", "unlocks": ["civ-32"] },
   { "id": "civ-32", "issue": 742, "title": "Prepare a human End expedition", "status": "planned", "unlocks": ["civ-33"] },
   { "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "planned", "unlocks": [] }

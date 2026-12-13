@@ -197,5 +197,8 @@ module.exports = function createTrader({ bot, say, gotoNear, tryGoto, goals, saf
     spent: state.totals.spent, earned: state.totals.earned, deals: state.ledger.length
   })
 
-  return { survey, visit, buy, sellCrops, refreshOffers, knownDeals, abort, snapshot, candidates }
+  const known = (id) => state.villagers[id] || null
+  function record(deal) { store.recordDeal(state, deal, { now: now(), ledgerMax: config.ledgerMax }); save() }
+
+  return { survey, visit, buy, sellCrops, refreshOffers, knownDeals, abort, snapshot, candidates, known, record, danger }
 }
