@@ -17,6 +17,20 @@ const clean = (r) => {
   assert.equal(new Set(digs(r.bot)).size, digs(r.bot).length, 'no cell dug twice')
 }
 
+test('a work zone narrowed while equipping stops the first dig', async () => {
+  const rules = {}
+  const bench = rig({ rules })
+  assert.ok(planned(bench).ok)
+  const equip = bench.bot.equip.bind(bench.bot)
+  bench.bot.equip = async (...args) => {
+    await equip(...args)
+    rules.workZone = { x: 0, z: 0, r: 1 }
+  }
+  await runAll(bench)
+  assert.ok(rules.workZone)
+  assert.deepEqual(digs(bench.bot), [])
+})
+
 test('from the stocked chamber: digs the corridor and a 5x5x3 room, lights it, verifies size, light and the way home, and walks back', async () => {
   const r = rig()
   const d = planned(r)

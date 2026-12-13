@@ -17,6 +17,7 @@
 // Every placement and every dig goes through a clear ray from the eye (engine.see); torches through brain/lighting/torches.js.
 const { Vec3 } = require('vec3')
 const FS = require('../autopilot/fastscan')
+const LOS = require('../los')
 
 const DEFAULTS = {
   cols: 4, rows: 3, species: 'birch', speciesFallback: ['birch', 'oak', 'spruce', 'acacia', 'jungle'], mode: 'surface',
@@ -190,6 +191,7 @@ module.exports = function createFarm({ bot, say, goals, config: C, state: S, sav
     const dirt = bot.inventory.items().find(i => i.name === 'dirt')
     const ref = bot.blockAt(new Vec3(s.x, s.y - 2, s.z)), at = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
     if (!dirt || !ref || !at || !L.isFree(at)) return false
+    if (!(await approach(ctx, at.position, 'a soil spot'))) return false          // within arm's reach and never standing in the cell the dirt goes into
     if (!(await eng.see(ctx, ref, 'a soil spot'))) return false
     try { await bot.equip(dirt, 'hand'); await bot.placeBlock(ref, new Vec3(0, 1, 0)) } catch (e) { log(`lift ${s.x},${s.z}: ${e.message}`) }
     await ctx.sleep(C.plantWaitMs ?? 150)
@@ -241,6 +243,17 @@ module.exports = function createFarm({ bot, say, goals, config: C, state: S, sav
     }
     return true
   }
+  const standsIn = (cell) => { const g = bot.entity.position.floored(); return g.x === cell.x && g.z === cell.z && Math.abs(g.y - cell.y) <= 1 }
+  // A standing cell next to `cell` (never the cell itself) from which `floor` is in view and in reach.
+  async function stepOut(ctx, cell, floor) {
+    for (const v of LOS.viewpoints(bot, floor.position)) {
+      if (v.x === cell.x && v.z === cell.z) continue
+      ctx.checkpoint()
+      const r = await eng.goto(ctx, new goals.GoalBlock(v.x, v.y, v.z), 'a torch spot', 15000, PLAIN)
+      if (r.ok && !standsIn(cell) && eng.isReach(floor.position) && (await eng.see(ctx, floor, 'a torch spot')) && !standsIn(cell)) return true
+    }
+    return false
+  }
   async function clearGrass(ctx, cell) {
     const b = bot.blockAt(cell)
     if (!b || !GRASS.test(b.name)) return !!b && L.isAir(b)
@@ -271,7 +284,9 @@ module.exports = function createFarm({ bot, say, goals, config: C, state: S, sav
       if (!(await approach(ctx, cell, 'a torch spot'))) { res.failed++; continue }
       if (!(await clearGrass(ctx, cell))) { res.failed++; continue }
       if (!(await eng.see(ctx, floor, 'a torch spot'))) { res.failed++; continue }
-      const r = await torches.place(ctx, bot.blockAt(floor.position))
+      let r = await torches.place(ctx, bot.blockAt(floor.position))
+      // the walk to a clear view can end inside the torch cell (a corner against a wall): step out to another viewpoint and try once more
+      if (!r.ok && standsIn(cell) && (await stepOut(ctx, cell, floor))) r = await torches.place(ctx, bot.blockAt(floor.position))
       if (r.ok) { res.placed++; S.stats.lit = (S.stats.lit || 0) + 1 } else { res.failed++; log(`torch ${t.x},${t.y},${t.z}: ${r.why}`) }
     }
     if (res.placed) save()

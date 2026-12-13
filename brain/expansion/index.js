@@ -28,12 +28,12 @@ function register(api) {
   const state = stateStore.load(file, log)
   const save = () => stateStore.save(file, state, api.now, log)
 
-  // the agreed zones (workZone, noDig, allow) the autopilot obeys too; read at most every 10 s
-  let rules = null, rulesAt = -Infinity
   const rulesFn = () => {
-    const t = api.now()
-    if (t - rulesAt > 10000) { rulesAt = t; try { rules = JSON.parse(fs.readFileSync(api.statePath('zone.json'), 'utf8')) } catch { rules = null } }
-    return rules
+    try {
+      const rules = JSON.parse(fs.readFileSync(api.statePath('zone.json'), 'utf8'))
+      if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return { unavailable: true }
+      return rules
+    } catch (error) { return error.code === 'ENOENT' ? null : { unavailable: true } }
   }
 
   const engine = createEngine({ bot: api.bot, say, goals: api.goals, tryGoto: api.tryGoto, safehand: api.safehand, stopNav: api.stopNav, canSee: api.canSee,

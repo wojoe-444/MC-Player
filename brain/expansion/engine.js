@@ -114,10 +114,14 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (b && los.canSee(b)) { block = b; break }
     }
     if (!block) throw new Hazard('no clear line of sight from a safe spot', [cell.x, cell.y, cell.z])
+    if (!bot.heldItem || bot.heldItem.name !== tool.name) await bot.equip(tool, 'hand')
+    guard(ctx, sum)
+    rulesCache = rulesFn()
+    if (rulesCache?.unavailable) throw new Hazard('cannot verify zone rules', null)
+    if (P.outsideWorkZone(rulesCache, state.plan)) throw new Hazard('the edge of my agreed work zone', null)
     r = check(cell)
     if (!r.ok) throw new Hazard(r.why, r.at)
     if (r.done) { if (r.adopt) for (const k of r.cells || [cell.k]) markOpen(k); save(); return }
-    if (!bot.heldItem || bot.heldItem.name !== tool.name) await bot.equip(tool, 'hand')
     sum.actions++
     try { await bot.dig(block, true) } catch (e) { if (stopFlag) throw abortError(); ctx.checkpoint(); log(`dig ${cell.k}: ${e.message}`) }
     const after = get(cell.x, cell.y, cell.z)
@@ -190,6 +194,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const sum = { t0: now(), actions: 0, dug: 0, adopted: 0, torches: 0, capped: null, needs: null, hazard: null, complete: false }
     rulesCache = rulesFn()
     try {
+      if (rulesCache?.unavailable) throw new Hazard('cannot verify zone rules', null)
       if (P.outsideWorkZone(rulesCache, state.plan)) throw new Hazard('the edge of my agreed work zone', null)
       await safehand.stow()
       state.halt = null; state.lastRun = now(); save()
@@ -266,6 +271,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const r = P.makePlan({ home: state.home, room: roomSpec }, C)
     if (!r.ok) return r
     const pl = r.plan, rules = rulesFn()
+    if (rules?.unavailable) return { ok: false, why: 'cannot verify zone rules' }
     if (P.outsideWorkZone(rules, pl)) return { ok: false, why: 'part of it is outside my agreed work zone.' }
     const cells = P.allCells(pl)
     const ruled = cells.find(c => rules && Array.isArray(rules.noDig) && rules.noDig.some(n => Math.hypot(c.x - n.x, c.z - n.z) <= n.r) &&
