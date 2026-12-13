@@ -4,7 +4,7 @@
 
 ## Protocol version
 
-`settled-base-learning-v2` changes probe eligibility and retires ambitions as a score after [audit findings F1, F4 and F5](AUDIT-SETTLEMENT-LEARNING.md). Start a separate study for v2. Keep v1 ledgers, checkpoints, reports and their original frozen checkout together. Use that checkout to inspect v1. The policy check rejects v1 ledgers under v2, including for report and resume. Do not relabel, rewrite or pool them. Gametime alone cannot reconstruct the missing daylight observations.
+`settled-base-learning-v2` changes probe eligibility and retires ambitions as a score after [audit findings F1, F4 and F5](AUDIT-SETTLEMENT-LEARNING.md). Start a separate study for v2. Keep v1 ledgers, checkpoints, reports and their original frozen checkout together. Use that checkout to inspect v1. The policy check rejects v1 ledgers under v2, including for report and resume. Do not relabel, rewrite or pool them. Likewise keep earlier v2 results with their original frozen checkout and summary rules. Gametime alone cannot reconstruct the missing daylight observations.
 
 ## Field card (PowerShell, from a clean committed checkout)
 
@@ -27,7 +27,7 @@ node tools/offline/learning.js step $trial.id --play-one
 node tools/offline/learning.js report $trial.id
 ```
 
-Save the returned ID and plan outside the checkout. The first step stages a common origin. Inspect it before any gameplay. For each subsequent session run the same single step command once, review the next job and inspect any concerns before continuing. No automatic chaining. From a new shell set NODE_PATH again and assign the printed ID to $trial.id or substitute the literal ID. Report verifies checkpoint bytes without starting Java or taking the bed lock. Export the final report outside the checkout and retain the local evidence. Redact paths and logs before sharing. Never publish server.properties, which contains a disposable RCON password.
+Save the returned ID and plan outside the checkout. The first step stages a common origin. Inspect it before any gameplay. For each subsequent session run the same single step command once, review the next job and inspect any concerns before continuing. No automatic chaining. From a new shell set NODE_PATH again and assign the printed ID to $trial.id or substitute the literal ID. Report requires a clean checkout at the exact plan.head commit and verifies checkpoint bytes without starting Java or taking the bed lock. Export the final report outside the checkout and retain the local evidence. Redact paths and logs before sharing. Never publish server.properties, which contains a disposable RCON password.
 
 ```powershell
 # From another shell with the same ID, or use Ctrl+C in the running shell
@@ -61,7 +61,13 @@ The workspace is under ~/.mc-player-offline/learning-XXXXXX. An atomic checksumm
 
 ## Prespecified analysis
 
-Report every five-day point and every probe, including attempts, skips, ticks, costs, start checks, checkpoint hashes and denominators. Curves contain retained, reset and retained minus reset. Zero is a measured tie. Null means missing evidence or no opportunity. A missing arm leaves the pair missing. Main trajectories are confounded by environmental progress. Use only matched probe differences for the descriptive mean per metric, reporting coverage out of four. Inspect retries separately. These are repeated measures on one history. No independent-history confidence interval, significance test, composite win or automatic promotion. Include negative differences and failed starts. Do not pool with #453's directed route task.
+Report every five-day point and every probe, including attempts, skips, ticks, costs, start checks, checkpoint hashes and denominators. Curves contain retained, reset and retained minus reset. Zero records a raw tie. Null means missing evidence or no opportunity. A missing arm leaves the pair missing. Main trajectories are confounded by environmental progress. Report coverage out of four using the rule below. Inspect retries separately. These are repeated measures on one history. No independent-history confidence interval, significance test, composite win or automatic promotion. Include negative differences and failed starts. Do not pool with #453's directed route task.
+
+Keep natural time. Each probe's opportunity record gives each arm's start daytime and projected daylightTicks in [1800, 11500) over exactly 6,000 ticks, wrapping at 24,000. This projection ignores overshoot and possible sleep. Trips, crafted item increments and injuries describe the observed window. Missing arms or unavailable counts stay null. Daylight is context, never a matching override or proof of activity.
+
+For matched probes, idle means both arms recorded zero trips, zero crafts and zero injuries, even in daylight. Any positive count establishes activity. Otherwise an incomplete record leaves activity unknown. Per metric, separate zero deltas into idleTies, unknownActivityTies and measured ties (activity observed). A tie without opportunity is not evidence of no effect. Only measured ties and all finite nonzero matched differences enter observed and meanDelta. Keep the raw deltas for inspection. This activity screen depends on outcomes and the mean is descriptive only.
+
+Preregister recovery as expected null because injuries should be rare with mob spawning off. Navigation is also expected null in windows with zero projected daylight work. These expectations concern missing denominators. Keep actual observations whenever both arms supply the required opportunities.
 
 | Curve | Measurement within each block or probe | Limitation |
 | --- | --- | --- |
