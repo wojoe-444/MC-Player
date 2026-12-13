@@ -110,7 +110,23 @@
     "A bounded played run (runs and minutes stated) on observed, unsupplied iron: nothing seeded in any chest, the output chest read at both ends, and golem kills counted by the server to separate drops from iron put in by hand."
    ]
   },
-  { "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-21", "issue": 736, "title": "Establish renewable mob-drop production", "status": "provisional", "unlocks": [],
+   "assumptions": [
+    "The mob farm already exists and is declared: its spawning space, drop and whatever kills the mobs are outside this job (a person built it, or the bot's own mob farm build). The bot only checks that a hopper feeds the collection chest.",
+    "Whatever arrives in the collection chest between two of the bot's reads is the farm's output, unless a person declares it as supplied by hand; nothing else tells a drop from an item put in by hand.",
+    "The sorting chests and the kinds they take are named by a person; kinds with no chest stay in the farm's chest, and items that are not mob drops are never taken."
+   ],
+   "evidence": [
+    { "kind": "unit", "ref": "test/mobdrops.test.js", "at": "2026-12-13", "result": "pass", "summary": "mock world: old stock in the collector and in the sorting chests read at commissioning and never credited; repeated mob deliveries sorted by kind and credited equal to the mock's drop ledger; declared hand inputs, disturbed windows, a failed read and extra units in an output chest kept apart and never credited; partial stores settle old stock first; per-kind renewal after two refills from an observed empty read; the bot's own units never stored; no placing, digging or attacking; dry farm, changed farm, stop and resume; commands, reuse of the mob farm's chest and loading through brain/index.js" }
+   ],
+   "remaining": [
+    "Building an isolated farm from a supplied settlement (issue #736 asks for it; this provisional step covers collection, sorting and storage only).",
+    "One played run on the offline bed: a mob farm dropping into a hopper over the collection chest, the bot collecting and sorting across at least two refills, every chest read at both ends.",
+    "Server checks: taking from a hopper-fed double chest while the hopper delivers, line of sight to the collector from where the bot stands, the existing kill routine and this job sharing the farm's chest.",
+    "A bounded played run (runs and minutes stated) on unsupplied drops: nothing seeded in any chest, and a server kill or drop counter to tell drops from items put in by hand."
+   ]
+  },
   {
    "id": "civ-22", "issue": 737, "title": "Manufacture bulk building materials", "status": "provisional", "unlocks": [],
    "assumptions": [
