@@ -50,13 +50,29 @@ function listProcesses(onFailure) {
   return readProcesses(onFailure)
 }
 
-function readProcesses(onFailure, bedDir) {
+// Read only complete, fixed-format lines, even if PowerShell was killed mid-query.
+// Offsets are relative to PowerShell's stopwatch, excluding process startup.
+function readPhases(stderr, sample) {
+  if (typeof stderr !== 'string') return
+  const keys = ['startMs', 'processesMs', 'connectionsMs']
+  let previous = -1
+  for (const match of stderr.matchAll(/^MCGuard([012])=(\d{1,5})\r?\n/gm)) {
+    const key = keys[match[1]], ms = Number(match[2])
+    if (sample[key] === null && ms >= previous && ms <= 60000) {
+      sample[key] = ms
+      previous = ms
+    }
+  }
+}
+
+function readProcesses(onFailure, bedDir, sample) {
   const started = process.hrtime.bigint()
   function failed(r, kind = 'exit') {
     // The runner persists the reason. Never include command lines, stderr or exception text.
     const elapsed = Number((process.hrtime.bigint() - started) / 1000000n)
     const code = r.error?.code
     if (code) kind = ['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(code) ? code : 'spawn-error'
+    if (sample) sample.outcome = kind
     const status = Number.isInteger(r.status) ? r.status : 'none'
     const signal = /^SIG[A-Z0-9]{1,10}$/.test(r.signal) ? r.signal : 'none'
     if (typeof onFailure === 'function') onFailure([kind, elapsed + 'ms', 'status=' + status, 'signal=' + signal].join(' '))
@@ -74,8 +90,22 @@ function readProcesses(onFailure, bedDir) {
   const outside = /^[A-Za-z]:\\[A-Za-z0-9_. \\-]+$/.test(mine)
     ? ` -and ($_.CommandLine -cmatch '[^ -~]' -or -not $_.CommandLine.Replace('/', '\\').ToLowerInvariant().Contains('${norm(mine).replace(/\\$/, '')}\\'))`
     : ''
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='javaw.exe' or Name='java.exe' or Name='node.exe'" | Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js'${outside}) { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress`
+  const query = `Get-CimInstance Win32_Process -Filter "Name='javaw.exe' or Name='java.exe' or Name='node.exe'"`
+  const select = `Select-Object ProcessId,Name,CommandLine,@{n='Age';e={[int]((Get-Date)-$_.CreationDate).TotalSeconds}},@{n='Conn';e={ if ($_.CommandLine -match 'join\\.js'${outside}) { @(Get-NetTCPConnection -OwningProcess $_.ProcessId -State Established -ErrorAction SilentlyContinue).Count } else { 0 } }} | ConvertTo-Json -Compress`
+  // Save $? immediately after BOTH pipelines. A successful marker or valid
+  // partial JSON must never turn a failed enumeration into a clear guard.
+  const mark = i => `try { [Console]::Error.WriteLine('MCGuard${i}=' + $clock.ElapsedMilliseconds) } catch {}`
+  const ps = sample ? `try { $clock = [Diagnostics.Stopwatch]::StartNew() } catch {}
+${mark(0)}
+$rows = ${query}
+$queryOK = $?
+${mark(1)}
+$rows | ${select}
+$selectOK = $?
+${mark(2)}
+if (-not $queryOK -or -not $selectOK) { exit 1 }` : `${query} | ${select}`
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+  if (sample) readPhases(r.stderr, sample)
   if (r.error || r.status !== 0) return failed(r)
   const txt = String(r.stdout || '').trim()
   // This Node process itself must appear in the Windows query.
@@ -88,9 +118,9 @@ function readProcesses(onFailure, bedDir) {
   } catch { return failed(r, 'invalid-output') }
 }
 
-function worldUp({ bedDir, list = listProcesses } = {}) {
+function worldUp({ bedDir, list = listProcesses, sample } = {}) {
   let detail = ''
-  const procs = list === listProcesses ? readProcesses(info => { detail = ' (' + info + ')' }, bedDir) : list()
+  const procs = list === listProcesses ? readProcesses(info => { detail = ' (' + info + ')' }, bedDir, sample) : list()
   if (!procs) return { up: true, reasons: ['could not read the process list' + detail] }
   return classify(procs, { bedDir })
 }
