@@ -9,6 +9,7 @@
 //   - open trapdoors/hatches over ladders are handled the same way (opened on the way up/down, closed after)
 const { Vec3 } = require('vec3')
 const B = require('./blocks')
+const los = require('../los')
 
 const KEY = (x, y, z) => `${x},${y},${z}`
 
@@ -118,8 +119,10 @@ class DoorTender {
   // ---------- helpers ----------
   lowerOf(block) {      // doors are two blocks; the lower half is the one we key and click
     if (!block) return null
-    const pr = block.getProperties ? block.getProperties() : {}
-    if (B.isDoor(block.name) && pr.half === 'upper') return this.bot.blockAt(block.position.offset(0, -1, 0))
+    if (B.isDoor(block.name)) {
+      const pr = block.getProperties ? block.getProperties() : {}
+      if (pr.half === 'upper') return this.bot.blockAt(block.position.offset(0, -1, 0))
+    }
     return block
   }
   isOpen(block) { const pr = block && block.getProperties ? block.getProperties() : {}; return pr.open === true }
@@ -179,7 +182,12 @@ class DoorTender {
     const out = new Map()
     const path = this.livePath
     const n = Math.min(path.length, this.cfg.lookAhead)
+    const defAt = los.fastDefReader(this.bot)
     const add = (x, y, z, why, wantTrapdoor) => {
+      if (defAt) {
+        const def = defAt(x, y, z)
+        if (!def || !B.isHandOpenable(def.name) || B.isTrapdoor(def.name) !== wantTrapdoor) return
+      }
       const b = this.lowerOf(this.bot.blockAt(new Vec3(x, y, z)))
       if (!b || !B.isHandOpenable(b.name) || B.isTrapdoor(b.name) !== wantTrapdoor) return
       const k = KEY(b.position.x, b.position.y, b.position.z)

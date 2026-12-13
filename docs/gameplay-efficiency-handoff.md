@@ -35,6 +35,22 @@ Tracks each independent, measured optimization commit on branch `t3/optimize-min
 - **Verification**: 110/110 pass across `test/los.test.js`, `test/safety.los.test.js`, `test/worldmem.*.test.js`, `test/mining.*.test.js`, plus 3/3 new adverse-control tests in `test/perception-sight-opt.test.js` (reference parity, buried ore/lava no-xray, unloaded chunk boundary, wall edit reactivity, custom `bot.blockAt`/`world.raycast` overrides).
 - **Honest limits**: `fastDefReader` and `fastRayWorld` apply only to unmodified stock Prismarine 1.21.6 `WorldSync` + standard `blockAt`; custom/mock worlds still benefit from the distance pre-filters, per-column reuse, lazy face offsets, and removal of the redundant `isLiquid` property decode.
 
+## Pass 3 — Autopilot mining/gathering scans, `DoorTender.upcoming`, and duplicate vein-harvest scan removal
+
+- **Files**: `brain/autopilot/skills.js`, `brain/nav/doors.js`, `brain/mining/engine.js`, `tools/autopilot-mining-bench.js`, `test/autopilot-perception-opt.test.js`
+- **What changed**:
+  - `brain/autopilot/skills.js`: precomputed `waterloggableIds` set so `S.isWaterish` skips `getProperties()` on non-waterloggable blocks; accelerated `S.hazardNear` with `los.fastDefReader(bot)` (only reading full `Block` for waterloggable candidates when `!water`, with early exit when `lava && water && sculk`); memoized `S.blockIds(RegExp)` (returning defensive copies); reused one `fastDefReader` across `S.seen` / `S.exposed` and `S.chopTree`'s 26-neighbor log BFS; wired `S.firstHit` and all `GoalLookAtBlock` goals (`S.lookAtGoal` in `approach`, `ensureTable`, `craft`, `ensureFurnace`) through `los.fastRayWorld(bot)`; hoisted `minimumTool` import.
+  - `brain/nav/doors.js`: guarded `block.getProperties()` in `lowerOf` behind `B.isDoor(block.name)` and used `los.fastDefReader(this.bot)` in per-tick `upcoming()` so clear walking corridors allocate zero full `Block` objects while still detecting unindexed doors and ladder hatches live.
+  - `brain/mining/engine.js`: avoided the back-to-back duplicate `sight.look()` liquid scan between consecutive ore digs in `harvest()` (keeping the immediate `hazardAt` check whenever the loop ends on `goalMet()` or `i === 39`, and keeping `mineOre`'s default `checkHazard = true` for `mineFloors`).
+- **Measured impact** (`tools/autopilot-mining-bench.js`, exact SHA-256 parity vs `4e3dc65`):
+  - `S.hazardNear(r=2)x3`: 0.262 ms -> **0.024 ms (10.96x)**, full chunk reads 375 -> **3 (125x fewer)** (waterlogged slab + lava + sculk verified)
+  - `DoorTender.upcoming(x20)` (1 s walking): 0.209 ms -> **0.035 ms (5.99x)**, full chunk reads 560 -> **0** on clear corridors
+  - `S.seen(ORE_RE)`: 0.247 ms -> **0.227 ms (1.09x)**, full chunk reads 93 -> **36 (2.58x fewer)**
+  - `S.seen(LOG_RE)`: 2.383 ms -> **2.330 ms (1.02x)**, full chunk reads 130 -> **70 (1.86x fewer)** (wall time dominated by benchmark's mock `findBlocks`)
+  - `GoalLookAtBlock(log)`: 0.364 ms -> **0.318 ms (1.14x)** (more savings on occluded targets where A* evaluates multiple in-reach cells, verified in unit test)
+- **Verification**: 4/4 in `test/autopilot-perception-opt.test.js`, plus 80/80 across `test/autopilot-movement-waste.test.js`, `test/nav.doors.test.js`, and `test/mining.test.js`.
+- **Honest limits**: `S.seen` wall time in `tools/autopilot-mining-bench.js` is bounded by the benchmark's linear `findBlocks` stub; in live Mineflayer `findBlocks` uses chunk section palettes, and `S.seen`'s own `exposed` + `canSee` work is cut 1.9-2.6x in full chunk reads.
+
 ## Next hot spots to profile & optimize
 
-1. Repeated perception scans and wasted path recomputation during autopilot mining & gathering (`brain/autopilot/skills.js`, `brain/autopilot/mining.js`, `brain/autopilot/timber.js`, `brain/mining/engine.js`, `brain/nav/doors.js`).
+1. Check `brain/senses/index.js` (`findBlocks` scans), `brain/autopilot/plan.js` / `brain/autopilot/light.js` / `brain/autopilot/lightup.js`, and `brain/nav/stuck.js` / `brain/nav/hazards.js` / `brain/nav/farmland.js` per-tick overhead during active gameplay.
