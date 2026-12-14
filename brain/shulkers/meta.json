@@ -1,0 +1,14 @@
+{
+  "name": "shulkers",
+  "version": 1,
+  "kind": "job",
+  "summary": "Opt-in post-dragon shulker recovery: after the owner confirms the human's victory, crosses the End through declared portals and gateways by plain walking and pearls, searches the outer islands within a bound, fights only shulkers in reach and sight, crafts shulker boxes from the shells it gained and verifies them in a declared chest. No dragon combat.",
+  "requires": [
+    "autopilot",
+    "nav"
+  ],
+  "provides": [
+    "shulkers"
+  ],
+  "claims": []
+}
