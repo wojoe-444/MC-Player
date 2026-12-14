@@ -218,6 +218,21 @@
     "A kit staged from observed, unsupplied warehouse stock, picked up by the human, who then fights the dragon."
    ]
   },
-  { "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "planned", "unlocks": [] }
+  {
+   "id": "civ-33", "issue": 743, "title": "Recover shulker boxes after human victory", "status": "provisional",
+   "requires": ["civ-32"], "unlocks": [],
+   "assumptions": [
+    "The owner's word that the dragon is dead is taken as true before the bot enters the End: once in, a living dragon leaves no way out, so nothing in the overworld can check it. In the End the bot checks by sight (a dragon seen withdraws the word, the main-island gateway must be seen).",
+    "The owner declares the lit stronghold portal, the main-island gateway, a throwing stance within 8 blocks of it, an exit portal cell and the home chest, and any bridge on the main island already exists: the bot walks plainly and never builds one.",
+    "In the tests a portal or gateway takes the bot where the fixture says, a pearl thrown at a gateway in sight goes in, a shulker in reach dies to the bot's swings and drops the shells the fixture gives it, crafting turns two shells and a chest into a box, walking arrives or fails where a test says, and a chest slot holds 64."
+   ],
+   "evidence": [{ "kind": "unit", "ref": "test/shulkers.test.js", "at": "2026-12-13", "result": "pass", "summary": "fixture End: with the owner's word the bot crosses the stronghold portal, both gateways and the exit portal (each crossing verified), fights only shulkers in sight, picks up every shell, crafts two boxes from the shells it earned (its own shells and boxes untouched) and counts them only from the chest read back; a second trip follows the saved plan straight to the city and marks the route repeatable; no word, another player's, withdrawn or stale words, an undeclared route, few pearls, no weapon or low health walk nowhere; a dragon seen withdraws the word and blocks; no gateway, no walkable main island, a dead gateway and a missing return gateway each stop and say where; the search is bounded by radius, time and walk failures; fights by reach, health, levitation and a cap; a failed craft, a chest that does not gain and shells lost on the way are reported; a stop mid-fight keeps the trip open and \"shulker home\" brings the cargo back; chat gating by owner; the live io over the real line-of-sight skill sees and hits only shulkers in sight, refuses the dragon and throws only at a gateway in view; breaking each rule fails a test" }],
+   "remaining": [
+    "A played run in a real End after a human victory: the stronghold portal, the main-island walk to a gateway, the pearl throw into the gateway's bedrock opening (aim and gravity are unmeasured), the outer arrival and its return gateway.",
+    "Real shulker fights: their bullets, levitation and fall damage, shulkers that hide in their shells or teleport, and the real shell drop rate (the fixture's drops are supplied).",
+    "The search over real outer islands (void gaps, chunk loading, endermen) and a city found without a supplied location.",
+    "Crafting at a real table and a shulker box placed and opened to prove it usable; the chest read back is the only delivery proof so far."
+   ]
+  }
  ]
 }
