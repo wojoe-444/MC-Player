@@ -3,6 +3,7 @@
 // a price limit and a budget and says start. Only Walter (api.ownerName) may set, start or retry an order; anyone may ask its status or stop it.
 //   chat: "trade order chest X Y Z" | "trade order ITEM N" | "trade order price N" (most emeralds for one) | "trade order budget N" (per order)
 //         "trade order start" | "trade order retry" (after a block) | "trade order status" | "trade order stop"
+//         "trade order earn carrot N" (earn missing emeralds by selling warehouse carrots above their reserve, at most N for one emerald) | "trade order earn off"
 //   state: brain/state/supply.json   book: the warehouse book   loop: ./order.js   villagers: ./market.js over the villager trader
 'use strict'
 const fs = require('fs')
@@ -10,7 +11,7 @@ const { makeIo } = require('../charcoal')
 const { openBook } = require('../warehouse/book')
 const WAREHOUSE = require('../warehouse')
 const makeMarket = require('./market')
-const { runOrder, normalizeOrder, openRequest, unblock, ownsTradeHold, EQUIPMENT } = require('./order')
+const { runOrder, normalizeOrder, openRequest, unblock, ownsTradeHold, EQUIPMENT, CROPS } = require('./order')
 
 const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}m ${s % 60}s` }
 
@@ -23,7 +24,7 @@ module.exports = function register(api) {
   const by = () => (bot && bot.username) || 'bot'
   const owner = (user) => !api.ownerName || !user || user === api.ownerName
   const book = openBook(api.warehouseBook || WAREHOUSE.BOOK, { now })
-  let st = { active: false, config: { orderChest: null, item: null, level: 0, maxEach: 0, budget: 0 }, run: {} }
+  let st = { active: false, config: { orderChest: null, item: null, level: 0, maxEach: 0, budget: 0, sellCrop: null, sellMax: 0 }, run: {} }
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); st = { ...st, ...saved, config: { ...st.config, ...(saved.config || {}) } } } catch {}
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
   const source = () => { try { return (bot.warehouseConfig && bot.warehouseConfig()) || {} } catch { return {} } }
@@ -45,7 +46,7 @@ module.exports = function register(api) {
     st.active = false; save()
     const rec = r.record
     if (!rec) say(`Trade order ${r.status}: ${r.why}`)
-    else if (rec.status === 'stocked') say(`Trade order stocked in ${mmss(rec.readinessMs)}: ${rec.after} ${rec.item} in the chest, ${rec.orderPaid} emeralds paid for ${rec.orderBought}.`)
+    else if (rec.status === 'stocked') say(`Trade order stocked in ${mmss(rec.readinessMs)}: ${rec.after} ${rec.item} in the chest, ${rec.orderPaid} emeralds paid for ${rec.orderBought}${rec.orderEarned ? `; ${rec.orderEarned} earned for ${rec.orderSold} ${rec.crop}` : ''}.`)
     else if (rec.status === 'blocked') say(`Trade order blocked: ${rec.why}. Say "trade order retry" when it can work.`)
     else say(`Trade order ${rec.status}: ${rec.why}${rec.paid ? ` (paid ${rec.paid} for ${rec.bought})` : ''}.`)
     return { status: 'done' }
@@ -62,7 +63,7 @@ module.exports = function register(api) {
     if (st.run.blocked) return say(`Trade order blocked: ${st.run.blocked}. Say "trade order retry" when it can work.`)
     openRequest(st.run, 'start', now)
     st.active = true; save(); submit()
-    return say(`Keeping ${c.level} ${c.item} in the order chest: at most ${c.maxEach} emeralds each, ${c.budget} for the order.`)
+    return say(`Keeping ${c.level} ${c.item} in the order chest: at most ${c.maxEach} emeralds each, ${c.budget} for the order${c.sellCrop ? `; short of emeralds I sell spare ${c.sellCrop}, at most ${c.sellMax} for one` : ''}.`)
   }
 
   const P = '(-?\\d+)[ ,]+(-?\\d+)[ ,]+(-?\\d+)'
@@ -73,17 +74,20 @@ module.exports = function register(api) {
   const RETRYRE = /^\W*trade\s+order\s+retry\b/i
   const STOPRE = /^\W*trade\s+order\s+(?:stop|cancel|pause)\b/i
   const STATUSRE = /^\W*trade\s+order\s+status\b/i
+  const SELLRE = /^\W*trade\s+order\s+earn\s+([a-z_]+)(?:\s+(\d+))?\b/i
   const ITEMRE = /^\W*trade\s+order\s+([a-z_]+)\s+(\d+)\b/i
-  const RES = [CHESTRE, PRICERE, BUDGETRE, STARTRE, RETRYRE, STOPRE, STATUSRE, ITEMRE]
+  const RES = [CHESTRE, PRICERE, BUDGETRE, STARTRE, RETRYRE, STOPRE, STATUSRE, SELLRE, ITEMRE]
   function status() {
     const c = normalizeOrder(st.config), r = st.run, last = (r.history || []).at(-1), p = r.prov
-    const carry = (r.carry || []).reduce((a, x) => a + x.n, 0)
+    const carryList = r.carry || []
+    const carry = carryList.filter(entry => (entry.item || 'emerald') === 'emerald').reduce((sum, entry) => sum + entry.n, 0)
+    const crops = carryList.filter(entry => entry.item && entry.item !== 'emerald').map(entry => `${entry.n} ${entry.item}`).join(', ')
     return `Trade order ${st.active ? 'running' : r.blocked ? 'blocked' : 'idle'}: ${c.item ? `${c.level} ${c.item}` : 'no item'} at ${c.orderChest ? c.orderChest.join(' ') : 'no chest'}, ` +
-      `max ${c.maxEach || '?'} each, budget ${c.budget || '?'}${p ? `; open order (${p.attempts} tries, paid ${p.paid})` : ''}${carry ? `; carrying ${carry} emeralds` : ''}` +
+      `max ${c.maxEach || '?'} each, budget ${c.budget || '?'}${c.sellCrop ? `, selling ${c.sellCrop} at most ${c.sellMax} for one` : ''}${p ? `; open order (${p.attempts} tries, paid ${p.paid}${p.earned ? `, earned ${p.earned}` : ''})` : ''}${carry ? `; carrying ${carry} emeralds` : ''}${crops ? `; carrying ${crops} to sell` : ''}${r.proceeds ? `; ${r.proceeds} earned emeralds to deposit` : ''}` +
       `${last ? `; last ${last.status}${last.readinessMs != null ? ` in ${mmss(last.readinessMs)}` : ''}` : ''}.`
   }
   try {
-    api.commands.add({ name: 'supply', help: 'trade order chest X Y Z | trade order ITEM N | trade order price N | trade order budget N | trade order start | trade order retry | trade order status | trade order stop', risk: 'high',
+    api.commands.add({ name: 'supply', help: 'trade order chest X Y Z | trade order ITEM N | trade order price N | trade order budget N | trade order earn carrot N | trade order earn off | trade order start | trade order retry | trade order status | trade order stop', risk: 'high',
       match: (u, t) => RES.some(re => re.test(t)),
       run(user, raw, norm) {
         const text = norm || String(raw || '').toLowerCase()
@@ -100,6 +104,15 @@ module.exports = function register(api) {
         if ((m = CHESTRE.exec(text))) { st.config.orderChest = [Number(m[1]), Number(m[2]), Number(m[3])]; changed(); save(); return say(`Order chest set to ${st.config.orderChest.join(' ')}. I only ever add to it.`) }
         if ((m = PRICERE.exec(text))) { st.config.maxEach = Number(m[1]); changed(); save(); return say(`I pay at most ${st.config.maxEach} emeralds for one.`) }
         if ((m = BUDGETRE.exec(text))) { st.config.budget = Number(m[1]); changed(); save(); return say(`An order may spend at most ${st.config.budget} emeralds.`) }
+        if ((m = SELLRE.exec(text))) {
+          const crop = m[1].toLowerCase()
+          if (crop === 'off' || crop === 'none') { st.config.sellCrop = null; st.config.sellMax = 0; changed(); save(); return say('I will not sell crops for a trade order.') }
+          if (!CROPS.test(crop)) return say(`I only sell farm crops for an order (carrot, potato, wheat, beetroot), not ${crop}.`)
+          const most = Number(m[2])
+          if (!(most > 0)) return say(`Name the most ${crop} I may give for one emerald: "trade order earn ${crop} 24".`)
+          st.config.sellCrop = crop; st.config.sellMax = most; changed(); save()
+          return say(`When the warehouse is short of emeralds I sell its spare ${crop}, above "warehouse keep ${crop}", at most ${most} for one emerald.`)
+        }
         if (RETRYRE.test(text)) { changed(); save(); return request() }
         if (STARTRE.test(text)) return request()
         if ((m = ITEMRE.exec(text))) {
@@ -115,7 +128,7 @@ module.exports = function register(api) {
   return {
     name: 'supply',
     start() { if (st.active) submit() },
-    status: () => ({ active: st.active, config: st.config, blocked: st.run.blocked || null, prov: st.run.prov || null, carry: st.run.carry || [], goods: st.run.goods || null, history: (st.run.history || []).slice(-4) }),
+    status: () => ({ active: st.active, config: st.config, blocked: st.run.blocked || null, prov: st.run.prov || null, carry: st.run.carry || [], goods: st.run.goods || null, proceeds: st.run.proceeds || 0, history: (st.run.history || []).slice(-4) }),
     state: () => st,
     book
   }

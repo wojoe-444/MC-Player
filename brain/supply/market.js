@@ -1,28 +1,36 @@
 // brain/supply/market: the trade order's view of the villagers, built on the villager trader (brain/villagers/trade.js). It walks to a known
 // villager, needs a clear line of sight before the trade window opens (the trader's approach), reads the current offers and trades.
-// It never hits a villager and never places or breaks a block. Only emerald-priced offers of the ordered item count.
+// It never hits a villager and never places or breaks a block. Only emerald-priced offers of the ordered item count, and for crop sales
+// only offers that pay emeralds for that one crop (trades.evaluateSell, the same rule as "sell crops").
 'use strict'
 const trades = require('../villagers/trades')
 
 const emeraldOnly = (item) => (d) => !!d.out && d.out.name === item && !!d.in1 && d.in1.name === 'emerald' && (!d.in2 || d.in2.name === 'emerald')
+const buysCrop = (crop) => (desc) => !!desc.in1 && desc.in1.name === crop && !desc.in2 && !!desc.out && desc.out.name === 'emerald' && desc.out.count > 0
+const perEmerald = (desc) => desc.in1.count / desc.out.count
 
 module.exports = function makeMarket({ trader, ctx, maxVisits = 4, log = () => {} }) {
   const danger = () => { try { return trader.danger ? trader.danger() : null } catch { return null } }
 
-  async function observe(item) {
+  async function look(remembered, matches, toOffer) {
     trader.survey()
-    const sells = (o) => !!o.out && o.out.name === item
-    const cands = trader.candidates({ matcher: sells }).filter(v => !(v.offers && v.offers.length) || v.offers.some(sells)).slice(0, maxVisits)
+    const visits = trader.candidates({ matcher: remembered }).filter(villager => !(villager.offers && villager.offers.length) || villager.offers.some(remembered)).slice(0, maxVisits)
     const offers = [], notes = []
-    for (const v of cands) {
-      const d = danger()
-      if (d) return { offers, notes, danger: d }
-      const r = await trader.visit(ctx, v, async (win, descs) => ({ descs }))
-      if (!r.ok) { notes.push(r.why); continue }
-      for (const dsc of r.descs.filter(emeraldOnly(item))) offers.push({ villager: v.id, index: dsc.index, price: trades.emeraldCost(dsc), left: dsc.disabled ? 0 : dsc.left, label: trades.label(dsc) })
+    for (const villager of visits) {
+      const threat = danger()
+      if (threat) return { offers, notes, danger: threat }
+      const seen = await trader.visit(ctx, villager, async (win, descs) => ({ descs }))
+      if (!seen.ok) { notes.push(seen.why); continue }
+      for (const desc of seen.descs.filter(matches)) offers.push(toOffer(villager, desc))
     }
     return { offers, notes }
   }
+
+  const observe = (item) => look((offer) => !!offer.out && offer.out.name === item, emeraldOnly(item),
+    (villager, desc) => ({ villager: villager.id, index: desc.index, price: trades.emeraldCost(desc), left: desc.disabled ? 0 : desc.left, label: trades.label(desc) }))
+
+  const observeSales = (crop) => look(buysCrop(crop), buysCrop(crop),
+    (villager, desc) => ({ villager: villager.id, index: desc.index, unit: desc.in1.count, gives: desc.out.count, per: perEmerald(desc), left: desc.disabled ? 0 : desc.left }))
 
   async function buy(offer, { item, times, maxEach, maxSpend }) {
     const d = danger()
@@ -43,5 +51,25 @@ module.exports = function makeMarket({ trader, ctx, maxVisits = 4, log = () => {
     return r.ok ? r : { traded: 0, why: r.why }
   }
 
-  return { observe, buy, record: (deal) => trader.record(deal) }
+  async function sell(offer, { crop, times, maxPer, maxCrop }) {
+    const threat = danger()
+    if (threat) return { traded: 0, why: `I stopped because ${threat}` }
+    const known = trader.known(offer.villager)
+    if (!known) return { traded: 0, why: 'I no longer know that villager' }
+    const result = await trader.visit(ctx, known, async (win, descs) => {
+      const open = descs.filter(buysCrop(crop)).filter(desc => !desc.disabled && desc.left > 0).sort((first, second) => perEmerald(first) - perEmerald(second))
+      if (!open.length) return { traded: 0, why: `its ${crop} offer is sold out` }
+      const best = open[0]
+      if (perEmerald(best) > maxPer) return { traded: 0, why: `it now wants ${perEmerald(best)} ${crop} for one emerald, over my limit of ${maxPer}` }
+      const fits = trades.evaluateSell(best, { [crop]: maxCrop }, { items: [crop], keep: {} })
+      if (!fits.ok) return { traded: 0, why: `I carry ${maxCrop} ${crop} for this order and it wants ${best.in1.count}` }
+      const count = Math.min(times, fits.times)
+      await win.trade(best.index, count)
+      log(`sold ${count} x ${best.in1.count} ${crop} for ${best.out.count} emerald to ${offer.villager}`)
+      return { traded: count }
+    })
+    return result.ok ? result : { traded: 0, why: result.why }
+  }
+
+  return { observe, observeSales, buy, sell, record: (deal) => trader.record(deal) }
 }

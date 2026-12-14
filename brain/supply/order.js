@@ -10,6 +10,10 @@
 // and are delivered before anything new is bought. The order budget counts every emerald paid since the request opened.
 // Stops: a sold-out offer waits for the villager's restock and a spent budget waits for Walter; neither counts as a failure. Two runs in a row
 // that buy and deliver nothing for any other reason block the order until Walter says "trade order retry".
+// Crop sales (opt-in, "trade order earn carrot 24"): when the warehouse has too few free emeralds for the observed plan, the order sells surplus
+// crops to earn them. Crops come only from the warehouse above its protected reserve for that crop, through `trade:sell:CROP` reservations, and
+// never from the bot's own bag. Each sale is bracketed by a pending record and booked once, like a purchase. The emeralds earned go into the
+// warehouse first (measured by the chest), so the emerald reserve fills before anything is spent and purchases still draw through the book.
 'use strict'
 const { tally, roomFor, put, spread, giveBack } = require('../warehouse/restock')
 
@@ -17,6 +21,8 @@ const MAX_FAILS = 2
 const KEEP_HISTORY = 10
 const KEEP_LEDGER = 200
 const TRADE = 'trade:'
+const SALE = 'trade:sell:'
+const CROPS = /^(carrot|potato|wheat|beetroot)$/
 const ownsTradeHold = (h) => String(h.request || '').startsWith(TRADE)
 const EQUIPMENT = /^(wooden|stone|iron|golden|diamond)_(pickaxe|axe|shovel|hoe|sword)$|^(leather|chainmail|iron|golden|diamond)_(helmet|chestplate|leggings|boots)$|^(shears|bow|crossbow|shield|fishing_rod|flint_and_steel|arrow|compass|clock|spyglass|lantern|bell)$/
 const WAITS = new Set(['sold-out', 'over-budget', 'danger'])
@@ -27,18 +33,22 @@ const posInt = (v) => { const n = Math.floor(Number(v)); return n > 0 ? n : 0 }
 function normalizeOrder(c = {}) {
   const item = String(c.item || '').toLowerCase()
   const refused = item && !EQUIPMENT.test(item) ? `${item} is not utility equipment a villager sells` : null
+  const crop = String(c.sellCrop || '').toLowerCase()
+  const sellMax = posInt(c.sellMax)
   return {
     orderChest: isPos(c.orderChest) ? c.orderChest : null,
     item: item && !refused ? item : null,
     refused,
     level: posInt(c.level),
     maxEach: posInt(c.maxEach),
-    budget: posInt(c.budget)
+    budget: posInt(c.budget),
+    sellCrop: CROPS.test(crop) && sellMax ? crop : null,
+    sellMax
   }
 }
 
 function openRequest(st, reason, now = Date.now) {
-  if (!st.prov) st.prov = { n: (st.n = (st.n || 0) + 1), reason, requestedAt: now(), attempts: 0, paid: 0, bought: 0 }
+  if (!st.prov) st.prov = { n: (st.n = (st.n || 0) + 1), reason, requestedAt: now(), attempts: 0, paid: 0, bought: 0, sold: 0, earned: 0 }
   return st.prov
 }
 function unblock(st) { st.blocked = null; st.failures = 0 }
@@ -48,20 +58,49 @@ function initState(st) {
   st.ledger = st.ledger || []
   st.failures = st.failures || 0
   st.carry = st.carry || []
-  st.totals = { taken: 0, paid: 0, bought: 0, delivered: 0, returned: 0, lost: 0, goodsLost: 0, ...(st.totals || {}) }
+  st.proceeds = st.proceeds || 0
+  st.totals = { taken: 0, paid: 0, bought: 0, delivered: 0, returned: 0, lost: 0, goodsLost: 0, sold: 0, earned: 0, deposited: 0, proceedsLost: 0, ...(st.totals || {}) }
 }
 
-const carried = (st) => st.carry.reduce((a, c) => a + c.n, 0)
+const carryOf = (st, item) => st.carry.filter(entry => entry.item === item)
+const carriedOf = (st, item) => carryOf(st, item).reduce((sum, entry) => sum + entry.n, 0)
+const carried = (st) => carriedOf(st, 'emerald')
+
+// book a crop sale from the bag counts saved before it: the crops that left the bag were sold, the emeralds that arrived were earned and are
+// carried as proceeds until the warehouse chest takes them
+function reconcileSale(io, book, st, pending, { market, save, log, now }) {
+  const sold = Math.max(0, pending.crop0 - io.count(pending.crop))
+  const earned = Math.max(0, io.count('emerald') - pending.emerald0)
+  const cropCarry = carryOf(st, pending.crop)
+  const fromCarry = Math.min(sold, cropCarry.reduce((sum, entry) => sum + entry.n, 0))
+  spread(cropCarry, fromCarry, (entry, amount) => book.settle(entry.hold, { delivered: amount }))
+  st.carry = st.carry.filter(entry => entry.n > 0)
+  if (sold > fromCarry) log(`sold ${sold - fromCarry} ${pending.crop} beyond the carried ones`)
+  st.proceeds += earned
+  const prov = st.prov
+  if (prov && prov.n === pending.order) { prov.sold = (prov.sold || 0) + sold; prov.earned = (prov.earned || 0) + earned }
+  st.totals.sold += sold; st.totals.earned += earned
+  st.pending = null
+  if (sold || earned) {
+    st.ledger.push({ at: now(), order: pending.order, kind: 'sell', villager: pending.villager, item: pending.crop, sold, earned, rate: earned ? sold / earned : null })
+    while (st.ledger.length > KEEP_LEDGER) st.ledger.shift()
+    const trades = pending.unit ? Math.round(sold / pending.unit) : 0
+    try { market && market.record && market.record({ villager: pending.villager, kind: 'sell', what: pending.crop, times: trades, emeralds: earned }) } catch (error) { log(`villager ledger: ${error.message}`) }
+  }
+  save()
+  return { sold, earned }
+}
 
 // book a trade from the bag counts saved before it: what left the bag was paid, what arrived was bought. Called after every trade and once at the
 // start of a run (a crash between the trade and its booking). A pending record is booked at most once.
 function reconcile(io, book, st, { market, save, log, now }) {
   const p = st.pending
   if (!p) return null
+  if (p.kind === 'sell') return reconcileSale(io, book, st, p, { market, save, log, now })
   const paid = Math.max(0, p.emerald0 - io.count('emerald'))
   const got = Math.max(0, io.count(p.item) - p.item0)
   const fromCarry = Math.min(paid, carried(st))
-  spread(st.carry, fromCarry, (c, m) => book.settle(c.hold, { delivered: m }))
+  spread(carryOf(st, 'emerald'), fromCarry, (c, m) => book.settle(c.hold, { delivered: m }))
   st.carry = st.carry.filter(c => c.n > 0)
   if (paid > fromCarry) log(`paid ${paid - fromCarry} emeralds beyond the carried ones`)
   if (got > 0) st.goods = { item: p.item, n: (st.goods && st.goods.item === p.item ? st.goods.n : 0) + got }
@@ -70,7 +109,7 @@ function reconcile(io, book, st, { market, save, log, now }) {
   st.totals.paid += paid; st.totals.bought += got
   st.pending = null
   if (paid || got) {
-    const deal = { at: now(), order: p.order, villager: p.villager, item: p.item, paid, got, price: got ? paid / got : null }
+    const deal = { at: now(), order: p.order, kind: 'buy', villager: p.villager, item: p.item, paid, got, price: got ? paid / got : null }
     st.ledger.push(deal)
     while (st.ledger.length > KEEP_LEDGER) st.ledger.shift()
     try { market && market.record && market.record({ villager: p.villager, kind: 'buy', what: p.item, times: got, emeralds: paid }) } catch (e) { log(`villager ledger: ${e.message}`) }
@@ -107,8 +146,9 @@ async function deliverGoods(io, st, chest, own, save, log) {
   return { delivered: arrived }
 }
 
-// reserve and take `want` emeralds from the warehouse chests in the shared book, never below the protected reserve or another consumer's hold
-async function withdraw(io, book, by, st, { warehouse, keep, want, request, save, log }) {
+// reserve and take `want` of `item` (emeralds by default) from the warehouse chests in the shared book, never below the protected reserve or
+// another consumer's hold. Reservations that together hold fewer than `minimum` are released before anything is taken.
+async function withdraw(io, book, by, st, { item = 'emerald', warehouse, keep, want, minimum = 1, request, save, log }) {
   const reads = []
   for (const pos of warehouse) {
     io.checkpoint()
@@ -116,24 +156,74 @@ async function withdraw(io, book, by, st, { warehouse, keep, want, request, save
     const seq = book.seq()
     const r = await io.readChest(pos)
     if (!r || r.error) { log(`warehouse chest ${keyOf(pos)}: ${r ? r.error : 'no read'}`); continue }
-    reads.push({ chest: pos, count: tally(r, 'emerald'), seq })
+    reads.push({ chest: pos, count: tally(r, item), seq })
   }
   io.checkpoint()
-  const got = book.reserve({ by, request, item: 'emerald', want, reads, keep })
+  const got = book.reserve({ by, request, item, want, reads, keep })
+  const reserved = got.holds.reduce((sum, hold) => sum + hold.count, 0)
+  if (reserved && reserved < minimum) {
+    const ids = new Set(got.holds.map(hold => hold.id))
+    book.release(by, 'too-few', hold => ids.has(hold.id))
+    return { reads: reads.length, stock: got.stock, free: got.free, kept: got.kept, taken: 0 }
+  }
+  let taken = 0
   for (const h of got.holds) {
     io.checkpoint()
     if (!(await io.goto(h.chest, 'warehouse chest'))) { book.release(by, 'unreachable', x => x.id === h.id); continue }
-    const before = io.count('emerald')
+    const before = io.count(item)
     try {
-      await io.fetch(h.chest, 'emerald', h.count)
+      await io.fetch(h.chest, item, h.count)
     } finally {
-      const n = Math.min(Math.max(0, io.count('emerald') - before), h.count)
+      const n = Math.min(Math.max(0, io.count(item) - before), h.count)
       book.take(h.id, n)
-      if (n > 0) { st.carry.push({ hold: h.id, item: 'emerald', from: h.chest, request, n }); st.totals.taken += n }
+      if (n > 0) { st.carry.push({ hold: h.id, item, from: h.chest, request, n }); st.totals.taken += n; taken += n }
       save()
     }
   }
-  return { reads: reads.length, stock: got.stock, free: got.free }
+  return { reads: reads.length, stock: got.stock, free: got.free, kept: got.kept, taken }
+}
+
+// carry the emeralds earned by crop sales into the first warehouse chest with room; the chest read back decides what arrived, and earned
+// emeralds the bag no longer holds above the bot's own and the order's carried ones are booked as lost
+async function depositProceeds(io, st, warehouse, own, save, log) {
+  if (!(st.proceeds > 0)) return { deposited: 0 }
+  let deposited = 0
+  const record = (arrived, lost) => {
+    if (arrived + lost <= 0) return
+    st.proceeds = Math.max(0, st.proceeds - arrived - lost)
+    st.totals.deposited += arrived; st.totals.proceedsLost += lost
+    deposited += arrived
+    save()
+  }
+  const inBag = Math.max(0, io.count('emerald') - (own.emerald || 0) - carried(st))
+  record(0, Math.max(0, st.proceeds - inBag))
+  for (const pos of warehouse) {
+    if (st.proceeds <= 0) break
+    io.checkpoint()
+    if (!(await io.goto(pos, 'warehouse chest'))) continue
+    const before = await io.readChest(pos)
+    if (!before || before.error) continue
+    const give = Math.min(st.proceeds, roomFor(before, 'emerald'))
+    if (give <= 0) continue
+    const { moved, after } = await put(io, pos, 'emerald', give, record)
+    const arrived = after && !after.error ? Math.max(0, Math.min(moved, tally(after, 'emerald') - tally(before, 'emerald'))) : 0
+    record(arrived, moved - arrived)
+    log(`deposited ${arrived} earned emeralds in ${keyOf(pos)}${moved > arrived ? `; ${moved - arrived} left my bag and did not arrive` : ''}`)
+  }
+  return st.proceeds > 0 ? { deposited, error: 'no warehouse chest took the emeralds I earned' } : { deposited }
+}
+
+// plan a crop sale from observed buyers: fewest crops per emerald first, within the price cap and each offer's uses left, until `want` is earned
+function planSale(offers, { want, maxPer }) {
+  const lines = []
+  let wanted = want, crops = 0, earns = 0
+  for (const offer of offers.filter(entry => entry.left > 0 && entry.gives > 0 && entry.per <= maxPer).sort((first, second) => first.per - second.per)) {
+    if (wanted <= 0) break
+    const times = Math.min(offer.left, Math.ceil(wanted / offer.gives))
+    lines.push({ ...offer, times })
+    wanted -= times * offer.gives; crops += times * offer.unit; earns += times * offer.gives
+  }
+  return { lines, crops, earns }
 }
 
 // plan the purchase from observed offers: cheapest first, within the demand, each offer's uses left, the price cap and the budget left
@@ -166,21 +256,68 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
   if (!cfg.budget) return quit('not-configured', 'name the emerald budget for an order: "trade order budget 32"')
   const warehouse = (source.warehouse || []).filter(isPos).filter(p => keyOf(p) !== keyOf(cfg.orderChest))
   if (!warehouse.length) return quit('not-configured', 'the warehouse has no chests to take emeralds from: "warehouse chest X Y Z"')
+  const keeps = source.keep || {}
+  const crop = cfg.sellCrop
+  if (crop && !(keeps[crop] > 0)) return quit('not-configured', `selling ${crop} needs a protected ${crop} reserve first: "warehouse keep ${crop} N"`)
   prov.attempts++
   const request = TRADE + cfg.item
   const t0 = { ...st.totals }
   const ctx = { market, save, log, now }
 
   const released = book.release(by, 'restart', ownsTradeHold)
-  if (released.length) log(`released ${released.length} emerald reservation(s) left from an earlier run`)
+  if (released.length) log(`released ${released.length} reservation(s) left from an earlier run`)
   reconcile(io, book, st, ctx)
-  const cargo = { emerald: carried(st), [cfg.item]: 0 }
+  const cargo = { emerald: carried(st) + st.proceeds, [cfg.item]: 0 }
   if (st.goods && st.goods.n > 0) cargo[st.goods.item] = (cargo[st.goods.item] || 0) + st.goods.n
+  for (const entry of st.carry) if (entry.item !== 'emerald') cargo[entry.item] = (cargo[entry.item] || 0) + entry.n
+  if (crop) cargo[crop] = cargo[crop] || 0
   const own = {}
   for (const [item, n] of Object.entries(cargo)) own[item] = Math.max(n ? (st.own && st.own[item]) || 0 : 0, io.count(item) - n)
   st.own = own
   save()
   const spareEmeralds = () => Math.min(carried(st), Math.max(0, io.count('emerald') - own.emerald))
+  const spareCrop = () => Math.min(carriedOf(st, crop), Math.max(0, io.count(crop) - (own[crop] || 0)))
+
+  const sellCrops = async (want) => {
+    io.checkpoint()
+    const seen = await market.observeSales(crop)
+    if (seen.danger) return { earned: 0, status: 'danger', why: `I stopped because ${seen.danger}` }
+    const buyers = seen.offers || []
+    const sale = planSale(buyers, { want, maxPer: cfg.sellMax })
+    if (!sale.lines.length) {
+      const inCap = buyers.filter(offer => offer.per <= cfg.sellMax)
+      if (!buyers.length) return { earned: 0, status: 'no-buyer', why: `no villager I can reach buys ${crop} for emeralds${seen.notes && seen.notes.length ? ` (${seen.notes[0]})` : ''}` }
+      if (inCap.length) return { earned: 0, status: 'sold-out', why: `every ${crop} buyer is sold out until it restocks at its workstation` }
+      return { earned: 0, status: 'over-price', why: `the best ${crop} buyer wants ${Math.min(...buyers.map(offer => offer.per))} for one emerald, over my limit of ${cfg.sellMax}` }
+    }
+    const smallest = Math.min(...sale.lines.map(line => line.unit))
+    const needCrop = Math.max(0, sale.crops - carriedOf(st, crop))
+    if (needCrop > 0) await withdraw(io, book, by, st, { item: crop, warehouse, keep: keeps[crop], want: needCrop, minimum: Math.max(1, smallest - carriedOf(st, crop)), request: SALE + crop, save, log })
+    if (spareCrop() < smallest) return { earned: 0, status: 'no-crop', why: `the warehouse has too few ${crop} above its reserve of ${keeps[crop]} to sell` }
+    let earned = 0, refusal = null
+    for (const line of sale.lines) {
+      io.checkpoint()
+      const maxCrop = spareCrop()
+      const times = Math.min(line.times, Math.floor(maxCrop / line.unit))
+      if (times <= 0) continue
+      st.pending = { kind: 'sell', order: prov.n, villager: line.villager, crop, unit: line.unit, emerald0: io.count('emerald'), crop0: io.count(crop), at: now() }
+      save()
+      let result = null, booked = null
+      try {
+        result = await market.sell(line, { crop, times, maxPer: cfg.sellMax, maxCrop })
+      } finally {
+        booked = reconcile(io, book, st, ctx)
+      }
+      const gained = booked ? booked.earned : 0
+      earned += gained
+      if (!gained && result && result.why) refusal = result.why
+    }
+    const deposit = await depositProceeds(io, st, warehouse, own, save, log)
+    if (deposit.error) return { earned, status: 'unreachable', why: deposit.error }
+    if (earned >= want) return { earned, status: 'funded', why: `sold ${crop} for ${earned} emeralds` }
+    if (sale.earns < want && !refusal) return { earned, status: 'sold-out', why: `sold ${crop} for ${earned} of ${want} emeralds; the ${crop} buyers are sold out until they restock` }
+    return { earned, status: 'short', why: `sold ${crop} for ${earned} of ${want} emeralds${refusal ? `: ${refusal}` : ''}` }
+  }
 
   const returnCarry = async () => {
     for (const c of [...st.carry]) await giveBack(io, book, st, c, save, log, (item) => Math.max(0, io.count(item) - (own[item] || 0)))
@@ -188,12 +325,14 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
   const finish = async (status, why, extra = {}) => {
     await returnCarry()
     const t1 = st.totals
-    const moved = Object.fromEntries(['taken', 'paid', 'bought', 'delivered', 'returned', 'lost', 'goodsLost'].map(k => [k, (t1[k] || 0) - (t0[k] || 0)]))
+    const moved = Object.fromEntries(['taken', 'paid', 'bought', 'delivered', 'returned', 'lost', 'goodsLost', 'sold', 'earned', 'deposited', 'proceedsLost'].map(k => [k, (t1[k] || 0) - (t0[k] || 0)]))
     const at = now()
     const rec = { n: prov.n, reason: prov.reason, attempt: prov.attempts, item: cfg.item, level: cfg.level, requestedAt: prov.requestedAt, finishedAt: at, status, why, ...moved, ...extra }
+    if (crop) rec.crop = crop
     if (status === 'stocked') {
       rec.readinessMs = at - prov.requestedAt
       rec.orderPaid = prov.paid; rec.orderBought = prov.bought
+      rec.orderSold = prov.sold || 0; rec.orderEarned = prov.earned || 0
       st.failures = 0; st.prov = null
     } else if (moved.bought > 0 || moved.delivered > 0) st.failures = 0
     else if (!WAITS.has(status) && ++st.failures >= MAX_FAILS) {
@@ -218,6 +357,8 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
   io.checkpoint()
   const d0 = await deliverGoods(io, st, cfg.orderChest, own, save, log)
   if (d0.error) return finish('unreachable', d0.error)
+  const early = await depositProceeds(io, st, warehouse, own, save, log)
+  if (early.error) return finish('unreachable', early.error)
 
   io.checkpoint()
   if (!(await io.goto(cfg.orderChest, 'order chest'))) return finish('unreachable', 'cannot reach the order chest')
@@ -243,9 +384,23 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
     return finish('over-price', `the cheapest ${cfg.item} costs ${Math.min(...offers.map(o => o.price))} emeralds, over my limit of ${cfg.maxEach}`)
   }
 
+  const emeraldKeep = keeps.emerald || 0
+  const cheapest = Math.min(...p.lines.map(line => line.price))
   const need = Math.max(0, p.cost - carried(st))
-  if (need > 0) await withdraw(io, book, by, st, { warehouse, keep: (source.keep || {}).emerald || 0, want: need, request, save, log })
-  if (spareEmeralds() < Math.min(...p.lines.map(l => l.price))) return finish('no-emeralds', `the warehouse has too few free emeralds above its reserve (needed ${p.cost})`)
+  const drawn = need > 0 ? await withdraw(io, book, by, st, { warehouse, keep: emeraldKeep, want: need, request, save, log }) : null
+  let sale = null
+  if (crop && spareEmeralds() < p.cost) {
+    const reserveGap = drawn ? Math.max(0, emeraldKeep - (drawn.kept || 0)) : 0
+    sale = await sellCrops(p.cost - spareEmeralds() + reserveGap)
+    if (sale.status === 'danger' || sale.status === 'unreachable') return finish(sale.status, sale.why)
+    const more = Math.max(0, p.cost - carried(st))
+    if (sale.earned > 0 && more > 0) await withdraw(io, book, by, st, { warehouse, keep: emeraldKeep, want: more, request, save, log })
+  }
+  if (spareEmeralds() < cheapest) {
+    const short = `the warehouse has too few free emeralds above its reserve (needed ${p.cost})`
+    if (sale && sale.status !== 'funded') return finish(sale.status === 'short' ? 'no-emeralds' : sale.status, `${sale.why}; ${short}`)
+    return finish('no-emeralds', short)
+  }
 
   let left = demand, why = null
   for (const line of p.lines) {
@@ -269,7 +424,7 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
 
   const d1 = await deliverGoods(io, st, cfg.orderChest, own, save, log)
   if (d1.error) return finish('unreachable', d1.error)
-  return verify({ status: 'short', why: why || 'not every offer went through' })
+  return verify({ status: 'short', why: why || (sale && sale.status !== 'funded' ? sale.why : 'not every offer went through') })
 }
 
-module.exports = { runOrder, normalizeOrder, openRequest, unblock, reconcile, plan, ownsTradeHold, EQUIPMENT, MAX_FAILS, TRADE }
+module.exports = { runOrder, normalizeOrder, openRequest, unblock, reconcile, plan, planSale, ownsTradeHold, EQUIPMENT, CROPS, MAX_FAILS, TRADE, SALE }
