@@ -27,12 +27,69 @@ function packRel(x, y, z, ax, ay, az) {
   return `${x},${y},${z}`
 }
 
+// A Map keyed like packRel() with a small direct-mapped front: 16,384 slots indexed by the low bits of x, z (5 each) and y (4),
+// so the cells one expansion asks about sit next to each other instead of all over a 100k-entry hash table (the planner's
+// hottest line was that Map lookup). The front is an exact mirror: every set/delete/clear goes through here, a slot holds
+// a key only while the Map holds the same key with the same value, and string keys (outside the packed range) skip it.
+// Small searches never build the front (it costs more to allocate than they would save): it appears once the Map holds
+// FRONT_AFTER entries and starts empty, which is a valid mirror.
+const FRONT_SLOTS = 1 << 14
+const FRONT_AFTER = 2048
+const frontSlot = k => (((k >>> 19) & 31) << 9) | (((k >>> 9) & 31) << 4) | (k & 15)
+class ScopeCache {
+  constructor(front = true, frontAfter = FRONT_AFTER) {
+    this.map = new Map()
+    this.frontAllowed = front
+    this.frontAfter = frontAfter
+    this.tags = null
+    this.vals = null
+    this.used = false
+  }
+  get size() { return this.map.size }
+  get(k) {
+    const tags = this.tags
+    if (tags === null || typeof k !== 'number') return this.map.get(k)
+    const s = frontSlot(k)
+    if (tags[s] === k) return this.vals[s]
+    const v = this.map.get(k)
+    if (v !== undefined) { tags[s] = k; this.vals[s] = v; this.used = true }
+    return v
+  }
+  set(k, v) {
+    this.map.set(k, v)
+    if (this.tags === null && this.frontAllowed && this.map.size >= this.frontAfter) {
+      this.tags = new Int32Array(FRONT_SLOTS).fill(-1)
+      this.vals = new Array(FRONT_SLOTS).fill(undefined)
+    }
+    if (this.tags !== null && typeof k === 'number') {
+      const s = frontSlot(k)
+      this.tags[s] = k; this.vals[s] = v; this.used = true
+    }
+    return this
+  }
+  delete(k) {
+    if (this.tags !== null && typeof k === 'number') {
+      const s = frontSlot(k)
+      if (this.tags[s] === k) { this.tags[s] = -1; this.vals[s] = undefined }
+    }
+    return this.map.delete(k)
+  }
+  clear() {
+    this.map.clear()
+    if (this.used) { this.tags.fill(-1); this.vals.fill(undefined); this.used = false }
+  }
+}
+
 const NEAR_OFFSETS = [
   [1, 0, 'orth'], [-1, 0, 'orth'], [0, 1, 'orth'], [0, -1, 'orth'],
   [1, 1, 'diag'], [1, -1, 'diag'], [-1, 1, 'diag'], [-1, -1, 'diag']
 ]
 const CARDINAL_6 = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 const COMPUTE_SCOPE = Symbol('navComputeScope')
+// mv[NEIGHBOR_MEMO](scan, block, ...args): run scan(block, mv, ...args) once per block position for the rest of the A* search, for a
+// scan that reads only the raw state (type, name, properties) of the block's six face neighbours through mv.getBlock. Invalidated
+// with the flow checks (any update at the cell or a face neighbour). Used for reach.js's "does something hang on this block" test.
+const NEIGHBOR_MEMO = Symbol('navNeighborMemo')
 const pathfinderWrappers = new WeakMap()
 
 function attachComputeHook(bot) {
@@ -186,37 +243,66 @@ function configure(bot, mv, opts = {}) {
     const cached = names.get(k)
     if (cached !== undefined) return cached
     const bs = activeBlockScope()
-    const b = bs && bs.blocks.get(packRel(x, y, z, bs.ax, bs.ay, bs.az))
+    let b = bs && bs.blocks.get(packRel(x, y, z, bs.ax, bs.ay, bs.az))
+    // Inside a search, read a missing cell through this instance's own block cache: the planner asks for most cells around a
+    // node right after their hazard check, and a raw read here meant reading every such cell twice. Classification leaves the
+    // name alone, and a cell that is not loaded gives null either way. Not when someone replaced getBlock after configure().
+    if (!b && bs && mv.getBlock === cachedGetBlock) b = cachedGetBlock.call(mv, new Vec3(x, y, z), 0, 0, 0)
     const name = b ? (b.name ?? null) : (bot.blockAt(new Vec3(x, y, z))?.name ?? null)
     if (names.size >= 60000) names.clear()
     names.set(k, name)
     return name
   }
+  // Everything a search scope derives from terrain: classified blocks, flow/falling-block break checks and landing scans.
+  // They share one lifetime, so a landing result can never outlive the block reads it was computed from.
+  function resetScope(s) {
+    s.blocks.clear()
+    if (s.safeBreak) s.safeBreak.clear()
+    if (s.neighbors) s.neighbors.clear()
+    s.landing.clear()
+  }
+  // weight() keeps a block's hazard cost on the Block object itself, tagged with this token. Every terrain change this instance
+  // hears about (blockUpdate, chunk load/unload, respawn, clearCaches) replaces the token, so a tag is valid only while nothing
+  // has changed since it was written; it is an object, not a counter, so two configured instances can never mistake each other's.
+  let costToken = {}
   function clearCaches() {
+    costToken = {}
     names.clear()
     costCache.clear()
     hazardAnchored = false
-    if (expansion) expansion.blocks.clear()
-    if (activeSearch) {
-      activeSearch.blocks.clear()
-      activeSearch.safeBreak.clear()
-    }
-    if (computeScope && computeScope.search !== activeSearch) {
-      computeScope.search.blocks.clear()
-      computeScope.search.safeBreak.clear()
-    }
+    if (expansion) resetScope(expansion)
+    if (activeSearch) resetScope(activeSearch)
+    if (computeScope && computeScope.search !== activeSearch) resetScope(computeScope.search)
   }
   function invalidateSearchAt(s, bx, by, bz) {
     s.blocks.delete(packRel(bx, by, bz, s.ax, s.ay, s.az))
     s.blocks.delete(packRel(bx, by + 1, bz, s.ax, s.ay, s.az))
+    // A landing scan from start height y reads its column from y - 2 down to the floor, the cell above the floor, and (for an
+    // open trapdoor) the cell below a cell it reads. Drop every scan in this column that starts at by - 2 or higher.
+    if (s.landing.size) invalidateLandingColumn(s, bx, by, bz)
     if (s.safeBreak && s.safeBreak.size) {
       for (let i = 0; i < CARDINAL_6.length; i++) {
         const off = CARDINAL_6[i]
         s.safeBreak.delete(packRel(bx + off[0], by + off[1], bz + off[2], s.ax, s.ay, s.az))
       }
     }
+    if (s.neighbors && s.neighbors.size) {
+      for (let i = 0; i < CARDINAL_6.length; i++) {
+        const off = CARDINAL_6[i]
+        s.neighbors.delete(packRel(bx + off[0], by + off[1], bz + off[2], s.ax, s.ay, s.az))
+      }
+    }
+  }
+  function invalidateLandingColumn(s, bx, by, bz) {
+    const rx = bx - s.ax + 512, rz = bz - s.az + 512
+    if ((rx | 0) !== rx || (rx >>> 0) >= 1024 || (rz | 0) !== rz || (rz >>> 0) >= 1024) return   // never cached (out of range)
+    const base = (rx << 19) | (rz << 9)
+    const fromY = by - 2 - s.ay + 256
+    if (fromY !== fromY) { s.landing.clear(); return }       // NaN: be conservative
+    for (let ry = Math.max(0, Math.floor(fromY)); ry < 512; ry++) s.landing.delete(base | ry)
   }
   function invalidateAt(pos) {
+    costToken = {}
     const bx = pos.x, by = pos.y, bz = pos.z
     if (hazardAnchored) {
       names.delete(packRel(bx, by, bz, hax, hay, haz))
@@ -274,7 +360,16 @@ function configure(bot, mv, opts = {}) {
     bot.on(event, clearCaches)
     restore.push(() => bot.removeListener(event, clearCaches))
   }
-  const weight = (block) => (block && block.position ? nearCost(block.position.x, block.position.y, block.position.z) : 0)
+  // Called for nearly every block a move touches (the planner's most frequent exclusion), most of them blocks it has priced before.
+  const weight = (block) => {
+    const p = block && block.position
+    if (!p) return 0
+    if (block._navCostToken === costToken) return block._navCost
+    const c = nearCost(p.x, p.y, p.z)
+    block._navCost = c
+    block._navCostToken = costToken
+    return c
+  }
   for (const fn of [weight, opts.penalty].filter(Boolean)) {
     mv.exclusionAreasStep.push(fn)
     restore.push(() => { const i = mv.exclusionAreasStep.lastIndexOf(fn); if (i >= 0) mv.exclusionAreasStep.splice(i, 1) })
@@ -312,16 +407,15 @@ function configure(bot, mv, opts = {}) {
     createSearch(startPos) {
       const p = startPos || (bot.entity && bot.entity.position) || { x: 0, y: 0, z: 0 }
       const search = {
-        blocks: new Map(),
+        blocks: new ScopeCache(),
         safeBreak: new Map(),
+        neighbors: new Map(),
+        landing: new Map(),
         ax: Math.floor(p.x) || 0,
         ay: Math.floor(p.y) || 0,
         az: Math.floor(p.z) || 0
       }
-      if (activeSearch && activeSearch !== search) {
-        activeSearch.blocks.clear()
-        activeSearch.safeBreak.clear()
-      }
+      if (activeSearch && activeSearch !== search) resetScope(activeSearch)
       activeSearch = search
       return search
     },
@@ -330,8 +424,7 @@ function configure(bot, mv, opts = {}) {
       if (activeSearch !== search) {
         // Only the active search receives every terrain update. A paused
         // generator may have missed changes while a different one ran.
-        search.blocks.clear()
-        search.safeBreak.clear()
+        resetScope(search)
         activeSearch = search
       }
       computeScope = {
@@ -342,15 +435,12 @@ function configure(bot, mv, opts = {}) {
       try { return fn() } finally { computeScope = prev }
     },
     releaseSearch(search) {
-      if (search) {
-        search.blocks.clear()
-        search.safeBreak.clear()
-      }
+      if (search) resetScope(search)
       if (activeSearch === search) activeSearch = null
     }
   }
   restore.push(() => {
-    if (activeSearch) { activeSearch.blocks.clear(); activeSearch.safeBreak.clear(); activeSearch = null }
+    if (activeSearch) { resetScope(activeSearch); activeSearch = null }
     delete mv[COMPUTE_SCOPE]
   })
   restore.push(attachComputeHook(bot))
@@ -380,7 +470,7 @@ function configure(bot, mv, opts = {}) {
     const isHatchCheck = hatchUp && dx === 0 && dz === 0 && dy === 2
     const blocks = bs.blocks
     const cached = blocks.get(k)
-    if (cached) {
+    if (cached !== undefined) {                 // only Blocks are stored; no need to touch the object here
       if (!isHatchCheck || !trapdoorIds.has(cached.type)) return cached
       return classify(orig, pos, dx, dy, dz)
     }
@@ -388,12 +478,13 @@ function configure(bot, mv, opts = {}) {
     if (b?.position) {
       b._baseHeight = b.height
       if (!isHatchCheck || !trapdoorIds.has(b.type)) {
-        if (blocks.size >= 120000) blocks.clear()
+        if (blocks.size >= 120000) { blocks.clear(); bs.landing.clear() }
         blocks.set(k, b)
       }
     }
     return b
   })
+  const cachedGetBlock = mv.getBlock
   // Stock getMoveJumpUp mutates blockC.height += 1 when placing a scaffold block;
   // restore the cached height immediately so later moves/nodes never see a shifted height.
   patch(mv, 'getMoveJumpUp', (orig) => function (node, dir, neighbors) {
@@ -405,6 +496,27 @@ function configure(bot, mv, opts = {}) {
       }
     }
   })
+
+  // ---- per-search memo for neighbour scans (see NEIGHBOR_MEMO) ----
+  let memoScan = null
+  mv[NEIGHBOR_MEMO] = function (scan, block, ...args) {
+    const p = block && block.position
+    // Only inside an A* burst, only with this instance's own block cache underneath, and only for the first scan function
+    // registered (one memo table, one meaning). Anything else computes fresh.
+    if (!computeScope || !p || hatchUp || mv.getBlock !== cachedGetBlock) return scan(block, mv, ...args)
+    if (memoScan === null) memoScan = scan
+    else if (memoScan !== scan) return scan(block, mv, ...args)
+    const s = computeScope.search
+    const k = packRel(p.x, p.y, p.z, s.ax, s.ay, s.az)
+    let v = s.neighbors.get(k)
+    if (v === undefined) {
+      v = scan(block, mv, ...args)
+      if (s.neighbors.size >= 120000) s.neighbors.clear()
+      s.neighbors.set(k, v)
+    }
+    return v
+  }
+  restore.push(() => { delete mv[NEIGHBOR_MEMO] })
 
   // ---- dig planning fast paths (safeToBreak & safeOrBreak) ----
   patch(mv, 'safeToBreak', (orig) => function (block) {
@@ -539,7 +651,7 @@ function configure(bot, mv, opts = {}) {
   }
   patch(mv, 'getNeighbors', (orig) => function (node) {
     const previous = expansion
-    if (!computeScope) expansion = { blocks: new Map(), ax: Math.floor(node.x) || 0, ay: Math.floor(node.y) || 0, az: Math.floor(node.z) || 0 }
+    if (!computeScope) expansion = { blocks: new ScopeCache(false), landing: new Map(), ax: Math.floor(node.x) || 0, ay: Math.floor(node.y) || 0, az: Math.floor(node.z) || 0 }
     try {
       const all = orig.call(mv, node)
       const out = all.filter(n => noAirRise(node, n) && (!doorCellsFast.size || doorOk(node, n)))
@@ -554,7 +666,7 @@ function configure(bot, mv, opts = {}) {
   patch(mv, 'getMoveUp', (orig) => function (node, neighbors) { hatchUp = true; try { return orig.call(mv, node, neighbors) } finally { hatchUp = false } })
 
   // Falls: count only the free-fall part, a ladder/vine you pass through resets it; the limit also applies to water.
-  patch(mv, 'getLandingBlock', () => function (node, dir) {
+  function scanLanding(node, dir) {
     let startY = node.y
     let blockLand = mv.getBlock(node, dir.x, -2, dir.z)
     while (blockLand.position && blockLand.position.y > bot.game.minY) {
@@ -565,6 +677,29 @@ function configure(bot, mv, opts = {}) {
       blockLand = mv.getBlock(blockLand.position, 0, -1, 0)
     }
     return null
+  }
+  // A drop scans its column block by block (over a void, down to the bottom of the world), and four drop moves plus the move down
+  // of every node scan columns its neighbours scan again. Within a search scope the scan is a function of the same classified
+  // blocks the scope already caches, so it is cached with them: same lifetime, same invalidation (column-wise on blockUpdate,
+  // fully on chunk load/unload, respawn, clearCaches, a scope switch or a block-cache overflow). Bypassed when anything else could
+  // change the answer: the hatch context, a getBlock replaced on the instance after configure(), a new world floor (minY), or
+  // coordinates the packed key cannot hold.
+  let landingMinY = bot.game && bot.game.minY
+  patch(mv, 'getLandingBlock', () => function (node, dir) {
+    const bs = activeBlockScope()
+    if (!bs || hatchUp || mv.getBlock !== cachedGetBlock || !node || !dir) return scanLanding(node, dir)
+    const minY = bot.game.minY
+    if (minY !== landingMinY) { landingMinY = minY; bs.landing.clear() }
+    const x = node.x + dir.x, y = node.y, z = node.z + dir.z
+    const rx = x - bs.ax + 512, rz = z - bs.az + 512, ry = y - bs.ay + 256
+    if (!((rx | 0) === rx && (rx >>> 0) < 1024 && (rz | 0) === rz && (rz >>> 0) < 1024 && (ry | 0) === ry && (ry >>> 0) < 512)) return scanLanding(node, dir)
+    const k = (rx << 19) | (rz << 9) | ry
+    let land = bs.landing.get(k)
+    if (land !== undefined) return land
+    land = scanLanding(node, dir)
+    if (bs.landing.size >= 60000) bs.landing.clear()
+    bs.landing.set(k, land)
+    return land
   })
 
   return {
@@ -574,4 +709,4 @@ function configure(bot, mv, opts = {}) {
   }
 }
 
-module.exports = { configure }
+module.exports = { configure, NEIGHBOR_MEMO, ScopeCache }

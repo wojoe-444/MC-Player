@@ -16,6 +16,7 @@ const B = require('./blocks')
 const los = require('../los')
 const { markPlacing } = require('../reflexes')
 const motor = require('../motor')
+const { NEIGHBOR_MEMO } = require('./movements')
 
 const AIR = /^(air|cave_air|void_air)$/
 const HAZARD = /^(lava|fire|soul_fire|cactus|magma_block|campfire|soul_campfire|sweet_berry_bush|powder_snow|pointed_dripstone|cobweb|wither_rose|tripwire)$/
@@ -210,6 +211,13 @@ class Reach {
     return false
   }
   attachedTo(b, movements) {            // does something hang on this block (a ladder, a torch, a sign ...)? Walter: never dig a ladder's wall.
+    // A dig search asks this for the same cells thousands of times: the planner's own Movements keeps the answer for the rest of
+    // the search and drops it when the cell or a face neighbour changes. Hand digs (no movements) always look at the world.
+    const memo = movements && b && b.position && movements[NEIGHBOR_MEMO]
+    if (memo) return memo(this._attachedScan, b)
+    return this._attachedScan(b, movements)
+  }
+  _attachedScan = (b, movements) => {
     const p = b.position
     const ids = this._attachedIds
     for (let i = 0; i < SIX.length; i++) {

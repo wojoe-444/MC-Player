@@ -99,6 +99,13 @@ Writes only `brain/state/nav-state.json` (open doors) and `brain/state/nether-ne
 - To let a Nether trip run in one go, pass the driver's portal job on the api: `api.usePortal = (wantDim) => jobs.usePortal(wantDim)` (or `api.jobs`). Without it the trip hands over to the "go to the nether" command and resumes after the switch.
 - Nether routes over unloaded chunks use the frontier explorer; they were tested against synthetic tunnels and lava, **not against the real Nether**. First live Nether trip: watch it.
 
+## Search caches (movements.js)
+
+One A* search (all its partial bursts) shares: classified blocks (with a direct-mapped front for large searches), flow/falling-block break checks, landing scans (`getLandingBlock`) and reach.js's attachment test (`NEIGHBOR_MEMO`). Hazard costs are kept on Block objects under a token that every terrain event replaces, and hazard reads inside a search go through the block cache (one world read per cell). Rules every cache here follows (#629):
+- It caches only what is a function of terrain, and every terrain event invalidates it (`blockUpdate` locally, chunk load/unload, respawn, `clearCaches`, a switch between searches). Protection (`exclusionBreak`, `exclusionStep` and their overrides), `canDig`, tools and entity costs are read live on every call.
+- A landing scan or attachment answer is bypassed when `mv.getBlock` was replaced after `configure()`, during the hatch check, when the world floor (`bot.game.minY`) changed, or for coordinates the packed key cannot hold.
+- `test/nav.search-caches.test.js` compares every cached answer with a fresh one while terrain, tools and overrides change between and inside bursts; each invalidation rule there was checked by breaking it on purpose.
+
 ## Tests
 
 `node --test test/nav.*.test.js`. The helpers (`test/nav.helpers.js`) run the **real** mineflayer-pathfinder planner/executor and the **real** prismarine-physics engine over a fake block world (real `prismarine-block` blocks, doors that toggle, "server" refusing locked doors, chunk window around the bot, desynced "invisible" blocks), in virtual game time, so no server and no restart are needed.
