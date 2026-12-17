@@ -11,12 +11,18 @@ warehouse start | warehouse status | warehouse stop
 
 Each request: read the consumer chest (the demand is `level` minus what it holds, at most one trip of 64), read every warehouse chest
 (the actual stock), reserve in the shared book, take each reservation, store in the consumer chest, and send back to its source chest
-whatever the consumer chest did not take. Nothing stays in the bag and nothing is dropped.
+whatever the consumer chest did not take. Nothing stays in the bag and nothing is dropped. When multiple requests for distinct items share
+the same consumer chest (such as an expedition kit loadout), `runRestock` batches them into one coordinated trip (`serveBatch`): one read of
+the consumer chest (sharing its free slots across lines), one read per warehouse chest, per-item reservations bounded by the bag's free slots,
+chest-by-chest fetching starting from the chest the bot already stands at, and one delivery visit (`deliverAll`) with every deposit verified by
+chest readback (`giveBackAll` returns any undelivered lines grouped by source chest).
 
 ## The shared book
 
 `bot-shared/warehouse-book.json` (`BOT_WAREHOUSE_BOOK` moves it). Every bot opens the same file. Each change is a read-modify-write
 under the board's exclusive lock (`brain/board/store.js` `acquire`: a lock of a dead process is recovered, a live one is never broken).
+File reads and atomic temp-file renames retry briefly on transient Windows `EPERM`/`EACCES`/`EBUSY` conflicts when another process has the
+book open for an unlocked read.
 
 - A **hold** is `held` (reserved, still in the chest), then `carried` (taken; the amount is the measured bag gain), then `closed` as
   delivered (the consumer chest read back), returned (the source chest read back), lost (no longer in the bag) or released.
