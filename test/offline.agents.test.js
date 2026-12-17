@@ -386,3 +386,133 @@ test('shared changes cannot award a table to the other player and a world failur
   assert.deepEqual(team.failed, ['world: new pillars left standing'])
   assert.equal(team.pass, false)
 })
+
+// ---- CIV-04 (#731): multi-player qualification on a shared offline server. Pure records only: no server, no jar, no bed run, no change to a guard.
+const QA = [{ ...OZO, player: 'ozogo444' }, { ...SMEO, player: 'smeo444' }]
+const honestRecords = () => ({
+  ozo: { state: { username: OZO.username, player: 'OzoGo444', stateDir: '/bed/bots/ozo/brain/state' }, memory: { present: true, player: 'ozogo444', otherPlayers: [], file: 'memory/world/w/ozogo444.json' },
+    inventory: { owner: OZO.uuid, counts: { bread: 8 } }, score: { username: OZO.username, player: 'ozogo444', checks: [{ id: 'deaths', ok: true }] } },
+  smeo: { state: { username: SMEO.username, player: 'Smeo444', stateDir: '/bed/bots/smeo/brain/state' }, memory: { present: true, player: 'smeo444', otherPlayers: [], file: 'memory/world/w/smeo444.json' },
+    inventory: { owner: SMEO.username, counts: { bread: 8 } }, score: { username: SMEO.username, player: 'smeo444', checks: [{ id: 'deaths', ok: true }] } }
+})
+const MEASURED = (bots = 2, o = {}) => ({ freeRamMB: 8192, freeDiskMB: 20000, tick: { meanMspt: 12, p95Mspt: 30, tps: 20, bots }, ...o })
+
+test('CIV-04 regions: work boxes must not overlap (or come within the gap); a malformed box is refused, never skipped', () => {
+  const C1 = require('../tools/offline/lib/c1-chamber')
+  const a = C1.layout().box, b = C1.layout({ ...C1.AT, x: C1.AT.x + 20 }).box
+  assert.equal(Ag.assertDisjointRegions({ ozo: a, smeo: b }).length, 2)
+  assert.throws(() => Ag.assertDisjointRegions({ ozo: a, smeo: C1.layout({ ...C1.AT, x: C1.AT.x + 5 }).box }), /work regions of ozo .* and smeo .* overlap/)
+  // touching faces are disjoint; a gap asks for air between them
+  const left = [0, 0, 0, 9, 9, 9], right = [10, 0, 0, 19, 9, 9]
+  assert.doesNotThrow(() => Ag.assertDisjointRegions({ ozo: left, smeo: right }))
+  assert.throws(() => Ag.assertDisjointRegions({ ozo: left, smeo: right }, { gap: 1 }), /within 1 blocks/)
+  assert.doesNotThrow(() => Ag.assertDisjointRegions({ ozo: left, smeo: [11, 0, 0, 19, 9, 9] }, { gap: 1 }))
+  // boxes that share x and z but not y are disjoint (a mine under a field)
+  assert.doesNotThrow(() => Ag.assertDisjointRegions({ ozo: [0, 50, 0, 9, 60, 9], smeo: [0, 10, 0, 9, 40, 9] }))
+  // several boxes per player: a player's own boxes may overlap, another's may not
+  assert.doesNotThrow(() => Ag.assertDisjointRegions({ ozo: [[0, 0, 0, 5, 5, 5], [3, 3, 3, 8, 8, 8]], smeo: right }))
+  assert.throws(() => Ag.assertDisjointRegions({ ozo: [[0, 0, 0, 5, 5, 5], [15, 0, 0, 16, 1, 1]], smeo: right }), /overlap/)
+  for (const bad of [[0, 0, 0, 9, 9], [0, 0, 0, 9.5, 9, 9], [9, 0, 0, 0, 9, 9], ['0', 0, 0, 9, 9, 9], null, {}])
+    assert.throws(() => Ag.assertDisjointRegions({ ozo: bad, smeo: right }), /player ozo: a work region/, JSON.stringify(bad))
+  for (const regions of [null, [], {}]) assert.throws(() => Ag.assertDisjointRegions(regions))
+  assert.throws(() => Ag.assertDisjointRegions({ ozo: left }, { gap: -1 }), /gap/)
+})
+
+test('CIV-04 cross-talk: every state, memory, bag and score record is its own player\'s; each leak is named, all at once', () => {
+  assert.deepEqual(Ag.checkCrossTalk(QA, honestRecords()), { ok: true, problems: [] })
+  // the per-player results mergePlayers keeps are their own: no check of the other player, no world check
+  const players = { ozo: { username: OZO.username, pass: true, checks: [{ id: 'deaths', ok: true }] }, smeo: { username: SMEO.username, pass: true, checks: [{ id: 'deaths', ok: true }] } }
+  Ag.mergePlayers(players, [{ id: 'new pillars left standing', ok: true }])
+  assert.ok(Ag.checkCrossTalk(QA, { ozo: { score: players.ozo }, smeo: { score: players.smeo } }).ok)
+  const leak = (fn) => { const r = honestRecords(); fn(r); return Ag.checkCrossTalk(QA, r) }
+  const cases = [
+    [r => { r.ozo.memory.player = 'smeo444' }, /ozo: its world memory is filed under smeo444/],
+    [r => { r.smeo.memory.otherPlayers = ['ozogo444'] }, /smeo: its memory folder holds another player's file \(ozogo444\)/],
+    [r => { r.ozo.inventory.owner = SMEO.uuid }, /ozo: its bag was read from/],
+    [r => { r.smeo.inventory.owner = OZO.username }, /smeo: its bag was read from OzoOffline/],
+    [r => { r.ozo.inventory.owner = undefined }, /ozo: its bag read names no owner/],
+    [r => { r.ozo.inventory.counts = { bread: -1 } }, /ozo: its bag counts are malformed/],
+    [r => { r.smeo.score.username = OZO.username }, /smeo: its score names the account OzoOffline/],
+    [r => { r.ozo.score.checks.push({ id: 'smeo: deaths', ok: false }) }, /ozo: its score holds the check "smeo: deaths"/],
+    [r => { r.ozo.score.checks.push({ id: 'world: new pillars left standing', ok: false }) }, /ozo: its score holds the check "world: /],
+    [r => { r.smeo.state.username = OZO.username }, /smeo: its state names the account/],
+    [r => { r.smeo.state.player = 'OzoGo444' }, /smeo: its state names the player OzoGo444/],
+    [r => { r.smeo.state.stateDir = r.ozo.state.stateDir }, /ozo and smeo share the state folder/],
+    [r => { r.ghost = { score: {} } }, /a record for ghost, who is not a player of this run/]
+  ]
+  for (const [fn, want] of cases) { const out = leak(fn); assert.equal(out.ok, false, String(want)); assert.ok(out.problems.some(p => want.test(p)), `${want}: ${out.problems}`) }
+  // two bags read from the same account: both owners are each other's, and the second is named
+  const twice = leak(r => { r.smeo.inventory.owner = OZO.uuid })
+  assert.ok(twice.problems.some(p => /ozo and smeo share the bag of/.test(p)))
+  // the two memory files resolve to one file: a shared memory
+  const shared = leak(r => { r.smeo.state.stateDir = '/bed/bots/ozo/brain/state/../state'; r.smeo.memory.file = 'memory/world/w/ozogo444.json'; r.smeo.memory.player = null })
+  assert.ok(shared.problems.some(p => /share the memory file/.test(p)), shared.problems.join('; '))
+  // a part a stage requires may not be missing; one it does not require is not checked
+  const r = honestRecords(); delete r.smeo.memory
+  assert.equal(Ag.checkCrossTalk(QA, r).ok, true)
+  assert.deepEqual(Ag.checkCrossTalk(QA, r, { require: ['memory'] }).problems, ['smeo: no memory record'])
+  assert.equal(Ag.checkCrossTalk(QA, null).ok, false)
+  // a real memory summary of an empty folder names no player and no other file: no leak
+  const st = fresh('xt'); assert.ok(Ag.checkCrossTalk(QA.slice(0, 1), { ozo: { memory: Ag.memorySummary(st, 'w', 'ozogo444') } }).ok)
+})
+
+test('CIV-04 resources: RAM, disk and tick health against the need of that many players; a missing measurement is never a pass', () => {
+  assert.deepEqual(Ag.resourceNeed(1), { bots: 1, ramMB: 2560, diskMB: 4608 })
+  assert.deepEqual(Ag.resourceNeed(2), { bots: 2, ramMB: 3072, diskMB: 5120 })
+  assert.deepEqual(Ag.resourceNeed(4), { bots: 4, ramMB: 4096, diskMB: 6144 })
+  for (const bad of [0, -1, 1.5, '2']) assert.throws(() => Ag.resourceNeed(bad), /whole number above zero/)
+  assert.deepEqual(Ag.qualifyResources(2, MEASURED()), { ok: true, need: Ag.resourceNeed(2), problems: [], unobserved: [] })
+  const low = Ag.qualifyResources(4, MEASURED(4, { freeRamMB: 3500 }))
+  assert.equal(low.ok, false); assert.match(low.problems[0], /free RAM 3500 MB is below the 4096 MB 4 players need/)
+  assert.equal(Ag.qualifyResources(2, MEASURED(2, { freeDiskMB: 1000 })).ok, false)
+  const laggy = Ag.qualifyResources(2, MEASURED(2, { tick: { meanMspt: 45, p95Mspt: 80, tps: 17.5, bots: 2 } }))
+  assert.equal(laggy.problems.length, 3)
+  // tick health from a quieter run proves nothing about more players
+  const quiet = Ag.qualifyResources(4, MEASURED(2))
+  assert.equal(quiet.ok, false); assert.ok(quiet.problems.some(p => /measured with 2 players, not 4/.test(p)))
+  const blind = Ag.qualifyResources(2, { freeRamMB: 8192 })
+  assert.equal(blind.ok, false); assert.deepEqual(blind.unobserved, ['free disk', 'mean tick time', 'p95 tick time', 'ticks per second', 'players during the tick measurement'])
+  assert.deepEqual(Ag.qualifyResources(2, MEASURED(2, { freeRamMB: NaN })).unobserved, ['free RAM'])
+  assert.deepEqual(Ag.qualifyResources(2, MEASURED(2, { freeRamMB: -5 })).unobserved, ['free RAM'])
+  assert.equal(Ag.qualifyResources(2, null).ok, false)
+})
+
+test('CIV-04 staging: one or two players need nothing (today\'s runs); four need a passing two-player qualification first', () => {
+  for (const n of [1, 2]) assert.equal(Ag.stagingCheck(n).ok, true)
+  const four = Ag.stagingCheck(4)
+  assert.deepEqual([four.ok, four.requires], [false, 2]); assert.match(four.reason, /4 players need a passing qualification with 2 players first/)
+  assert.throws(() => Ag.assertStaging(4, []), /with 2 players first/)
+  assert.equal(Ag.stagingCheck(3).requires, 2)
+  const pass2 = Ag.qualify({ agents: QA, regions: { ozo: [0, 0, 0, 9, 9, 9], smeo: [20, 0, 0, 29, 9, 9] }, records: honestRecords(), measured: MEASURED() })
+  assert.equal(pass2.ok, true, pass2.problems.join('; ')); assert.equal(pass2.bots, 2)
+  assert.equal(Ag.assertStaging(4, [pass2]).ok, true)
+  assert.equal(Ag.stagingCheck(4, [{ ...pass2, ok: false }]).ok, false, 'a failed two-player record is not a pass')
+  assert.equal(Ag.stagingCheck(4, [{ ...pass2, ok: 'true' }]).ok, false, 'only ok === true')
+  assert.equal(Ag.stagingCheck(4, [{ ok: true, bots: 1 }]).ok, false, 'one player is not two')
+  // past four, the four-player stage must have passed: skipping stages is refused
+  assert.equal(Ag.stagingCheck(8, [pass2]).ok, false); assert.equal(Ag.stagingCheck(8, [pass2]).requires, 4)
+  assert.equal(Ag.stagingCheck(5, [{ ok: true, bots: 4 }]).ok, true)
+  for (const bad of [0, -2, 2.5, '4', null]) assert.equal(Ag.stagingCheck(bad).ok, false)
+  // planning only: the roster still knows two profiles and refuses a third, whatever a qualification says
+  assert.throws(() => Ag.parseBots('ozo,smeo,bob'), /unknown bot "bob"/)
+  assert.deepEqual(Ag.roster(['ozo']).map(a => a.username), [Ag.SINGLE_NAME])
+  assert.deepEqual(Ag.roster(['ozo', 'smeo']).map(a => a.username), ['OzoOffline', 'SmeoOffline'])
+})
+
+test('CIV-04 qualify: one record of regions, cross-talk and resources; any failure fails the stage and says why', () => {
+  const regions = { ozo: [0, 0, 0, 9, 9, 9], smeo: [20, 0, 0, 29, 9, 9] }
+  const q = (o) => Ag.qualify({ agents: QA, regions, records: honestRecords(), measured: MEASURED(), ...o })
+  assert.equal(q().ok, true)
+  const overlap = q({ regions: { ozo: [0, 0, 0, 9, 9, 9], smeo: [5, 0, 0, 29, 9, 9] } })
+  assert.equal(overlap.ok, false); assert.equal(overlap.regions, false); assert.ok(overlap.problems.some(p => /overlap/.test(p)))
+  const missing = q({ regions: { ozo: [0, 0, 0, 9, 9, 9] } })
+  assert.equal(missing.ok, false); assert.ok(missing.problems.includes('smeo: no work region'))
+  const r = honestRecords(); delete r.smeo.score
+  const partial = q({ records: r })
+  assert.equal(partial.ok, false); assert.ok(partial.problems.includes('smeo: no score record'), 'a qualification requires every record by default')
+  const leaky = honestRecords(); leaky.ozo.memory.otherPlayers = ['smeo444']
+  assert.equal(q({ records: leaky }).ok, false)
+  const blind = q({ measured: undefined })
+  assert.equal(blind.ok, false); assert.ok(blind.problems.includes('unobserved: free RAM'))
+  assert.equal(Ag.qualify({}).ok, false)
+})

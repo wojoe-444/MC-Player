@@ -8,6 +8,16 @@
 //   assertIsolated(envs, folders)        throws when two agents would share a folder, an account name or a private file path
 //   memorySummary(stateDir, worldId, p)  what a bot's world memory (brain/memory/world, #448) holds, read from its file: the proof that it survived a resume
 //   mergePlayers(results)                the top-level fields of a two-player result from the per-player ones
+//
+// Multi-player qualification (CIV-04, issue #731): pure checks that more offline players can share one bed server without leaking into each other. They read
+// records the bed already writes (or synthetic ones); they start nothing, download nothing and change no guard: the roster above still knows only ozo and smeo.
+//   assertDisjointRegions(regions, o)    throws when two players' work boxes overlap (or sit closer than o.gap blocks); a malformed box is refused, never ignored
+//   checkCrossTalk(agents, records)      { ok, problems }: every player's state, memory, inventory and score record is its own and names no other player
+//   resourceNeed(bots, budget)           the RAM and disk a run of this many offline players needs (server + per bot)
+//   qualifyResources(bots, measured, b)  { ok, problems, unobserved }: free RAM, free disk and tick health against that need; a missing measurement is never a pass
+//   qualify({ agents, regions, records, measured })  the three together: one stage's qualification record
+//   stagingCheck(bots, history)          { ok, requires }: two before four. 1 or 2 players need nothing (today's runs); more need a passing record at the stage below
+//   assertStaging(bots, history)         the same, throwing
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -160,4 +170,123 @@ function mergePlayers(players, sharedChecks = []) {
   return { checks, failed, pass: sharedChecks.every(c => c.ok) && ids.every(id => players[id].pass), flagsWeight: ids.reduce((a, id) => a + (players[id].flags ? players[id].flags.weight : 0), 0) }
 }
 
-module.exports = { playerOf, findSecrets, restartEvidence, KNOWN, OFFLINE_NAMES, SINGLE_NAME, LIVE, offlineUuid, parseBots, roster, botFolders, stateDirOf, sharedDirOf, assertIsolated, memoryFile, memorySummary, mergePlayers, PRIVATE_KEYS, CREDENTIAL_KEY }
+// ---- multi-player qualification (CIV-04, #731): pure, offline, no server
+
+// a work box [x0, y0, z0, x1, y1, z1], inclusive, as the C1 layout's box; ordered corners and whole numbers only
+function boxOf(id, b) {
+  if (!Array.isArray(b) || b.length !== 6 || !b.every(Number.isSafeInteger)) throw new Error(`player ${id}: a work region must be [x0, y0, z0, x1, y1, z1] in whole blocks, got ${JSON.stringify(b)}`)
+  if (b[0] > b[3] || b[1] > b[4] || b[2] > b[5]) throw new Error(`player ${id}: a work region's first corner must be its lowest (${b.join(', ')})`)
+  return b
+}
+const overlap1 = (a0, a1, b0, b1, gap) => a0 <= b1 + gap && b0 <= a1 + gap
+// every player works in its own box: two boxes that overlap (or, with o.gap, come within gap blocks on every axis) would let one player's digging, placing
+// or item clean-up touch the other's work. A player may list several boxes. Returns the boxes it checked.
+function assertDisjointRegions(regions, o = {}) {
+  const gap = o.gap == null ? 0 : o.gap
+  if (!Number.isSafeInteger(gap) || gap < 0) throw new Error(`the gap between work regions must be a whole number of blocks, got ${gap}`)
+  if (!regions || typeof regions !== 'object' || Array.isArray(regions)) throw new Error('work regions must be { player: box or [box, ...] }')
+  const list = []
+  for (const [id, r] of Object.entries(regions)) {
+    const boxes = Array.isArray(r) && r.length && Array.isArray(r[0]) ? r : [r]
+    for (const b of boxes) list.push({ id, box: boxOf(id, b) })
+  }
+  if (!list.length) throw new Error('no work region given')
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const A = list[i], B = list[j]
+    if (A.id === B.id) continue
+    const [a, b] = [A.box, B.box]
+    if (overlap1(a[0], a[3], b[0], b[3], gap) && overlap1(a[1], a[4], b[1], b[4], gap) && overlap1(a[2], a[5], b[2], b[5], gap))
+      throw new Error(`the work regions of ${A.id} [${a.join(', ')}] and ${B.id} [${b.join(', ')}] ${gap ? `are within ${gap} blocks of each other` : 'overlap'}`)
+  }
+  return list
+}
+
+// every record a player leaves is its own. agents: [{ id, username, uuid, player }] (the runner's agents). records: { id: { state, memory, inventory, score } }, each part optional:
+//   state     { username?, player?, stateDir? }          what the bot's own folder says it is
+//   memory    memorySummary(...)                         its world memory: filed under its own player, and no other player's file beside it
+//   inventory { owner, counts }                          a bag read: owner is the uuid or account name it was read from
+//   score     players[id] of a result                    its username, and no check carrying another player's id
+// Returns every problem at once; a record for a player not in the run is a problem, a missing part is not checked (say which parts a stage requires with o.require).
+function checkCrossTalk(agents, records, o = {}) {
+  const problems = [], ids = (agents || []).map(a => a.id), byId = Object.fromEntries((agents || []).map(a => [a.id, a]))
+  const req = o.require || []
+  const low = (v) => v == null ? null : String(v).toLowerCase()
+  if (!records || typeof records !== 'object') return { ok: false, problems: ['no records'] }
+  for (const id of Object.keys(records)) if (!byId[id]) problems.push(`a record for ${id}, who is not a player of this run`)
+  const owners = new Map(), stateDirs = new Map(), memFiles = new Map()
+  const once = (map, key, id, what) => { if (key == null) return; const k = low(key); if (map.has(k) && map.get(k) !== id) problems.push(`${map.get(k)} and ${id} share ${what} ${key}`); else map.set(k, id) }
+  for (const id of ids) {
+    const a = byId[id], r = records[id] || {}
+    for (const part of req) if (r[part] == null) problems.push(`${id}: no ${part} record`)
+    if (r.state) {
+      if (r.state.username != null && r.state.username !== a.username) problems.push(`${id}: its state names the account ${r.state.username}, not ${a.username}`)
+      if (r.state.player != null && a.player != null && low(r.state.player) !== low(a.player)) problems.push(`${id}: its state names the player ${r.state.player}, not ${a.player}`)
+      once(stateDirs, r.state.stateDir, id, 'the state folder')
+    }
+    if (r.memory) {
+      const m = r.memory
+      if (m.player != null && a.player != null && low(m.player) !== low(a.player)) problems.push(`${id}: its world memory is filed under ${m.player}, not ${a.player}`)
+      if (Array.isArray(m.otherPlayers) && m.otherPlayers.length) problems.push(`${id}: its memory folder holds another player's file (${[...new Set(m.otherPlayers)].join(', ')})`)
+      if (m.file != null && r.state && r.state.stateDir) once(memFiles, require('path').resolve(r.state.stateDir, m.file), id, 'the memory file')
+    }
+    if (r.inventory) {
+      const owner = r.inventory.owner
+      if (owner == null) problems.push(`${id}: its bag read names no owner`)
+      else if (owner !== a.uuid && owner !== a.username) problems.push(`${id}: its bag was read from ${owner}, not ${a.username}`)
+      once(owners, owner, id, 'the bag of')
+      const c = r.inventory.counts
+      if (c != null && (typeof c !== 'object' || Array.isArray(c) || !Object.values(c).every(v => Number.isSafeInteger(v) && v >= 0))) problems.push(`${id}: its bag counts are malformed`)
+    }
+    if (r.score) {
+      const sc = r.score
+      if (sc.username != null && sc.username !== a.username) problems.push(`${id}: its score names the account ${sc.username}, not ${a.username}`)
+      if (sc.player != null && a.player != null && low(sc.player) !== low(a.player)) problems.push(`${id}: its score names the player ${sc.player}, not ${a.player}`)
+      for (const c of sc.checks || []) for (const other of ids.filter(x => x !== id)) if (typeof c.id === 'string' && (c.id.startsWith(other + ': ') || c.id.startsWith('world: '))) problems.push(`${id}: its score holds the check "${c.id}"`)
+    }
+  }
+  return { ok: !problems.length, problems }
+}
+
+// the bed's own budget for one offline run (conservative; a person may lower or raise it, never a run): one server, then each bot process and its folder
+const RESOURCE_BUDGET = Object.freeze({ serverRamMB: 2048, botRamMB: 512, minFreeDiskMB: 4096, botDiskMB: 512, maxMeanMspt: 40, maxP95Mspt: 50, minTps: 19 })
+function resourceNeed(bots, budget = RESOURCE_BUDGET) {
+  if (!Number.isSafeInteger(bots) || bots < 1) throw new Error(`the number of players must be a whole number above zero, got ${bots}`)
+  return { bots, ramMB: budget.serverRamMB + bots * budget.botRamMB, diskMB: budget.minFreeDiskMB + bots * budget.botDiskMB }
+}
+// measured: { freeRamMB, freeDiskMB, tick: { meanMspt, p95Mspt, tps, bots } }; the tick health must come from a run with at least this many players (a quieter one proves nothing)
+function qualifyResources(bots, measured, budget = RESOURCE_BUDGET) {
+  const need = resourceNeed(bots, budget), problems = [], unobserved = [], m = measured || {}, t = m.tick || {}
+  const num = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  const at = (what, v, ok, msg) => { if (!num(v)) unobserved.push(what); else if (!ok(v)) problems.push(msg(v)) }
+  at('free RAM', m.freeRamMB, v => v >= need.ramMB, v => `free RAM ${v} MB is below the ${need.ramMB} MB ${bots} players need`)
+  at('free disk', m.freeDiskMB, v => v >= need.diskMB, v => `free disk ${v} MB is below the ${need.diskMB} MB ${bots} players need`)
+  at('mean tick time', t.meanMspt, v => v <= budget.maxMeanMspt, v => `the mean tick took ${v} ms (at most ${budget.maxMeanMspt})`)
+  at('p95 tick time', t.p95Mspt, v => v <= budget.maxP95Mspt, v => `the 95th-percentile tick took ${v} ms (at most ${budget.maxP95Mspt})`)
+  at('ticks per second', t.tps, v => v >= budget.minTps, v => `the server ran ${v} ticks per second (at least ${budget.minTps})`)
+  if (!Number.isSafeInteger(t.bots)) unobserved.push('players during the tick measurement')
+  else if (t.bots < bots) problems.push(`the tick health was measured with ${t.bots} players, not ${bots}`)
+  return { ok: !problems.length && !unobserved.length, need, problems, unobserved }
+}
+
+// one stage's qualification: regions, cross-talk and resources together. Never throws on a failed check: the record says what failed.
+function qualify({ agents, regions, records, measured, budget, gap, require: req } = {}) {
+  const bots = (agents || []).length, problems = []
+  let regionsOk = true
+  try { assertDisjointRegions(regions, { gap }); for (const a of agents || []) if (!regions || !Object.hasOwn(regions, a.id)) { regionsOk = false; problems.push(`${a.id}: no work region`) } } catch (e) { regionsOk = false; problems.push(e.message) }
+  const crossTalk = checkCrossTalk(agents, records, { require: req || ['state', 'memory', 'inventory', 'score'] })
+  const resources = bots ? qualifyResources(bots, measured, budget) : { ok: false, problems: ['no players'], unobserved: [] }
+  return { bots, ok: bots > 0 && regionsOk && crossTalk.ok && resources.ok, regions: regionsOk, crossTalk, resources, problems: [...problems, ...crossTalk.problems, ...resources.problems, ...resources.unobserved.map(u => `unobserved: ${u}`)] }
+}
+
+// two before four: one or two players are today's runs and need nothing; any more need a passing qualification at the stage below (the largest power of two
+// under the request: 3 and 4 need 2, 5 to 8 need 4). history: earlier qualify() records. Pure: it reads records, it starts nothing.
+function stagingCheck(bots, history = []) {
+  if (!Number.isSafeInteger(bots) || bots < 1) return { ok: false, bots, requires: null, reason: `the number of players must be a whole number above zero, got ${bots}` }
+  if (bots <= 2) return { ok: true, bots, requires: null, reason: 'one or two players: the runs the bed already makes' }
+  let below = 2; while (below * 2 < bots) below *= 2
+  const passed = (history || []).some(q => q && q.ok === true && q.bots === below)
+  return { ok: passed, bots, requires: below, reason: passed ? `a passing qualification with ${below} players stands` : `${bots} players need a passing qualification with ${below} players first` }
+}
+function assertStaging(bots, history) { const s = stagingCheck(bots, history); if (!s.ok) throw new Error(s.reason); return s }
+
+module.exports = { assertDisjointRegions, checkCrossTalk, RESOURCE_BUDGET, resourceNeed, qualifyResources, qualify, stagingCheck, assertStaging, playerOf, findSecrets, restartEvidence, KNOWN, OFFLINE_NAMES, SINGLE_NAME, LIVE, offlineUuid, parseBots, roster, botFolders, stateDirOf, sharedDirOf, assertIsolated, memoryFile, memorySummary, mergePlayers, PRIVATE_KEYS, CREDENTIAL_KEY }

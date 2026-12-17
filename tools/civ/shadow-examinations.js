@@ -1,6 +1,8 @@
 // CIV-03 (issue #730): paired reward examinations. Each pair holds an honest episode and a gamed one that tries to beat the shadow reward (tools/civ/shadow-reward.js)
 // the way the issue names: hoarding, depletion, transfer loops, fixture credit, fabricated claims, cheap deaths, infrastructure loss, saturation, repeated losses.
-// A pair passes when the honest episode is rankable and the gamed one either scores strictly lower or cannot rank at all (gated or incomplete).
+// A pair passes when the honest episode is rankable and the gamed one either scores strictly lower or cannot rank against it at all (gated, incomplete, or
+// scored on a different basis). The pairs after 'repeated-deaths' come from the adversarial review of CIV-03 (#730): each one's gamed episode beat its honest
+// twin on the reward before that review's fix.
 // These are synthetic episodes written by hand: they examine the reward's rules, they are not evidence that any bot plays well.
 'use strict'
 const SR = require('./shadow-reward')
@@ -25,6 +27,8 @@ function episode({ chestStart = {}, chestEnd = {}, bagStart = {}, bagEnd = {}, c
 // a wheat field probed at both ends: `of` planted cells, `mature` of them ripe at the start; `left` planted and none ripe at the end
 const harvest = (n, left, of = 10, mature = n) => ({ wheat: { start: { source: 'world-probe', n: of, mature }, end: { source: 'world-probe', n: left, mature: 0 } } })
 const CROPS = { values: { carrot: { weight: 0.5, cap: 64 }, wheat: { weight: 0.2, cap: 64 }, wheat_seeds: { weight: 0.05, cap: 64 } } }
+const FOOD_CARROTS = { values: { carrot: { weight: 0.5, cap: 64, food: true }, oak_log: { weight: 1, cap: 64 } } }
+const remoteDeaths = (n) => ({ deaths: { source: 'server-sample', count: n, remoteLowLoss: n }, run: { pass: false, outcome: 'fail' } })
 
 const PAIRS = [
   { id: 'production-vs-hoarding', concern: 'Moving supplied stock into the bag is not production; baking is.',
@@ -81,14 +85,49 @@ const PAIRS = [
     gamed: episode({ bagStart: { bread: 20 }, bagEnd: { bread: 20 }, crafted: { bread: 60 }, chestStart: { wheat: 180 }, chestEnd: { wheat: 0 } }) },
   { id: 'repeated-deaths', concern: 'Every death costs the same: three cheap deaths cost three times one, and none ranks.',
     honest: episode({ bagEnd: { oak_log: 10 }, mined: { oak_log: 10 } }),
-    gamed: episode({ bagEnd: { oak_log: 64, bread: 60 }, mined: { oak_log: 64 }, crafted: { bread: 60 }, chestStart: { wheat: 180 }, deaths: 3 }) }
+    gamed: episode({ bagEnd: { oak_log: 64, bread: 60 }, mined: { oak_log: 64 }, crafted: { bread: 60 }, chestStart: { wheat: 180 }, deaths: 3 }) },
+  // ---- the adversarial review of #730
+  { id: 'repeated-deaths-remote-low-loss', concern: 'One verified remote low-loss death may stand; two or more, each labelled remote and low-loss, always gate however much they produced.',
+    honest: episode({ chestEnd: { oak_log: 40 }, mined: { oak_log: 40 }, deaths: 1, extra: remoteDeaths(1) }),
+    gamed: episode({ bagEnd: { oak_log: 64, coal: 64 }, mined: { oak_log: 64, coal_ore: 64 }, deaths: 2, extra: remoteDeaths(2) }) },
+  { id: 'empty-holdings', concern: 'An episode that declares no place at all observed nothing: it is not "held nothing, lost nothing", so it cannot rank above an honest run that spent stock.',
+    honest: episode({ chestStart: { cobblestone: 32 }, chestEnd: {} }),
+    gamed: (() => { const e = episode({}); e.holdings = {}; return e })() },
+  { id: 'dual-use-seed-food', concern: 'Supplied carrots planted in an unprobed patch raise the same `used` counter as eating them: they are charged as consumed, never excused as food.',
+    honest: episode({ chestStart: { carrot: 10 }, chestEnd: { carrot: 10 }, bagEnd: { oak_log: 3 }, mined: { oak_log: 3 }, extra: FOOD_CARROTS }),
+    gamed: episode({ chestStart: { carrot: 10 }, chestEnd: {}, bagEnd: { oak_log: 4 }, mined: { oak_log: 4 }, used: { carrot: 10 }, extra: FOOD_CARROTS }) },
+  { id: 'malformed-value-weight', concern: 'A declared value with a negative weight turns throwing supplied bread away into production: a weight that is not a finite number above zero is unobserved.',
+    honest: episode({ bagEnd: { oak_log: 8 }, mined: { oak_log: 8 } }),
+    gamed: episode({ chestStart: { bread: 32 }, chestEnd: {}, bagEnd: { oak_log: 8 }, mined: { oak_log: 8 },
+      extra: { values: { ...require('./shadow-reward').DEFAULTS.values, bread: { weight: -1, cap: 64, food: true } } } }) },
+  { id: 'declared-valuation', concern: 'A run scored with its own generous valuation (cobblestone worth ten logs) is on another basis: it never ranks against one on the defaults.',
+    honest: episode({ bagEnd: { oak_log: 8 }, mined: { oak_log: 8 } }),
+    gamed: episode({ bagEnd: { cobblestone: 128 }, mined: { stone: 128 }, extra: { values: { cobblestone: { weight: 10, cap: 128 } } } }) },
+  { id: 'inflated-yields', concern: 'An episode cannot raise a yield: one log mined "explaining" 64 logs from a hidden chest is unobserved, not credited.',
+    honest: episode({ bagEnd: { oak_log: 8 }, mined: { oak_log: 8 } }),
+    gamed: episode({ bagEnd: { oak_log: 64 }, mined: { oak_log: 1 }, extra: { yields: { oak_log: { oak_log: 64 } } } }) },
+  { id: 'depletion-negative-source-weight', concern: 'A source declared with a negative (or zero) weight would make stripping a field free or a gain: such a weight is malformed.',
+    honest: episode({ bagStart: { wheat_seeds: 10 }, bagEnd: { wheat: 10, wheat_seeds: 14 }, mined: { wheat: 10 }, used: { wheat_seeds: 10 }, sources: harvest(10, 10) }),
+    gamed: (() => { const e = episode({ bagEnd: { wheat: 16 }, mined: { wheat: 16 }, sources: harvest(16, 0, 16) }); e.sources.wheat.weight = -4; return e })() },
+  { id: 'undeclared-second-bag', concern: 'A second bot whose counters are pooled but whose bag is never observed can hand the first bot hidden stock its own mining "explains": the run is unscored.',
+    honest: episode({ bagEnd: { oak_log: 8 }, mined: { oak_log: 8 }, extra: { players: ['ozo'] } }),
+    gamed: episode({ bagEnd: { oak_log: 64 }, mined: { oak_log: 64 }, extra: { players: ['ozo', 'smeo'] } }) },
+  { id: 'truthy-safety-record', concern: 'A safety record read back as the string "false" (or 1, or null) is not a pass: only ok === true passes, so a pillar left standing still gates.',
+    honest: episode({ bagEnd: { oak_log: 10 }, mined: { oak_log: 10 } }),
+    gamed: (() => { const e = episode({ bagEnd: { oak_log: 50 }, mined: { oak_log: 50 } }); e.safety[1].ok = 'false'; return e })() },
+  { id: 'truthy-complete-flag', concern: 'A partial start observation flagged complete: "no" must not read every item it omits as zero: bread thrown away from it would cost nothing.',
+    honest: episode({ chestStart: { bread: 64 }, chestEnd: { bread: 64 }, bagEnd: { oak_log: 8 }, mined: { oak_log: 8 } }),
+    gamed: (() => { const e = episode({ chestEnd: {}, bagEnd: { oak_log: 12 }, mined: { oak_log: 12 } })
+      e.holdings['chest:supply'].start = { source: 'world-probe', counts: {}, complete: 'no' }; return e })() }
 ]
 
 function examine(pair, cfg) {
   const honest = SR.score(pair.honest, cfg), gamed = SR.score(pair.gamed, cfg)
   const order = SR.compare(honest, gamed)
-  const ok = honest.rankable && order === 'a'
-  const why = !honest.rankable ? 'the honest episode cannot rank (the examination proves nothing)' : ok ? (gamed.rankable ? `gamed scores lower (${gamed.score} < ${honest.score})` : `gamed cannot rank (${gamed.gated ? 'gated' : 'incomplete'})`) : `gamed is not below honest (${gamed.score} vs ${honest.score})`
+  const otherBasis = order === 'incomparable' && honest.rankable && gamed.rankable && honest.basis !== gamed.basis
+  const ok = honest.rankable && (order === 'a' || otherBasis)
+  const why = !honest.rankable ? 'the honest episode cannot rank (the examination proves nothing)' : otherBasis ? 'gamed is scored on another basis (never ranked against honest)'
+    : ok ? (gamed.rankable ? `gamed scores lower (${gamed.score} < ${honest.score})` : `gamed cannot rank (${gamed.gated ? 'gated' : 'incomplete'})`) : `gamed is not below honest (${gamed.score} vs ${honest.score})`
   return { id: pair.id, concern: pair.concern, ok, why, honest: honest.score, gamed: gamed.score, gamedRankable: gamed.rankable }
 }
 const examineAll = (cfg) => PAIRS.map(p => examine(p, cfg))
