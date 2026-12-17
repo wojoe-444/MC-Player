@@ -14,11 +14,19 @@ const { acquire } = require('../board/store')
 const HOLD_TTL = 10 * 60 * 1000
 const KEEP_CLOSED = 200
 const key = (p) => p.join(',')
+// Windows briefly refuses renaming over a file while another process has it open for an unlocked read (EPERM, EACCES, EBUSY): retry briefly.
+const BUSY = ['EPERM', 'EACCES', 'EBUSY']
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+function retried(fn, tries = 100) {
+  for (let i = 0; ; i++) {
+    try { return fn() } catch (e) { if (i >= tries || !BUSY.includes(e && e.code)) throw e; pause(10) }
+  }
+}
 
 function openBook(file, { now = Date.now, ttl = HOLD_TTL, waitMs = 8000, keepClosed = KEEP_CLOSED } = {}) {
   const read = () => {
     let raw
-    try { raw = fs.readFileSync(file, 'utf8') } catch (e) { if (e.code === 'ENOENT') return { seq: 0, prunedSeq: 0, holds: [] }; throw e }
+    try { raw = retried(() => fs.readFileSync(file, 'utf8')) } catch (e) { if (e.code === 'ENOENT') return { seq: 0, prunedSeq: 0, holds: [] }; throw e }
     const b = JSON.parse(raw)
     if (!b || !Array.isArray(b.holds) || !Number.isInteger(b.seq)) throw new Error('the warehouse book is unreadable')
     b.prunedSeq = b.prunedSeq || 0
@@ -27,7 +35,7 @@ function openBook(file, { now = Date.now, ttl = HOLD_TTL, waitMs = 8000, keepClo
   const write = (b) => {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(b, null, 1)); fs.renameSync(tmp, file)
+    fs.writeFileSync(tmp, JSON.stringify(b, null, 1)); retried(() => fs.renameSync(tmp, file))
   }
   const tidy = (b) => {
     const t = now()
