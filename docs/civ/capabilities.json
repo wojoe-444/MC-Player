@@ -175,14 +175,16 @@
    "id": "civ-30", "issue": 740, "title": "Build a renewable trading and equipment supply", "status": "provisional",
    "requires": ["civ-13"], "unlocks": [],
    "assumptions": [
-    "A human sets the order (item, level, price limit, budget) and stocks the warehouse with emeralds (a stocked fixture, not renewable income); the selling villager already exists, has a job and is known to the villager module.",
+    "A human sets the order (item, level, price limit, budget). Emeralds come either from a stocked warehouse or, opted in with \"trade order earn carrot N\", from selling the warehouse's carrots above their protected reserve; the selling and buying villagers already exist, have jobs and are known to the villager module.",
+    "The carrots sold are put into the warehouse chest by the fixture (standing in for the farm's harvest); a farmer trade takes its carrots from the bag and gives one emerald at once.",
     "Villager offers are fixtures: a trade takes the price from the bag and gives the item at once; a restock is the fixture resetting uses, and the price rise from demand is set by hand.",
     "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts)."
    ],
-   "evidence": [{ "kind": "unit", "ref": "test/supply.test.js", "at": "2026-12-13", "result": "pass", "summary": "an iron pickaxe order bought from observed offers and verified in the chest; after demand the second order waits while sold out, then buys after the restock at a raised price with ledger, seller receipts, warehouse loss and book in agreement; interruption and a crash inside the trade window booked once; reserve, other consumers, own emeralds and own pickaxe kept; price limit block and budget wait; chat module over real fetch and store skills and the real villager trader" }],
+   "evidence": [{ "kind": "unit", "ref": "test/supply.test.js", "at": "2026-12-13", "result": "pass", "summary": "an iron pickaxe order bought from observed offers and verified in the chest; after demand the second order waits while sold out, then buys after the restock at a raised price with ledger, seller receipts, warehouse loss and book in agreement; interruption and a crash inside the trade window booked once; reserve, other consumers, own emeralds and own pickaxe kept; price limit block and budget wait; chat module over real fetch and store skills and the real villager trader" },
+    { "kind": "unit", "ref": "test/supply-sales.test.js", "at": "2026-12-13", "result": "pass", "summary": "with zero emeralds seeded anywhere, carrot sales above a 64-carrot reserve fund two pickaxe orders across a farmer sell-out and restock at a raised carrot price: 592 carrots sold for 26 emeralds, 24 paid, 2 left as the emerald reserve; ledger, farmer, warehouse and book agree; a carrots-per-emerald cap, carrots at the reserve and a missing reserve stop before any carrot leaves; interruption and a crash inside the farmer's window booked once; own carrots never sold; chat over the real fetch and store skills and real villager trader; routed through brain/index.js ahead of the villagers' \"sell carrots\"" }],
    "remaining": [
     "A played run with a real villager: offers read from a real trade window on 1.21.6, a real restock at its workstation and the price change from real demand.",
-    "Emeralds earned by the settlement (iron from civ-20 or crop sales) instead of a supplied warehouse stock, so the supply is renewable end to end.",
+    "Crop sales are proven offline only: a played run where a real farmer buys carrots grown by the farm (not put in by hand), with the farmer's carrot offer read from a real 1.21.6 trade window and its restock and price change observed.",
     "Tool durability: a worn pickaxe in the order chest counts as present today."
    ]
   },
