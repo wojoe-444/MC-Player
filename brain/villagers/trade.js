@@ -1,6 +1,7 @@
 // Trader: walks to a villager, makes sure it can be seen (Walter's line-of-sight rule), opens its trade window like a right click,
 // records the offers, and buys wishlist items / sells surplus crops under the price caps and the emerald budget. Never hits a villager,
-// never places or breaks anything.
+// never places or breaks anything: every walk is a plain one (escalate: false). api.tryGoto and the navigator's gotoNear ESCALATE a go-to the
+// plain planner cannot solve (dig, bridge, pillar: brain/nav/reach.js) unless told not to, so a walled-off stall must be refused, not tunnelled to.
 const { Vec3 } = require('vec3')
 const perceive = require('./perceive')
 const trades = require('./trades')
@@ -38,7 +39,11 @@ module.exports = function createTrader({ bot, say, gotoNear, tryGoto, goals, saf
       if (distToEye(e) > REACH) {
         await safehand.ensureSafeForMove()
         const p = e.position.floored()
-        await gotoNear({ pos: p, radius: 2, reach: 2.6, label: 'a villager', ctx, ms: config.approachMs })
+        // In production api.gotoNear is the navigator's (brain/nav/navigator.js gotoNear): it stops where a BLOCK can be used (eye within 4.2 of
+        // the cell), short of a trade window's 3.0 from the eye, and ignores `reach`. A walk still short of the villager closes in on it instead
+        // of asking gotoNear again (it would answer "already there" and the visit failed with "I could not get next to it").
+        if (attempt === 0) await gotoNear({ pos: p, radius: 2, reach: 2.6, label: 'a villager', ctx, ms: config.approachMs, escalate: false })
+        else await tryGoto(new goals.GoalNear(p.x, p.y, p.z, 2), 'closer to a villager', config.approachMs, { escalate: false })
       }
       ctx.checkpoint()
       if (distToEye(e) <= REACH + 0.4 && canSee(e)) return { ok: true }
@@ -46,7 +51,7 @@ module.exports = function createTrader({ bot, say, gotoNear, tryGoto, goals, saf
         for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
           ctx.checkpoint()
           await safehand.ensureSafeForMove()
-          await tryGoto(new goals.GoalNear(Math.floor(e.position.x) + dx, Math.floor(e.position.y), Math.floor(e.position.z) + dz, 1), 'a spot with a clear view of a villager', 15000)
+          await tryGoto(new goals.GoalNear(Math.floor(e.position.x) + dx, Math.floor(e.position.y), Math.floor(e.position.z) + dz, 1), 'a spot with a clear view of a villager', 15000, { escalate: false })
           if (distToEye(e) <= REACH + 0.4 && canSee(e)) return { ok: true }
         }
         return { ok: false, why: 'no clear line of sight to it' }
@@ -62,7 +67,7 @@ module.exports = function createTrader({ bot, say, gotoNear, tryGoto, goals, saf
     let e = entityOf(rec.id)
     if (!e && rec.pos) {                           // remembered but not loaded: walk to where it was and look again
       await safehand.ensureSafeForMove()
-      await gotoNear({ pos: rec.pos, radius: 6, reach: 8, label: 'where I saw a villager', ctx, ms: config.approachMs })
+      await gotoNear({ pos: rec.pos, radius: 6, reach: 8, label: 'where I saw a villager', ctx, ms: config.approachMs, escalate: false })
       survey()
       e = entityOf(rec.id) || perceive.scan(bot, { radius: 10, canSee }).filter((x) => x.kind === 'villager' && x.entity.position.distanceTo(new Vec3(rec.pos.x, rec.pos.y, rec.pos.z)) < 6)[0]?.entity
     }
