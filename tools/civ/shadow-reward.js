@@ -221,8 +221,8 @@ function score(ep, cfg = DEFAULTS) {
   const dObs = take(ep.deaths, 'deaths'), deathCount = dObs && isCount(dObs.count) ? dObs.count : null
   const deaths = deathCount == null ? null : deathCount * cfg.death
 
-  // one verified remote low-loss death with nothing broken may stand; two or more always gate, however each was classified
-  const remoteOnly = deathCount === 1 && dObs.source === 'server-sample' && dObs.remoteLowLoss === 1 && infra === 0
+  // one verified remote low-loss death with observed infrastructure intact may stand; two or more (or unobserved infrastructure) always gate
+  const remoteOnly = deathCount === 1 && dObs.source === 'server-sample' && dObs.remoteLowLoss === 1 && !!ep.infrastructure && infra === 0
   const safety = ep.safety == null ? [] : Array.isArray(ep.safety) ? ep.safety : null
   const failedGates = safety == null ? ['safety: malformed list'] : []
   for (const check of safety || []) {
