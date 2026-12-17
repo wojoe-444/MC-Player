@@ -30,7 +30,9 @@ function pillarStub({ bag, held }) {
     isHazard: () => false,
     ensureBlocks: async () => true,
     scaffoldItem: () => items.find(i => i.name === 'cobblestone') || null,
-    ticks: async () => {}, stopped: () => true, log: () => {},
+    // the run is owned until the feet-cell dig, then stopped: pillar() checks stopped before every terrain edit (#666), and stopping right
+    // after the dig keeps the jump-and-place (brain/motor) out of this test
+    ticks: async () => {}, stopped: () => digs.length > 0, log: () => {},
     equipFor: Reach.prototype.equipFor,
   }
   return self

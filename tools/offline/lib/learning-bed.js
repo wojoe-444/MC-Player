@@ -337,7 +337,9 @@ async function run(ctx, base, job, input, check, timing, disk) {
   F.renameRetry(state, file(base, 'state'))
   const p = player(world)
   result.clock.end = p.time
-  d.clock.end = p.time
+  // d is the timing diagnostic only in a timed run (learning-rehearsal), where observe() has filled d.clock. An untimed run (learning.js)
+  // passes no timing, so d is a throwaway {} and its clock exists only as a side effect of play(): nothing to extend, and not a crash.
+  if (timing) d.clock.end = p.time
   assert.ok(p.time >= result.zero + result.ticks && p.time <= result.zero + result.ticks + 100, 'save clock drift')
   if (job.from) {
     const dir = file(base, 'state')
