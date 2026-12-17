@@ -17,6 +17,7 @@ other module that walks (`join.js` navigate/tryGoto, farm, furnace, excavation),
 | waypoints | `waypoints.json` + Xaero (`../../xaero.js`, read-only, all 3 dimensions) merged; Walter's own saves win over a Xaero waypoint of the same name, old `source:"xaero"` imports are only a fallback. Duplicate names ("Portal" x8) get their coordinates appended. Typos, partial names, "the". Re-read every 5 s. |
 | long routes | `route.planRoute` plans a coarse route (16 block cells) on the Xaero overworld map: lava forbidden, water/steep/unexplored expensive, explored ground cheap, string-pulled. `route.travel` walks it in legs of ~72 blocks (pathfinder partial paths do the rest as chunks load), retries failed legs shorter, then by exploring the loaded world's real frontier (flood fill), then re-plans around the trouble spot. Without a map (Nether, unexplored) it explores frontiers toward the target. |
 | Nether | `route.planTravel` picks portal pairs (overworld portal waypoint <-> Nether portal waypoint at ~1/8 of the coordinates) and plans walk / portal / walk. Portal hops use `api.usePortal` or `api.jobs.usePortal` if the integrator provides one; otherwise nav dispatches "go to the nether" / "leave the nether" and continues after the dimension changes. |
+| another player in a 1-wide passage | `yield.js`: when two players' bodies meet head-on where there is no way round, the player whose name sorts last steps back into the nearest pocket on its own side (an alcove, a passing bay, a room cell out of the passer's line) and waits; the other waits until the way is free; both go on. A player that has stood still is waited for in place. Every wait is capped; the go-to then ends with `blocked by player`, which reach.js never escalates (no digging round a person). Details below. |
 | natural movement | Nothing in nav writes a position or velocity (a test scans the source). Recovery moves are key presses for a few ticks. `status().motion` reports the largest per-tick step and counts teleport-like jumps (>3 blocks, not caused by a server move). |
 
 ## Chat (all go through `api.commands`)
@@ -87,9 +88,36 @@ Walter's rule: in the Nether the bot travels **only along logged, verified segme
 
 `brain/nav/travel/` learns the trips the bot really walks (from its own position, never a scan) as directed segments with time, reliability and supplies, per world and per player (`memory/travel/<world>/<player>/travel-network.json`). Recording is on whenever a world and player identity resolve (`BOT_TRAVELNET=0` or an empty file `brain/state/travelnet-off` turns it off). `Reach.goto` asks `nav.travel.prefer()` after a plain attempt fails and before it digs: when this obstacle has recurred, a verified route exists, supplies and daylight allow, the bot walks the route with the plain pathfinder instead. **Opt-in, default off**: `BOT_ROUTES=on|shadow|off`, files `routes-on` / `routes-shadow` / `routes-off`, `api.travelRoutes`. A leg that fails is invalidated at once (cool-down, no loop) and the go-to falls back to the old escalation. Nothing here digs, places, teleports or scans; optional path improvements are proposals behind the build permissions. Offline runs can opt in to a write-only record of what that decision did (`BOT_ROUTE_EVIDENCE=1`, `travel/evidence.js`, off in any live world). Details, evidence and limits: `docs/TRAVEL-NETWORK.md`. Tests: `test/travel.*.test.js`.
 
+## Two players in a 1-wide passage (yield.js)
+
+mineflayer-pathfinder only prices the cell another entity stands in, so two bots walking at each other in a 1-wide tunnel press on until the
+stuck ladder gives up, re-plan the same tunnel, meet again; and with the production default (`escalate: true`) a `stuck` or `no path` go-to
+escalates to the digging planner, which digs round (or under) the other player. `CorridorYield` (driven by the navigator every tick) does this instead:
+- **detect** (fair play only: positions from `bot.entities`, blocks next to the bot): the pathfinder is walking, the bot has moved less than 0.15 in
+  8 ticks, a player's 0.6 x 1.8 box touches it and covers one of the next 3 path cells, and a local breadth-first search over standing cells finds
+  no way round that box to the path beyond it. Nothing else starts an episode (no cost when no player is within 8 blocks except a scan of
+  `bot.entities` every 10 ticks; a bot that walks through another one in a lab without body collision is never stalled, so it is left alone).
+- **decide**, identically on both bots: a player not seen to move for 2 s (or at all, in 0.5 s of watching) is standing still: wait for it in
+  place (`blocked`). Otherwise the name that sorts last yields, the other holds. A player met head-on in the last minute is never taken for one
+  standing still (two bots that both stopped would otherwise wait for each other).
+- **yield**: the nearest pocket on the bot's own side (never through the other body): a standing cell whose occupation cuts the other player off from
+  nothing it can reach now; among pockets up to 3 steps deeper, one next to the corridor mouth costs +2 and one on the corridor axis +1. The walk there
+  is a plain pathfinder goal (no digging, no placing). In the pocket the bot waits until the way to its saved path is free of the other body, then
+  resumes the original goal. **hold**: stop pressing, resume when the way is free; if the other has not backed off 0.5 blocks after 2 s (a person, a
+  bot without this code, a bot with no pocket) the holder yields itself (live re-check).
+- **bounds**: hold or pocket wait 20 s, wait behind a still player 10 s, walk to a pocket 15 s, 6 episodes per go-to; then `blocked by player`.
+  A stuck monitor that gives up with a player's body against the path reports `blocked by player` too. `config.yield = false` turns it all off.
+- **tests**: `test/settlement.corridor-blocking-physics.test.js` (two real-physics bodies that cannot pass through each other, a deadlock control
+  with the yield off, a person standing in the corridor, names swapped, a partner that never backs off, and a mutation check showing the
+  escalating go-to digs under the person without this module).
+- **limits** (unproven on a live server): vanilla players are not solid to each other but push (a small impulse, subject to the team collision
+  rule), so on a server the bodies may squeeze or shove rather than stop dead; latency between two clients can make both see the other one tick
+  late; the tie-break is by name, not by who has the shorter way back (scenario 1 backs 10 steps into the room while the other bot had an alcove 4
+  steps behind it); a player that stops in the passer's way after the pocket was chosen is waited out, not re-planned around.
+
 ## Files
 
-`index.js` (entry, commands, trips) · `navigator.js` (goto, attach/detach, status) · `movements.js` (planner config) · `doors.js` · `stuck.js` · `hazards.js` · `waypoints.js` · `route.js` · `blocks.js` · `nether.js` / `nether-walk.js` / `nether-trip.js` (the Nether network) · `travel/` (the overworld travel network, #449). Optional `config.json` (`xaeroWorld`, `maxFall`, `directMax`, `legLen`, `quietGoals`, `longTripBlocks`, `netherShortcutMin`).
+`index.js` (entry, commands, trips) · `navigator.js` (goto, attach/detach, status) · `movements.js` (planner config) · `doors.js` · `stuck.js` · `yield.js` (two players in a 1-wide passage) · `hazards.js` · `waypoints.js` · `route.js` · `blocks.js` · `nether.js` / `nether-walk.js` / `nether-trip.js` (the Nether network) · `travel/` (the overworld travel network, #449). Optional `config.json` (`xaeroWorld`, `maxFall`, `directMax`, `legLen`, `quietGoals`, `longTripBlocks`, `netherShortcutMin`).
 Writes only `brain/state/nav-state.json` (open doors) and `brain/state/nether-network.json` (the Nether log). Reads `waypoints.json` and `%APPDATA%\.minecraft\xaero` (read-only).
 
 ## For the integrator / join.js
