@@ -60,9 +60,57 @@
    ]
   },
   { "id": "civ-04", "issue": 731, "title": "Qualify shared-server offline test players", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-24"] },
-  { "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"] },
-  { "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "planned", "requires": ["civ-02"], "unlocks": ["civ-23"] },
-  { "id": "civ-12", "issue": 732, "title": "Automate charcoal production and collection", "status": "planned", "unlocks": [] },
+  {
+   "id": "civ-10", "issue": 726, "title": "Build, operate and expand underground birch production", "status": "provisional",
+   "requires": ["civ-02"], "unlocks": ["civ-12", "civ-22"],
+   "assumptions": [
+    "A human digs the chamber (roofed stone floor, enough height) and stocks its starter chest with birch saplings, dirt and torches (a stocked fixture, not renewable supply); the bot brings its own axe.",
+    "Birch growth is the test calling growTree on planted lattice spots: no random ticks, light levels or growth time are simulated; leaves drop a sapling at a fixed rate in the production-chain fixture.",
+    "Walking is a mock move with line of sight enforced by the mock bench; dig, place and pickup follow the mock's rules, not server physics."
+   ],
+   "evidence": [
+    {"kind": "unit", "ref": "test/treefarm.chamber.test.js", "at": "2026-12-13", "result": "pass", "summary": "mark and refusals (sky opening, low ceiling, missing chest); build stocked only from the chamber chest with the sapling reserve kept and every square lit; a cycle harvests grown trees, replants birch, deposits only net new logs and expands into free floor; expansion refusals; cancel mid-harvest and resume; routine off by default with chat routed (#748)"},
+    {"kind": "unit", "ref": "test/production-chain.test.js", "at": "2026-12-13", "result": "pass", "summary": "stage 1 of the one-world chain: the chamber built from its starter chest, grown trees felled and only the net new logs reach the chamber chest; a restart on the remaining harvest; the census balances against supplied fixtures and reported work (#753)"}
+   ],
+   "remaining": [
+    "A played run on the offline bed server: birch growing under torch light underground (the surface lab proved growth at the surface only), pillar timing under a ceiling, real drops and pickup.",
+    "The bounded 30-minute unattended demonstration the issue asks for, on logs grown in play rather than supplied."
+   ]
+  },
+  {
+   "id": "civ-11", "issue": 727, "title": "Establish renewable underground food production", "status": "provisional",
+   "requires": ["civ-02"], "unlocks": ["civ-23"],
+   "assumptions": [
+    "A human prepares the chamber (stone floor, walls, a chest beside the zone) and hands over the starting carrots, dirt, hoe and water bucket (supplied, not renewable).",
+    "Ripening is the test calling grow() (every carrot of the zone to age 7); a ripe carrot drops a fixed 3 in the mock; no light-driven growth time, trampling or random ticks are simulated.",
+    "Hoeing, pouring water and carrot pickup follow the mock bench's rules with line of sight enforced, not server behaviour."
+   ],
+   "evidence": [
+    {"kind": "unit", "ref": "test/foodplot.test.js", "at": "2026-12-13", "result": "pass", "summary": "raised beds and a dirt floor built with the water walled in; harvest, replant and bank only the net food made while the seeds for the next cycle stay in the bag; ring-by-ring expansion paid for by the plot; seed-only plots bank nothing; foreign crops, dark cells and noDig zones left alone; stop between harvest and pickup resumed; action budget and danger; opt-in routine through six unattended cycles; loaded through brain/index.js (#747)"},
+    {"kind": "unit", "ref": "test/settlement-economy.test.js", "at": "2026-12-17", "result": "pass", "summary": "the food plot's harvests feed the warehouse, the trade order and an expedition kit in one closed loop over seven growth cycles; the plot banks only carrots it made and its seeds stay in the bag while the other jobs run"}
+   ],
+   "remaining": [
+    "Server checks: activateBlock with a hoe making farmland, a water bucket poured on the floor's top face, real carrot drop counts and pickup, block light underground, trampling while walking the beds.",
+    "How long a lit underground plot takes to ripen, measured in play, and a bounded unattended demonstration on carrots grown in play."
+   ]
+  },
+  {
+   "id": "civ-12", "issue": 732, "title": "Automate charcoal production and collection", "status": "provisional",
+   "unlocks": [],
+   "assumptions": [
+    "A human names the log chest, output chest and furnace, stocks the logs and hands over starter fuel (a stocked fixture in the pure tests).",
+    "The fixture furnace smelts at once: one log gives one charcoal and one coal or charcoal smelts 8 items; there is no real smelting time.",
+    "A chest slot holds 64; a fetch moves items from chest to bag and a store the other way (fixture world, not a server)."
+   ],
+   "evidence": [
+    {"kind": "unit", "ref": "test/charcoal.test.js", "at": "2026-12-13", "result": "pass", "summary": "two cycles from stocked logs and starter fuel store only the net charcoal, keep restart fuel and stop at the target; supplied fuel not credited; full output, no fuel, refused fetch and missing furnace stop safely; own logs never smelted; failed batches stop the loop; cancellation resumes; module io walks without digging and smelts only at the configured furnace (#746)"},
+    {"kind": "unit", "ref": "test/production-chain.test.js", "at": "2026-12-13", "result": "pass", "summary": "stage 3 of the one-world chain: logs transferred by the warehouse from the chamber become charcoal over the real body skills; only the net made is stored, restart fuel is kept and a second start does nothing (#753)"}
+   ],
+   "remaining": [
+    "A played run on the offline bed server: real furnace timing, chest reads and walking.",
+    "A bounded unattended demonstration on logs grown in play (civ-10), not supplied."
+   ]
+  },
   {
    "id": "civ-13", "issue": 733, "title": "Shared warehouse and demand-based restocking", "status": "provisional",
    "requires": ["civ-02"], "unlocks": ["civ-23", "civ-24"],
@@ -150,7 +198,8 @@
     "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts).",
     "A remote loss is simulated by emptying the kit chest between runs; the readiness clock is a fake that moves a fixed step per action."
    ],
-   "evidence": [{ "kind": "unit", "ref": "test/kits.test.js", "at": "2026-12-13", "result": "pass", "summary": "a kit packed above the warehouse reserve, verified by reading the kit chest, lost and replaced with only the gap fetched; readiness measured; repeated empty tries block until retry; own food and restart charcoal never delivered; other consumers' and the other job's reservations kept; interrupted run resumed; irreplaceable items refused; chat module over real fetch and store skills" }],
+   "evidence": [{ "kind": "unit", "ref": "test/kits.test.js", "at": "2026-12-13", "result": "pass", "summary": "a kit packed above the warehouse reserve, verified by reading the kit chest, lost and replaced with only the gap fetched; readiness measured; repeated empty tries block until retry; own food and restart charcoal never delivered; other consumers' and the other job's reservations kept; interrupted run resumed; irreplaceable items refused; chat module over real fetch and store skills" },
+    { "kind": "unit", "ref": "test/settlement-economy.test.js", "at": "2026-12-17", "result": "pass", "summary": "a kit packed from warehouse stock the settlement made itself (carrots grown by the food plot, a pickaxe bought with emeralds from carrot sales), lost on an expedition and replaced from the next harvest; readiness measured from the reported loss; a stop while the kit carries items resumes without double delivery" }],
    "remaining": [
     "A played run that packs a kit from observed, unsupplied warehouse stock with real chest reads and walking.",
     "A real remote loss (the human dies with the kit far away) and a replacement whose readiness is measured in play.",
@@ -176,12 +225,13 @@
    "requires": ["civ-13"], "unlocks": [],
    "assumptions": [
     "A human sets the order (item, level, price limit, budget). Emeralds come either from a stocked warehouse or, opted in with \"trade order earn carrot N\", from selling the warehouse's carrots above their protected reserve; the selling and buying villagers already exist, have jobs and are known to the villager module.",
-    "The carrots sold are put into the warehouse chest by the fixture (standing in for the farm's harvest); a farmer trade takes its carrots from the bag and gives one emerald at once.",
+    "In test/supply-sales.test.js the carrots sold are put into the warehouse chest by the fixture; in test/settlement-economy.test.js they are grown by the food plot on the mock bench (ripening is the test calling grow(), 3 carrots a plant) and moved by the restock loop. A farmer trade takes its carrots from the bag and gives one emerald at once.",
     "Villager offers are fixtures: a trade takes the price from the bag and gives the item at once; a restock is the fixture resetting uses, and the price rise from demand is set by hand.",
     "A chest slot holds 64 of anything in the pure tests; a fetch moves items from chest to bag and a store the other way; durability is not read (a worn tool counts)."
    ],
    "evidence": [{ "kind": "unit", "ref": "test/supply.test.js", "at": "2026-12-13", "result": "pass", "summary": "an iron pickaxe order bought from observed offers and verified in the chest; after demand the second order waits while sold out, then buys after the restock at a raised price with ledger, seller receipts, warehouse loss and book in agreement; interruption and a crash inside the trade window booked once; reserve, other consumers, own emeralds and own pickaxe kept; price limit block and budget wait; chat module over real fetch and store skills and the real villager trader" },
-    { "kind": "unit", "ref": "test/supply-sales.test.js", "at": "2026-12-13", "result": "pass", "summary": "with zero emeralds seeded anywhere, carrot sales above a 64-carrot reserve fund two pickaxe orders across a farmer sell-out and restock at a raised carrot price: 592 carrots sold for 26 emeralds, 24 paid, 2 left as the emerald reserve; ledger, farmer, warehouse and book agree; a carrots-per-emerald cap, carrots at the reserve and a missing reserve stop before any carrot leaves; interruption and a crash inside the farmer's window booked once; own carrots never sold; chat over the real fetch and store skills and real villager trader; routed through brain/index.js ahead of the villagers' \"sell carrots\"" }],
+    { "kind": "unit", "ref": "test/supply-sales.test.js", "at": "2026-12-13", "result": "pass", "summary": "with zero emeralds seeded anywhere, carrot sales above a 64-carrot reserve fund two pickaxe orders across a farmer sell-out and restock at a raised carrot price: 592 carrots sold for 26 emeralds, 24 paid, 2 left as the emerald reserve; ledger, farmer, warehouse and book agree; a carrots-per-emerald cap, carrots at the reserve and a missing reserve stop before any carrot leaves; interruption and a crash inside the farmer's window booked once; own carrots never sold; chat over the real fetch and store skills and real villager trader; routed through brain/index.js ahead of the villagers' \"sell carrots\"" },
+    { "kind": "unit", "ref": "test/settlement-economy.test.js", "at": "2026-12-17", "result": "pass", "summary": "one closed loop in one mock world with nothing put in between stages: carrots grown by the real food plot, moved into the warehouse by the real restock loop and sold by the real order through the real market and villager trader starting from zero emeralds; three partial-harvest earning runs bank emeralds without blocking the order; two pickaxes bought across a farmer restock at a raised price; stops while carrying proceeds, goods and withdrawn emeralds (lost while parked) and a crash inside the farmer's window resume with every trade booked once; reserve, own items and the ledger against the villagers' counts checked every cycle; five weakened copies of the code each caught" }],
    "remaining": [
     "A played run with a real villager: offers read from a real trade window on 1.21.6, a real restock at its workstation and the price change from real demand.",
     "Crop sales are proven offline only: a played run where a real farmer buys carrots grown by the farm (not put in by hand), with the farmer's carrot offer read from a real 1.21.6 trade window and its restock and price change observed.",
