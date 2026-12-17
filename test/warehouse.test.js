@@ -318,6 +318,150 @@ test('config: chests and requests are required; the consumer chest is never read
   assert.deepStrictEqual(normalizeConfig({ warehouse: [[1, 2]], keep: { bread: -1 }, requests: [{ chest: W1, item: 'bread', level: 0 }] }), { maxTrip: 64, warehouse: [], keep: {}, requests: [] })
 })
 
+// ---------------- batched logistics: several requests into one consumer chest are one trip ----------------
+// the chests the bot walked to, in order, with repeated go-tos to the chest it already stands at folded into one (the fixture walks every time)
+const route = (b, from = 0) => b.calls.slice(from).filter(c => c[0] === 'goto').map(c => c[1]).filter((p, i, a) => i === 0 || p !== a[i - 1])
+function counted(b) {
+  const read = b.io.readChest
+  b.reads = []
+  b.io.readChest = async (pos) => { b.reads.push(k(pos)); return read(pos) }
+  return b
+}
+const kitLines = () => [req(KIT, 'bread', 16), req(KIT, 'iron_pickaxe', 1), req(KIT, 'torch', 32), req(KIT, 'cobblestone', 64)]
+const stocked = () => world([[W1, chest({ bread: 40, torch: 80 })], [W2, chest({ cobblestone: 128, iron_pickaxe: 3 })], [KIT, chest()], [FARM, chest()]])
+
+test('batched trip: four lines into one kit chest read the kit chest and each warehouse chest once and walk each leg once', async () => {
+  const w = stocked()
+  const book = tmpBook()
+  const a = counted(botIn(w, { bag: { bread: 5 } })), st = {}
+  const r = await runRestock(a.io, { warehouse: [W1, W2], keep: { bread: 8, torch: 16 }, requests: kitLines() }, st, { book, by: 'A', keepBag: (item) => item === 'bread' ? 5 : 0 })
+  assert.strictEqual(r.status, 'stocked', r.why)
+  assert.deepStrictEqual(r.results.map(x => [x.item, x.status, x.before, x.after, x.delivered]),
+    [['bread', 'stocked', 0, 16, 16], ['iron_pickaxe', 'stocked', 0, 1, 1], ['torch', 'stocked', 0, 32, 32], ['cobblestone', 'stocked', 0, 64, 64]], 'results in the order of the requests')
+  // kit (demand) -> W1 -> W2 (stock) -> take at W2 where it stands, then W1 -> kit (deliver): one walk per leg, no backtracking per line
+  assert.deepStrictEqual(route(a), [k(KIT), k(W1), k(W2), k(W1), k(KIT)])
+  assert.deepStrictEqual(a.reads.filter(p => p !== k(KIT)), [k(W1), k(W2)], 'each warehouse chest is read once for every line')
+  assert.strictEqual(a.reads.filter(p => p === k(KIT)).length, 1 + 1 + 4, 'the kit chest: the demand read, a fresh read on arrival with the cargo, one readback per deposit')
+  assert.deepStrictEqual(a.calls.filter(c => c[0] === 'fetch').map(c => [c[1], c[2], c[3]]),
+    [[k(W2), 'iron_pickaxe', 1], [k(W2), 'cobblestone', 64], [k(W1), 'bread', 16], [k(W1), 'torch', 32]], 'the chest it stands at first, then back')
+  assert.deepStrictEqual([w.count(KIT, 'bread'), w.count(KIT, 'iron_pickaxe'), w.count(KIT, 'torch'), w.count(KIT, 'cobblestone')], [16, 1, 32, 64])
+  assert.deepStrictEqual(a.bag, { bread: 5 }, 'the bot\'s own bread stays')
+  assert.deepStrictEqual({ ...st.totals }, { taken: 113, delivered: 113, returned: 0, lost: 0, shortTaken: 0 })
+  assert.ok(book.holds().every(h => h.state === 'closed' && h.why === 'delivered' && h.delivered === h.taken))
+  assert.deepStrictEqual(book.holds().map(h => h.request).sort(), kitLines().map(x => `${x.item}@${k(KIT)}`).sort(), 'one reservation per line, under its own request')
+  // a full kit asked again: one read of the kit chest, no walk to the warehouse
+  const n = a.calls.length
+  const again = await runRestock(a.io, { warehouse: [W1, W2], requests: kitLines() }, st, { book, by: 'A' })
+  assert.strictEqual(again.status, 'stocked')
+  assert.deepStrictEqual(route(a, n), [k(KIT)])
+})
+
+test('batched trip: the bag\'s free slots bound the whole trip (tools one per slot); the rest is reported, never over-fetched', async () => {
+  const w = stocked()
+  const book = tmpBook()
+  const a = botIn(w)
+  let slots = 2
+  a.io.freeSlots = () => slots
+  const cfg = { warehouse: [W1, W2], requests: [req(KIT, 'bread', 16), req(KIT, 'iron_pickaxe', 3), req(KIT, 'torch', 32)] }
+  const st = {}
+  const r = await runRestock(a.io, cfg, st, { book, by: 'A' })
+  assert.deepStrictEqual(r.results.map(x => [x.item, x.status, x.after]), [['bread', 'stocked', 16], ['iron_pickaxe', 'short', 1], ['torch', 'bag-full', 0]])
+  const fetchedNow = a.calls.filter(c => c[0] === 'fetch').map(c => [c[2], c[3]])
+  assert.deepStrictEqual(fetchedNow.sort(), [['bread', 16], ['iron_pickaxe', 1]], 'one slot of bread and one pickaxe: two slots')
+  assert.deepStrictEqual(book.holds().map(h => [h.item, h.count]).sort(), [['bread', 16], ['iron_pickaxe', 1]], 'nothing reserved beyond the bag')
+  assert.deepStrictEqual(a.bag, {})
+  // with room in the bag the next trip brings the rest
+  slots = 30
+  const r2 = await runRestock(a.io, cfg, st, { book, by: 'A' })
+  assert.strictEqual(r2.status, 'stocked', r2.why)
+  assert.deepStrictEqual([w.count(KIT, 'bread'), w.count(KIT, 'iron_pickaxe'), w.count(KIT, 'torch')], [16, 3, 32])
+  assert.strictEqual(book.active().length, 0)
+  // an empty bag fetches nothing at all
+  const b = botIn(w); b.io.freeSlots = () => 0
+  w.take(KIT, 'torch', 64)
+  const r3 = await runRestock(b.io, cfg, {}, { book, by: 'B' })
+  assert.deepStrictEqual(r3.results.map(x => x.status), ['stocked', 'stocked', 'bag-full'])
+  assert.ok(!b.calls.some(c => c[0] === 'fetch'))
+})
+
+test('batched trip: the consumer chest\'s free slots are shared between the lines; a line that cannot fit is not fetched', async () => {
+  const w = world([[W1, chest({ bread: 40, torch: 80, cobblestone: 64 })], [KIT, chest({ bread: 60 }, 3)]])
+  const book = tmpBook()
+  const a = botIn(w), st = {}
+  const r = await runRestock(a.io, { warehouse: [W1], requests: [req(KIT, 'bread', 70), req(KIT, 'torch', 64), req(KIT, 'cobblestone', 10)] }, st, { book, by: 'A' })
+  // bread: 4 into its stack and one more slot (10); torch: the last free slot (64); cobblestone: no slot left
+  assert.deepStrictEqual(r.results.map(x => [x.item, x.status, x.after]), [['bread', 'stocked', 70], ['torch', 'stocked', 64], ['cobblestone', 'consumer-full', 0]])
+  assert.ok(!a.calls.some(c => c[0] === 'fetch' && c[2] === 'cobblestone'), 'nothing fetched that the chest could not take')
+  assert.strictEqual(w.count(W1, 'cobblestone'), 64)
+  assert.deepStrictEqual({ ...st.totals }, { taken: 74, delivered: 74, returned: 0, lost: 0, shortTaken: 0 })
+  assert.deepStrictEqual(a.bag, {})
+})
+
+test('batched trip interrupted mid-fetch: what is carried is booked from the bag, the untaken hold is released, the next start delivers first', async () => {
+  const w = stocked()
+  const book = tmpBook()
+  let stopNow = false
+  const a = botIn(w, { abortAt: () => stopNow })
+  const fetch = a.io.fetch
+  let fetches = 0
+  a.io.fetch = async (...x) => { const got = await fetch(...x); if (++fetches === 2) stopNow = true; return got }
+  const st = {}
+  const cfg = { warehouse: [W1, W2], requests: kitLines() }
+  await assert.rejects(runRestock(a.io, cfg, st, { book, by: 'A' }), { name: 'AbortError' })
+  assert.deepStrictEqual(st.carry.map(c => [c.item, c.n]), [['iron_pickaxe', 1], ['cobblestone', 64]], 'the two takes at W2 are carried')
+  assert.deepStrictEqual(a.bag, { iron_pickaxe: 1, cobblestone: 64 })
+  assert.deepStrictEqual(book.active('A').map(h => [h.item, h.state]).sort(), [['bread', 'held'], ['cobblestone', 'carried'], ['iron_pickaxe', 'carried'], ['torch', 'held']])
+  stopNow = false; a.io.fetch = fetch
+  const n = a.calls.length
+  const r = await runRestock(a.io, cfg, st, { book, by: 'A' })
+  assert.strictEqual(r.status, 'stocked', r.why)
+  const again = a.calls.slice(n).filter(c => c[0] === 'fetch').map(c => c[2]).sort()
+  assert.deepStrictEqual(again, ['bread', 'torch'], 'the carried lines are delivered first and never fetched again')
+  assert.deepStrictEqual(route(a, n).slice(0, 1), [k(KIT)], 'the restart walks the cargo to the kit chest before planning')
+  assert.deepStrictEqual([w.count(KIT, 'bread'), w.count(KIT, 'iron_pickaxe'), w.count(KIT, 'torch'), w.count(KIT, 'cobblestone')], [16, 1, 32, 64])
+  assert.deepStrictEqual([w.count(W1, 'bread'), w.count(W1, 'torch'), w.count(W2, 'cobblestone'), w.count(W2, 'iron_pickaxe')], [24, 48, 64, 2], 'every item taken once')
+  assert.deepStrictEqual(a.bag, {})
+  assert.strictEqual(book.active().length, 0)
+  assert.deepStrictEqual(book.holds().filter(h => h.why === 'restart').map(h => h.item).sort(), ['bread', 'torch'], 'the untaken holds were released at the restart')
+})
+
+test('batched trip: the kit chest out of reach with four lines carried; every line goes back to the chest it came from, nothing is lost', async () => {
+  const w = stocked()
+  const book = tmpBook()
+  const a = botIn(w)
+  const goto = a.io.goto
+  a.io.goto = async (pos) => (k(pos) === k(KIT) && a.calls.some(c => c[0] === 'fetch')) ? (a.calls.push(['goto', k(pos)]), false) : goto(pos)
+  const st = {}
+  const r = await runRestock(a.io, { warehouse: [W1, W2], requests: kitLines() }, st, { book, by: 'A' })
+  assert.deepStrictEqual(r.results.map(x => x.status), ['unreachable', 'unreachable', 'unreachable', 'unreachable'])
+  assert.match(r.results[0].why, /cannot reach the consumer chest/)
+  assert.deepStrictEqual([w.count(W1, 'bread'), w.count(W1, 'torch'), w.count(W2, 'cobblestone'), w.count(W2, 'iron_pickaxe')], [40, 80, 128, 3], 'the warehouse holds every item again')
+  assert.strictEqual(w.count(KIT, 'bread') + w.count(KIT, 'torch'), 0)
+  assert.deepStrictEqual(a.bag, {})
+  assert.deepStrictEqual(st.carry, [])
+  assert.deepStrictEqual({ ...st.totals }, { taken: 113, delivered: 0, returned: 113, lost: 0, shortTaken: 0 })
+  assert.ok(book.holds().every(h => h.state === 'closed' && h.why === 'returned' && h.returned === h.taken))
+  // back the way it came: the chest taken from last (W1) first, then W2
+  const back = a.calls.slice(a.calls.findLastIndex(c => c[0] === 'goto' && c[1] === k(KIT))).filter(c => c[0] === 'store').map(c => c[1])
+  assert.deepStrictEqual([...new Set(back)], [k(W1), k(W2)])
+})
+
+test('batched trip: a deposit that cannot be read back ends the visit; the verified lines stay delivered, the rest go back', async () => {
+  const w = stocked()
+  const book = tmpBook()
+  const a = botIn(w)
+  const read = a.io.readChest
+  a.io.readChest = async (pos) => (k(pos) === k(KIT) && w.count(KIT, 'iron_pickaxe') > 0) ? { error: 'window closed' } : read(pos)
+  const st = {}
+  const r = await runRestock(a.io, { warehouse: [W1, W2], requests: kitLines() }, st, { book, by: 'A' })
+  assert.deepStrictEqual(r.results.map(x => [x.item, x.status]), [['bread', 'stocked'], ['iron_pickaxe', 'unreachable'], ['torch', 'unreachable'], ['cobblestone', 'unreachable']])
+  const holds = Object.fromEntries(book.holds().map(h => [h.item, [h.delivered, h.returned, h.lost, h.why]]))
+  assert.deepStrictEqual(holds, { bread: [16, 0, 0, 'delivered'], iron_pickaxe: [0, 0, 1, 'lost'], torch: [0, 32, 0, 'returned'], cobblestone: [0, 64, 0, 'returned'] },
+    'an unverified deposit is never booked as delivered')
+  assert.deepStrictEqual(a.bag, {})
+  assert.strictEqual(book.active().length, 0)
+})
+
 // ---------------- the module: opt-in, commands, stop releases reservations ----------------
 function fakeApi() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warehouse-mod-'))

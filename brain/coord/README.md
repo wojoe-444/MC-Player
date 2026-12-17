@@ -7,17 +7,35 @@ either bot can decline the plan.
 coord add bricks [priority N]     copy this bot's brick order (bricks input/output/furnace/fuel, "bricks order N" target) into the shared plan
 coord add charcoal [priority N]   copy the charcoal settings (logs, output, furnace, target)
 coord add restock [priority N]    one target per warehouse restock request (warehouse chests, keep, requests)
-coord drop ID|bricks|charcoal|restock|all    the owner's cancellation: nobody works it again until it is added again
+coord add kits [priority N]       the expedition kit (kit chest, loadout) drawn from the warehouse chests above their reserves
+coord add supply [priority N]     the villager trade order (order chest, item, count, price, budget, "earn carrot N") paid from the warehouse
+coord drop ID|bricks|charcoal|restock|kits|supply|all    the owner's cancellation: nobody works it again until it is added again
 coord start | coord status | coord stop
 ```
 
 The positions and levels are set with the existing jobs' own commands; `coord add` copies them into the plan, so both bots run the same targets.
-A bot whose own direct order of that job is open or running (`bricks order`, `charcoal start`, `warehouse start`) leaves those targets alone.
+A bot whose own direct order of that job is open or running (`bricks order`, `charcoal start`, `warehouse start`, `kit start`,
+`trade order start`) leaves those targets alone.
+
+## Kits and trade orders (`jobs.js`)
+
+- **kits**: one target per kit chest (`kits:kit@X,Y,Z`). Its level is the whole loadout (the sum of the line counts) and its stock is read
+  line by line, each line counted only up to its own count, so 30 extra torches never stand in for missing bread. A batch is one
+  `runKit` (brain/kits/kit.js) with its reservations under `coord:<target>:`, so a restart releases only this target's holds. A kit that
+  was ready once and is short again is booked as a replacement. Failures pause the target for every bot through the plan's cool-down
+  instead of blocking one bot's kit state. Settling hands every carried line back to the warehouse chest it came from and delivers nothing.
+- **supply**: one target per order chest and item. A batch is one `runOrder` (brain/supply/order.js) through the villager market: it reads
+  the order chest, earns emeralds from surplus warehouse crops above their reserve when the order allows it, and buys only the gap.
+  Settling books a pending trade, delivers bought goods, banks earned emeralds and returns carried ones through a market with no offers,
+  so a cancelled or revoked order never trades again.
+- The warehouse book is shared with the warehouse, kit and trade order jobs; the warehouse's own protected reserves are applied when they
+  are higher than the target's.
 
 ## The shared plan
 
 `bot-shared/settlement-plan.json` (`BOT_COORD_PLAN` moves it). Every change is a read-modify-write under the board's exclusive lock
-(`brain/board/store.js` `acquire`). It holds:
+(`brain/board/store.js` `acquire`). A write renames a finished temp file over the plan; Windows refuses that rename for a moment when
+another process has the file open (an unlocked read), so the rename and the read retry briefly on EPERM, EACCES or EBUSY. It holds:
 
 - **targets**: `{ id, job, item, chest, level, priority, params, owner, cancelled, coolUntil }`. The level is a stock level in one chest. The plan
   records no stock.
@@ -63,7 +81,16 @@ bot's free time, which has a higher priority.
   - A bot with a stale read re-reads. A job that reports progress the chest does not show gets no credit and is paused.
   - The charcoal loop and the module commands are covered too.
   - Disabling the claim check, the stale-read rule, the step check, the release on interruption, the settling or the observed credit each fails at least one test.
+- **Executable evidence across processes**: `test/coord-settlement.multiprocess.test.js` runs two real Node processes
+  (`test/coord-settlement.worker.js`) over one plan file, one book file and one fixture world file, each behind its own lock: a
+  compounding settlement (bricks, a bread restock, a trade order that starts from zero emeralds and sells carrots, and a kit that takes
+  the pickaxe the order bought, lost and replaced), a crash mid-replacement (the other process waits for the lease, refuses its stale
+  read, finishes the kit; the restarted one hands its cargo back) and an interruption (taken over at once). Each closes with a census of
+  every item, no take below a reserve, the bots' own items untouched, no reservation open and the villager ledgers equal to the counters.
 - **Remaining certification**: never run on a server. Needs a run with two real bot processes on the C1 fixture, judged by end probes of
   the chests. Then a bounded played run on observed, unsupplied stock.
 - **Known limits**: a lapsed lease while a slow step is still running can let both bots work one batch at once. The jobs size each batch to
-  the gap they read in the chest, so the overshoot is at most one batch. Ranking is by priority only, not by gap size or travel distance.
+  the gap they read in the chest, so the overshoot is at most one batch. Ranking is by priority only, not by gap size or travel distance. A trade order's budget is counted per bot: an
+  order interrupted on one bot and finished by the other can spend up to the budget on each. A trade order run releases every `trade:` hold of
+  that bot on start (brain/supply/order.js), so one bot should not run a coordinated and a direct trade order at the same time (the busy
+  check prevents that while the direct order is active).
