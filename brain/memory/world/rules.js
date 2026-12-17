@@ -14,8 +14,22 @@ const CONTAINERS = /^(chest|trapped_chest|barrel|shulker_box|[a-z_]+_shulker_box
 const STATIONS = /^(crafting_table|furnace|blast_furnace|smoker|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|smithing_table|grindstone|stonecutter|loom|cartography_table|fletching_table)$/
 const CROPS = /^(melon|pumpkin|sugar_cane|wheat|carrots|potatoes|beetroots)$/
 
+// classify is called on every block a sight ray hits; nearly all are stone/dirt/grass and fall through every pattern to null.
+// The answer depends only on the name, so it is memoized (bounded; cleared when full). Callers still get a fresh object each time,
+// exactly as before, so nobody can change the cached answer by editing what they were handed.
+const CLASSIFY_MAX = 4096
+const classifyMemo = new Map()
 function classify(name) {
   if (typeof name !== 'string' || !name) return null
+  let tpl = classifyMemo.get(name)
+  if (tpl === undefined) {
+    tpl = classifyUncached(name)
+    if (classifyMemo.size >= CLASSIFY_MAX) classifyMemo.clear()
+    classifyMemo.set(name, tpl === null ? null : Object.freeze(tpl))
+  }
+  return tpl === null ? null : { ...tpl }
+}
+function classifyUncached(name) {
   if (ORE.test(name)) { const m = ORE_FAMILY.exec(name); return { cat: 'resource', r: name === 'ancient_debris' ? 'ancient_debris' : (m ? m[1] : name) } }
   if (LOG.test(name)) return { cat: 'resource', r: 'wood' }
   if (name === 'water') return { cat: 'fluid', r: 'water' }
