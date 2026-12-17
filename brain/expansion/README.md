@@ -30,9 +30,14 @@ torches on the room's own floor.
   room cell nearest home, at most `maxCorridor` (24) long. The dig order is the corridor outward, then the room breadth-first from its entry, so
   every column is dug from a column that is already open (its *parent*). Torch cells are a greedy cover. Every floor cell is within
   `14 - minLight` steps of a torch, counted through the plan's own cells (light does not go through walls). `minLight` is 8.
-- **Digging a column**: the bottom two blocks from the parent, higher blocks from the parent when it can see them, else from inside the column
-  (no pillars, never above the plan). Line of sight to every block (`routines/los`), the lowest-tier pickaxe, every drop walked over (or picked
-  up from the next cell when the item's own cell is not open to head height yet). Every opened cell is written to the state file at once.
+- **Digging a column**: the whole column is checked first (a hazard beside any of its blocks stops the run before the column is touched),
+  then the head-height block, then the feet block, both from the parent, then higher blocks from the parent when it can see them, else from
+  inside the column (no pillars, never above the plan). Line of sight to every block (`routines/los`) **and** a clear ray from the eye to the
+  block's centre, where `bot.dig(block, true)` looks (head block first is what makes the feet block's centre visible, as a player tunnels).
+  The lowest-tier pickaxe, every drop walked over (or picked up from the next cell when the item's own cell is not open to head height yet).
+  Every opened cell is written to the state file at once.
+- **Walks are plain**: every go-to of this job passes `escalate: false`. `api.tryGoto` is `nav.goto`, which otherwise digs, bridges or pillars
+  its way to a goal it cannot path to (`brain/nav/reach.js`). A blocked way home fails and is reported; it is never tunnelled.
 - **Light**: as soon as a torch cell's column is open, a torch goes on its floor, placed from a neighbour. The run does not start without enough
   torches for the whole plan, so it never digs what it cannot light.
 - **The check before every dig** (`plan.checkCell`, run again right after the walk): the block must be natural rock or soil (`NATURAL`, plus
@@ -40,7 +45,8 @@ torches on the room's own floor.
   in another job's space. Its six neighbours must hold no liquid and no falling block above it. Outside the plan and the home chamber there must
   be no open space (a cave, a hole under the floor) and no built block, except the home chamber's own shell. Breaking the block must not join
   an air pocket that is open to any of those. A closed-in pocket inside the plan is adopted as part of the room. **On any failure the run stops
-  before that block** and says what and where. Nothing past it is dug. Saying "dig the underground room" again checks it again.
+  before that block** and says what and where. Nothing past it is dug. If the stop leaves the bot inside the corridor or room (a dead end
+  beside the lava or cave), it walks back to the home anchor (`halt.walkedHome`). Saying "dig the underground room" again checks it again.
 - **Verification** (`plan.verify`, from the world, never from flags): every planned cell open, the floor solid under every column, the light
   from the torches actually standing there (no dark floor cell), the room's real size, and a walkable route (feet and head open, solid floor)
   from the room's centre to the home anchor. Then the bot walks home and must arrive. One line reports it: "Underground room done: 5x5, 3 tall,
@@ -78,15 +84,33 @@ pockets and verification. The engine tests cover:
 - a missing pickaxe, too few torches and a full bag;
 - loading through the real `brain/index.js`. The phrases also route to this module with every brain module loaded.
 
+### On real pathfinder and physics
+
+`test/settlement.chamber-physics.test.js` (scenario 3) runs the engine in the ladder lab (`tools/ladderlab/world`: real prismarine blocks,
+real `mineflayer-pathfinder` with digging off, real `prismarine-physics`, virtual time) with the production nav default (`escalate: true`), the
+real `brain/los` line of sight and the lab's dig and placeBlock (4.5 reach, ray to the target). A 3x3x3 room and a 5-long corridor: 37 blocks
+dug, one torch on a floor top face, verified, walked home through the new 1-wide corridor. Lava beside the corridor, and an open cave
+pocket beside it, stop before that column (4 blocks dug) and the bot walks home. A player who walls the corridor shut behind the bot gets a
+plain failed walk home, a failed check and no dug wall. Every physics tick moves under 0.35 blocks. It found four bugs, each with a
+test that fails without its fix:
+
+- the walks escalated (the job's go-tos had no `escalate: false`): with the corridor walled shut, the old engine dug through the player's two
+  cobblestone blocks to get home and then reported the room verified;
+- the feet block was dug first, so `bot.dig` looked at its centre through the head block still in front of it (the lab refused it: "a block
+  that did not break"); also the third block of a room column from the corridor;
+- a hazard stop left the bot standing in the dead end beside the lava or cave;
+- with the head block first, a hazard beside the feet block would have left a half-open column (and its drop) against it: the whole column is
+  checked first.
+
 ## Not proven
 
-Everything above is offline (mock world, no server). Not yet checked on a server:
+Everything above is offline (mock world or the lab, no server). Not yet checked on a server:
 
-- `bot.world.raycast` through placed torches;
-- a torch placed with `placeBlock` on a floor's top face underground;
-- the real pickup range for drops picked up from the next cell;
+- `bot.world.raycast` through placed torches (the lab's raycast skips blocks without collision shapes, as prismarine-world does);
+- a torch placed with `placeBlock` on a floor's top face underground (the lab's model of it passes);
+- the real pickup range for drops picked up from the next cell (the lab puts drops straight in the bag);
 - `bot.stopDigging` mid-dig;
-- pathfinder walks inside a freshly dug 1-wide corridor;
+- pathfinder walks inside a freshly dug 1-wide corridor on a server (the lab's walks pass);
 - the light the torches really give (verification computes it from where the torches stand and ignores light round corners from above, so it
   can only under-report).
 
