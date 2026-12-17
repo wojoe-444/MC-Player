@@ -50,5 +50,12 @@ request to that read and includes queueing, walking and any failed tries in betw
   items are refused. Not-configured stops walk nowhere. The module is driven by chat over the real `S.fetch` and `S.store` skills (both contract-checked),
   through a loss, a replacement and a block, and loads through `brain/index.js` with no routine. Disabling the bag rule, the failure stop or the hold
   ownership each fails a test.
+- **Real pathfinder and physics** (`test/settlement.chamber-physics.test.js`, scenarios 1 and 2): `runKit` over the real `makeIo`, body skills and
+  book in the ladder lab (real `mineflayer-pathfinder` with digging off, real `prismarine-physics`, virtual time). Warehouse chests in two bays
+  (a wall with one doorway, a pillar) and the kit chest beyond a 1-wide corridor; chest opens refused beyond 4.5 blocks or without a clear ray,
+  real stack sizes (a pickaxe per slot). The preset loadout is packed above every reserve, read back, lost (the chest emptied) and replaced; the
+  bag's own bread, stone pickaxe and charcoal never move; every item is accounted for. When the corridor is walled while the bot carries 32
+  torches, it digs nothing, returns them to their chest (hold closed as returned) and packs the kit on the next start once the corridor reopens.
+  No production bug turned up in `brain/kits` or `makeIo` here.
 - **Remaining certification**: never run on a server. Needs a played run that packs a kit from observed (not supplied) warehouse stock, a real remote loss
   (the human dies with the kit), a replacement with its measured readiness, and real chest reads and walking.
