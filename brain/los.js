@@ -43,20 +43,224 @@ function isStockBlockAt(bot) {
   return ok
 }
 
-// Stock Prismarine 1.21.6 WorldSync view that skips full Block construction for air voxels
-// during raycast. Stores zero world state and falls back immediately on any override.
+// ---- fast stock raycast ----
+// An exact copy of prismarine-world 3.x WorldSync.raycast + RaycastIterator (same floating point operations in the same order),
+// stepping voxels with the chunk column cached for the length of ONE synchronous ray. It never keeps a column, a state id or a
+// Block between calls (no stale world, #629). What it does keep, per world object, is what a state id MEANS: the collision
+// shapes of that state (read once from a real world.getBlock) and, for matchers marked as state-pure, the matcher's verdict.
+// Those never change for a given world. Air (state 0) and unloaded columns are skipped like the earlier air-skipping view did;
+// every other voxel runs the stock AABB slab test on its real shapes, so slabs, stairs, fences, chests, doors, carpets... hit
+// and miss exactly where stock does. Only the one winning block is built, with world.getBlock, as stock returns it.
+const BLOCK_FACE_UNKNOWN = -999
+const stateMatchers = new WeakSet()
+const worldMeta = new WeakMap()   // world -> { shapes: [...], matchers: Map(matcher -> Int8Array) }: per-state facts only, never world contents
+const scratch = new Vec3(0, 0, 0)
+let hitT = 0, hitFace = BLOCK_FACE_UNKNOWN, hitX = 0, hitY = 0, hitZ = 0, hitFirst = false, hitSid = 0
+
+// Mark a matcher whose answer depends only on the block's state (name, boundingBox, shapes...), never on position, light, biome,
+// block entity or the iterator. The fast raycast may then cache its verdict per state id.
+function stateMatcher(fn) { if (typeof fn === 'function') stateMatchers.add(fn); return fn }
+
+function isStockWorldObject(world) {
+  return !!(stock && world && Object.getPrototypeOf(world) === stock.proto &&
+    world.raycast === stock.raycast && world.getBlock === stock.getBlock &&
+    stock.getBlockStateId && world.getBlockStateId === stock.getBlockStateId &&
+    stock.getColumnAt && world.getColumnAt === stock.getColumnAt)
+}
+
+// Per-state tables are dense (a sparse [] indexed by state id falls into slow dictionary mode): shapes in a packed array
+// (undefined = not read yet), matcher verdicts in an Int8Array (-1 = not asked yet). They grow on demand up to MAX_STATES.
+const MAX_STATES = 1 << 20
+function metaOf(world) {
+  let m = worldMeta.get(world)
+  if (!m) { m = { shapes: new Array(32768).fill(undefined), matchers: new Map() }; worldMeta.set(world, m) }
+  return m
+}
+const cacheable = (sid) => typeof sid === 'number' && sid >= 0 && sid < MAX_STATES && (sid | 0) === sid
+function growShapes(meta, sid) {
+  const a = meta.shapes
+  if (sid < a.length) return a
+  let n = a.length; while (n <= sid) n *= 2
+  for (let i = a.length; i < n; i++) a.push(undefined)
+  return a
+}
+function verdictTable(meta, matcher, sid) {
+  let t = meta.matchers.get(matcher)
+  if (!t || (sid >= 0 && sid >= t.length)) {
+    let n = t ? t.length : 32768; while (sid >= n) n *= 2
+    const nt = new Int8Array(n).fill(-1)
+    if (t) nt.set(t)
+    meta.matchers.set(matcher, nt)
+    t = nt
+  }
+  return t
+}
+
+// RaycastIterator.intersect with the offset already subtracted (p = from - offset). Sets hitT/hitFace; false when no shape is hit.
+function intersectShapes(shapes, px, py, pz, invX, invY, invZ, stepX, stepY, stepZ) {
+  let t = Number.MAX_VALUE
+  let f = BLOCK_FACE_UNKNOWN
+  for (const shape of shapes) {
+    let tmin = (shape[invX > 0 ? 0 : 3] - px) * invX
+    let tmax = (shape[invX > 0 ? 3 : 0] - px) * invX
+    const tymin = (shape[invY > 0 ? 1 : 4] - py) * invY
+    const tymax = (shape[invY > 0 ? 4 : 1] - py) * invY
+    let face = stepX > 0 ? 4 : 5                       // WEST : EAST
+    if ((tmin > tymax) || (tymin > tmax)) continue
+    if (tymin > tmin) { tmin = tymin; face = stepY > 0 ? 0 : 1 }   // BOTTOM : TOP
+    if (tymax < tmax) tmax = tymax
+    const tzmin = (shape[invZ > 0 ? 2 : 5] - pz) * invZ
+    const tzmax = (shape[invZ > 0 ? 5 : 2] - pz) * invZ
+    if ((tmin > tzmax) || (tzmin > tmax)) continue
+    if (tzmin > tmin) { tmin = tzmin; face = stepZ > 0 ? 2 : 3 }   // NORTH : SOUTH
+    if (tzmax < tmax) tmax = tzmax
+    if (tmin < t) { t = tmin; f = face }
+  }
+  if (t === Number.MAX_VALUE) return false
+  hitT = t; hitFace = f
+  return true
+}
+
+// Chunk column lookups for ONE synchronous pass of several rays (the 7 rays of blockVisibleFrom, one observer sample). The
+// world's column map is keyed by strings, which made the lookup the top cost once air was cheap. Only code that does not load,
+// unload or replace columns between its rays may share one, and nobody keeps one past the pass: a reloaded column is a new object.
+class ColumnMemo {
+  constructor(world) { this.world = world; this.map = new Map() }
+  at(cx, cz, x, y, z) {
+    if (!(cz >= -2097152 && cz < 2097152)) { scratch.x = x; scratch.y = y; scratch.z = z; return this.world.getColumnAt(scratch) || null }
+    const k = cx * 4194304 + cz
+    let col = this.map.get(k)
+    if (col === undefined) { scratch.x = x; scratch.y = y; scratch.z = z; col = this.world.getColumnAt(scratch) || null; this.map.set(k, col) }
+    return col
+  }
+}
+// A memo for one synchronous pass over a fast view, or null when the view is not the fast stock one.
+function columnMemo(view) { return view instanceof FastRayView ? new ColumnMemo(view.world) : null }
+
+// Walk the ray. Returns true on a hit (hitX/Y/Z = the voxel, hitFirst = it is the start voxel, hitT/hitFace when no matcher),
+// false when the ray ends. `matcher` must be null or a state matcher. Throws exactly where stock would (e.g. a state with no shapes).
+function castCore(world, from, direction, range, matcher, memo) {
+  const fx = from.x, fy = from.y, fz = from.z, dx = direction.x, dy = direction.y, dz = direction.z
+  const MAX = Number.MAX_VALUE
+  let bx = Math.floor(fx), by = Math.floor(fy), bz = Math.floor(fz)
+  const invX = (dx === 0) ? MAX : 1 / dx, invY = (dy === 0) ? MAX : 1 / dy, invZ = (dz === 0) ? MAX : 1 / dz
+  const stepX = Math.sign(dx), stepY = Math.sign(dy), stepZ = Math.sign(dz)
+  const tdX = (dx === 0) ? MAX : Math.abs(1 / dx), tdY = (dy === 0) ? MAX : Math.abs(1 / dy), tdZ = (dz === 0) ? MAX : Math.abs(1 / dz)
+  let tmX = (dx === 0) ? MAX : Math.abs((bx + (dx > 0 ? 1 : 0) - fx) / dx)
+  let tmY = (dy === 0) ? MAX : Math.abs((by + (dy > 0 ? 1 : 0) - fy) / dy)
+  let tmZ = (dz === 0) ? MAX : Math.abs((bz + (dz > 0 ? 1 : 0) - fz) / dz)
+  const meta = metaOf(world)
+  let shapesBy = meta.shapes
+  let verdicts = matcher ? verdictTable(meta, matcher, -1) : null
+  let first = true, ccx = NaN, ccz = NaN, col = null
+  if (memo && memo.world !== world) memo = null
+  for (;;) {
+    const cx = Math.floor(bx / 16), cz = Math.floor(bz / 16)
+    if (cx !== ccx || cz !== ccz) {
+      ccx = cx; ccz = cz
+      if (memo) col = first ? memo.at(cx, cz, fx, fy, fz) : memo.at(cx, cz, bx, by, bz)
+      else {
+        if (first) { scratch.x = fx; scratch.y = fy; scratch.z = fz } else { scratch.x = bx; scratch.y = by; scratch.z = bz }
+        col = world.getColumnAt(scratch) || null
+      }
+    }
+    if (col) {
+      scratch.x = bx & 15; scratch.y = by; scratch.z = bz & 15
+      const sid = col.getBlockStateId(scratch)
+      if (sid !== 0) {
+        const ok = cacheable(sid)
+        if (matcher) {
+          let v = -1
+          if (ok) { if (sid >= verdicts.length) verdicts = verdictTable(meta, matcher, sid); v = verdicts[sid] }
+          if (v === -1) {
+            const block = world.getBlock(first ? new Vec3(fx, fy, fz) : new Vec3(bx, by, bz))
+            v = block && matcher(block, null) ? 1 : 0
+            if (ok) verdicts[sid] = v
+          }
+          if (v === 1) { hitX = bx; hitY = by; hitZ = bz; hitFirst = first; hitSid = sid; return true }
+        } else {
+          let shapes
+          if (ok) { if (sid >= shapesBy.length) shapesBy = growShapes(meta, sid); shapes = shapesBy[sid] }
+          if (shapes === undefined) {
+            const block = world.getBlock(first ? new Vec3(fx, fy, fz) : new Vec3(bx, by, bz))
+            shapes = block ? block.shapes : null
+            if (ok && Array.isArray(shapes)) shapesBy[sid] = shapes
+          }
+          if (shapes !== null) {
+            // stock: iter.intersect(block.shapes, position), position = from on the start voxel, the voxel corner afterwards
+            const hit = first ? intersectShapes(shapes, fx - fx, fy - fy, fz - fz, invX, invY, invZ, stepX, stepY, stepZ)
+              : intersectShapes(shapes, fx - bx, fy - by, fz - bz, invX, invY, invZ, stepX, stepY, stepZ)
+            if (hit) { hitX = bx; hitY = by; hitZ = bz; hitFirst = first; hitSid = sid; return true }
+          }
+        }
+      }
+    }
+    first = false
+    if (Math.min(Math.min(tmX, tmY), tmZ) > range) return false
+    if (tmX < tmY) {
+      if (tmX < tmZ) { bx += stepX; tmX += tdX } else { bz += stepZ; tmZ += tdZ }
+    } else {
+      if (tmY < tmZ) { by += stepY; tmY += tdY } else { bz += stepZ; tmZ += tdZ }
+    }
+  }
+}
+
+// Same inputs stock accepts without surprises: Vec3-like from/direction (stock calls minus/scaled on them) and finite numbers.
+// Anything else goes to stock itself.
+const finiteRay = (from, d, range) => !!(from && d && typeof from.minus === 'function' && typeof d.scaled === 'function' && Number.isFinite(from.x) && Number.isFinite(from.y) && Number.isFinite(from.z) &&
+  Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.z) && typeof range === 'number' && !Number.isNaN(range))
+
+// The full stock result for a hit found by castCore: the Block world.getBlock builds, with face/intersect when there was no matcher.
+function hitBlock(world, from, direction, matcher) {
+  const block = world.getBlock(hitFirst ? new Vec3(from.x, from.y, from.z) : new Vec3(hitX, hitY, hitZ))
+  if (!matcher && block) {
+    block.face = hitFace
+    block.intersect = new Vec3(from.x + direction.x * hitT, from.y + direction.y * hitT, from.z + direction.z * hitT)
+  }
+  return block
+}
+
+// Stock Prismarine 1.21.6 WorldSync view. raycast() runs the column-cached exact copy above while the world is still stock;
+// a matcher that is not marked state-pure, or a world overridden after the view was handed out, takes the earlier path
+// (stock raycast over an air-skipping getBlock that calls the world's live methods).
+class FastRayView {
+  constructor(world) { this.world = world }
+  live() { return isStockWorldObject(this.world) }
+  getBlock(p) { return this.world.getBlockStateId(p) === 0 ? null : this.world.getBlock(p) }
+  raycast(from, direction, range, matcher = null) {
+    const world = this.world
+    if ((matcher === null || stateMatchers.has(matcher)) && this.live() && finiteRay(from, direction, range)) {
+      return castCore(world, from, direction, range, matcher) ? hitBlock(world, from, direction, matcher) : null
+    }
+    return stock.raycast.call(this, from, direction, range, matcher)
+  }
+}
+
 function fastRayWorld(bot) {
   if (!isStockWorld(bot)) return bot && bot.world
   const world = bot.world
   let view = fastRayViews.get(world)
-  if (!view) {
-    view = {
-      raycast: stock.raycast,
-      getBlock(p) { return world.getBlockStateId(p) === 0 ? null : world.getBlock(p) }
-    }
-    fastRayViews.set(world, view)
-  }
+  if (!view) { view = new FastRayView(world); fastRayViews.set(world, view) }
   return view
+}
+
+// For hot loops that need only where a ray stopped and what block that is: { position, name } like the stock hit Block's
+// position and name (name from registry.blocksByStateId, '' for a state it does not know, as a stock Block), null for no hit,
+// or undefined when the fast path does not apply (then call world.raycast). matcher: null or a state matcher.
+function fastRayHit(world, from, direction, range, matcher, registry, memo = null) {
+  if (!(world instanceof FastRayView) || !world.live() || !finiteRay(from, direction, range)) return undefined
+  if (matcher !== null && !stateMatchers.has(matcher)) return undefined
+  const byState = registry && registry.blocksByStateId
+  if (!byState) return undefined
+  if (!castCore(world.world, from, direction, range, matcher, memo)) return null
+  const def = byState[hitSid]
+  return { position: new Vec3(hitX, hitY, hitZ), name: def ? def.name : '' }
+}
+
+// First hit voxel of a collision ray as plain numbers (no Block), or null to say "ask world.raycast". Exact: the same walk.
+function fastHitVoxel(world, from, direction, range, memo) {
+  if (!(world instanceof FastRayView) || !world.live() || !finiteRay(from, direction, range)) return null
+  return castCore(world.world, from, direction, range, null, memo) ? 1 : 0
 }
 
 // Per-call synchronous block-definition reader for unmodified stock 1.21.6 worlds.
@@ -80,7 +284,30 @@ function fastDefReader(bot) {
   }
 }
 
-const isBlockLike = (t) => t instanceof Vec3 || (t && 'boundingBox' in t)   // blocks carry a boundingBox, entities do not
+// Like fastDefReader, but tells an unloaded column (null) from a loaded cell whose state the registry does not know: there it
+// returns '' (the name a stock Block gets). (x, y, z) => block name | '' | null. Null reader when the world or blockAt is not stock.
+// Use it within one synchronous pass only: it keeps the last chunk column.
+function fastNameReader(bot) {
+  if (!isStockWorld(bot) || !isStockBlockAt(bot)) return null
+  const world = bot.world
+  const byState = bot.registry.blocksByStateId
+  const cur = new Vec3(0, 0, 0)
+  let lastCx = NaN, lastCz = NaN, lastCol = null
+  return (x, y, z) => {
+    const cx = Math.floor(x / 16), cz = Math.floor(z / 16)
+    if (cx !== lastCx || cz !== lastCz) {
+      lastCx = cx; lastCz = cz
+      cur.x = x; cur.y = y; cur.z = z
+      lastCol = world.getColumnAt(cur)
+    }
+    if (!lastCol) return null
+    cur.x = Math.floor(x) & 15; cur.y = Math.floor(y); cur.z = Math.floor(z) & 15
+    const def = byState[lastCol.getBlockStateId(cur)]
+    return def ? def.name : ''
+  }
+}
+
+const isBlockLike =(t) => t instanceof Vec3 || (t && 'boundingBox' in t)   // blocks carry a boundingBox, entities do not
 const eyeOf = (bot, at) => { const p = at || bot.entity.position; return new Vec3(p.x, p.y + EYE, p.z) }
 
 // First block on the segment from -> to, or null when the way is clear.
@@ -94,8 +321,10 @@ function firstBlock(bot, from, to) {
 
 // Can an eye at `eye` see (part of) the block at `pos`? True when a ray to the block centre or to a point just inside any face
 // reaches that block first (a hopper or wall in front of a chest blocks it, like it blocks a real click).
-function blockVisibleFrom(bot, eye, pos) {
+// memo: optional los.columnMemo(view) shared by a caller's synchronous pass (see ColumnMemo); one is made per call otherwise.
+function blockVisibleFrom(bot, eye, pos, memo = null) {
   const world = fastRayWorld(bot)
+  if (!memo || memo.world !== (world && world.world)) memo = columnMemo(world)
   const cx = pos.x + 0.5, cy = pos.y + 0.5, cz = pos.z + 0.5
   for (let i = 0; i < FACE_OFFSETS.length; i++) {
     const off = FACE_OFFSETS[i]
@@ -103,7 +332,10 @@ function blockVisibleFrom(bot, eye, pos) {
     const dist = Math.hypot(dx, dy, dz)
     if (dist < 1e-6) return true
     const inv = 1 / dist
-    const hit = world.raycast(eye, new Vec3(dx * inv, dy * inv, dz * inv), dist) || null
+    const dir = new Vec3(dx * inv, dy * inv, dz * inv)
+    const fast = fastHitVoxel(world, eye, dir, dist, memo)   // same walk, no Block built: only the hit voxel matters here
+    if (fast !== null) { if (fast === 0 || (hitX === pos.x && hitY === pos.y && hitZ === pos.z)) return true; continue }
+    const hit = world.raycast(eye, dir, dist) || null
     if (!hit || (hit.position && hit.position.x === pos.x && hit.position.y === pos.y && hit.position.z === pos.z)) return true
   }
   return false
@@ -175,4 +407,4 @@ async function ensureLineOfSight({ bot, goals, tryGoto, ctx, target, label = 'a 
   return canSee(bot, target)
 }
 
-module.exports = { canSee, ensureLineOfSight, viewpoints, blockVisibleFrom, eyeOf, EYE, fastRayWorld, fastDefReader }
+module.exports = { canSee, ensureLineOfSight, viewpoints, blockVisibleFrom, eyeOf, EYE, fastRayWorld, fastDefReader, fastNameReader, fastRayHit, columnMemo, stateMatcher, isStockWorld, isStockBlockAt }

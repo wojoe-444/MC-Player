@@ -18,8 +18,10 @@ const DEFAULTS = { everyMs: 2000, rays: 160, range: 24, followMax: 24, probeMax:
 const GOLDEN = 2.399963229728653
 const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|bogged|creeper|spider|cave_spider|enderman|witch|slime|phantom|pillager|vindicator|evoker|ravager|blaze|ghast|hoglin|piglin_brute|warden|silverfish|endermite|guardian|wither_skeleton|magma_cube)$/
 // what a ray stops at: anything solid, and liquids (prismarine's default skips them, but a player sees a lava lake)
-const SEEN = (b) => !!b && (b.boundingBox !== 'empty' || b.name === 'water' || b.name === 'lava')
+// It reads only the block's state (boundingBox, name), so the fast stock raycast may cache its verdict per state id (los.stateMatcher).
+const SEEN = los.stateMatcher((b) => !!b && (b.boundingBox !== 'empty' || b.name === 'water' || b.name === 'lava'))
 const CONTAINER_WINDOW = /generic_9x|chest|barrel|shulker/i
+const UNLOADED = Symbol('unloaded')
 
 function fib(n) {                                          // n roughly even directions on the sphere, fixed: the observer is deterministic
   const out = []
@@ -36,6 +38,10 @@ try {
   stock = { proto, raycast: proto.raycast, getBlock: proto.getBlock, getBlockStateId: proto.getBlockStateId }
 } catch {} // Optional optimization if Mineflayer's dependency is hoisted.
 function sampleView(bot) {
+  // Unmodified stock 1.21.6 world: the column-cached exact raycast in brain/los.js serves look (SEEN rays) and, through
+  // los.blockVisibleFrom(view, ...), follow and recheck. Any override drops to the paths below, as before.
+  const fast = los.fastRayWorld(bot)
+  if (fast && fast !== bot.world) return { world: fast }
   const world = bot.world
   if (!stock || !world || bot.version !== '1.21.6' || Object.getPrototypeOf(world) !== stock.proto ||
       world.raycast !== stock.raycast || world.getBlock !== stock.getBlock ||
@@ -69,8 +75,16 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
   function seeBlock(pos, name, eye, dim, extra) {
     return put(mem.observeBlock({ pos, dim, name, via: 'sight', eye: { x: eye.x, y: eye.y, z: eye.z }, ...extra }))
   }
-  function follow(view, startPos, startName, eye, dim, seen) {
+  // The name of the block at p, or UNLOADED. On a stock world with stock blockAt it reads the state id (one column lookup per
+  // chunk) instead of building a Block; the name is the one bot.blockAt would give. Make one per synchronous pass.
+  function namer() {
+    const read = los.fastNameReader(bot)
+    if (read) return (p) => { const n = read(p.x, p.y, p.z); return n === null ? UNLOADED : n }
+    return (p) => { const b = bot.blockAt(p); return b ? b.name : UNLOADED }
+  }
+  function follow(view, startPos, startName, eye, dim, seen, memo) {
     const cls0 = R.classify(startName); if (!cls0 || cls0.cat === 'fluid') return
+    const nameAt = namer()
     const q = [startPos], tried = new Set([`${startPos.x},${startPos.y},${startPos.z}`]); let n = 0
     while (q.length && n < C.followMax) {
       const p = q.shift()
@@ -78,22 +92,26 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
         const np = new V(p.x + dx, p.y + dy, p.z + dz), k = `${np.x},${np.y},${np.z}`
         if (tried.has(k) || seen.has(k)) continue
         tried.add(k)
-        const b = bot.blockAt(np); if (!b) continue                 // unloaded: nothing to see
-        const c = R.classify(b.name); if (!c || c.r !== cls0.r) continue
-        if (!los.blockVisibleFrom(view, eye, np)) continue           // a neighbour behind the rock stays unknown
-        if (!seeBlock(np, b.name, eye, dim)?.ok) continue
+        const name = nameAt(np); if (name === UNLOADED) continue     // unloaded: nothing to see
+        const c = R.classify(name); if (!c || c.r !== cls0.r) continue
+        if (!los.blockVisibleFrom(view, eye, np, memo)) continue           // a neighbour behind the rock stays unknown
+        if (!seeBlock(np, name, eye, dim)?.ok) continue
         seen.add(k); stats.followed++; n++
         q.push(np); if (n >= C.followMax) break
       }
     }
   }
-  function look(view, eye, dim, t0) {
+  function look(view, eye, dim, t0, memo) {
     const rot = (spin++ * GOLDEN) % (2 * Math.PI), cr = Math.cos(rot), sr = Math.sin(rot), seen = new Set()
     for (let i = 0; i < dirs.length; i++) {
       if ((i & 15) === 15 && Date.now() - t0 > C.budgetMs) { stats.budgetCuts++; break }
       const d = dirs[i], dx = d[0] * cr - d[2] * sr, dz = d[0] * sr + d[2] * cr
       let hit = null
-      try { hit = view.world.raycast(eye, new V(dx, d[1], dz), C.range, SEEN) } catch { hit = null }
+      try {
+        const dir = new V(dx, d[1], dz)
+        hit = los.fastRayHit(view.world, eye, dir, C.range, SEEN, bot.registry, memo)   // { position, name } without building a Block
+        if (hit === undefined) hit = view.world.raycast(eye, dir, C.range, SEEN)
+      } catch { hit = null }
       stats.rays++
       if (!hit || !hit.position) continue
       stats.hits++
@@ -103,18 +121,19 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
       const name = hit.name || (bot.blockAt(hit.position) || {}).name
       if (!R.classify(name)) continue
       if (!seeBlock(hit.position, name, eye, dim)?.ok) continue
-      follow(view, hit.position, name, eye, dim, seen)
+      follow(view, hit.position, name, eye, dim, seen, memo)
     }
   }
   // known cells in view again: a confirmation, or the news that they are gone
-  function recheck(view, eye, dim) {
+  function recheck(view, eye, dim, memo) {
     const known = mem.cellsNear(dim, eye, C.range, C.probeMax, (rec) => rec.st === 'p' || now() - rec.t > 60000)
+    const nameAt = namer()
     for (const c of known) {
       const p = new V(c.pos.x, c.pos.y, c.pos.z)
-      const b = bot.blockAt(p); if (!b) continue                    // chunk not loaded: leave the belief as it is
-      if (!los.blockVisibleFrom(view, eye, p)) continue
+      const name = nameAt(p); if (name === UNLOADED) continue      // chunk not loaded: leave the belief as it is
+      if (!los.blockVisibleFrom(view, eye, p, memo)) continue
       stats.probed++
-      seeBlock(p, b.name, eye, dim)
+      seeBlock(p, name, eye, dim)
     }
   }
   function mobs(eye, dim) {
@@ -155,8 +174,10 @@ function createObserver({ bot, mem, now = () => Date.now(), cfg: cfgIn = {}, log
       mem.breadcrumb(dim, e.position, t)
       track(e.position, t, dim)
       const view = sampleView(bot)
-      look(view, eye, dim, t0)
-      recheck(view, eye, dim)
+      // one column memo for this synchronous pass: nothing in look/recheck loads or unloads chunk columns
+      const memo = los.columnMemo(view.world)
+      look(view, eye, dim, t0, memo)
+      recheck(view, eye, dim, memo)
       mobs(eye, dim)
     } catch (err) { stats.errors++; stats.lastError = String(err && err.message || err).slice(0, 120); log('world memory sample failed: ' + stats.lastError) }
     return { ms: Date.now() - t0 }
