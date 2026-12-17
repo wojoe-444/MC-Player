@@ -484,6 +484,200 @@ test('the trade order joins the plan: emeralds earned from surplus carrots, one 
   assert.strictEqual(ledger.filter(d => d.kind === 'sell').reduce((a, d) => a + d.sold, 0), mA.flows.in.carrot)
 })
 
+// ---------------- the interrupted trade order gives back the warehouse emeralds it reserved and never took (jobs.js supply.interrupted) ----------------
+const WH2 = [6, 64, 0]
+const tightOrder = (level, warehouse = [WH]) => ({ job: 'supply', item: 'iron_pickaxe', chest: ORDER, level, params: { warehouse, keep: { emerald: 2 }, maxEach: 8, budget: 32 } })
+const jobsWith = (b, m) => makeJobs({ ioFor: () => b.io, marketFor: () => m, state: b.state, book: b.book, by: b.name })
+const tradeHolds = (b) => b.book.holds().filter(h => h.by === b.name && String(h.request).startsWith('trade:'))
+
+test('supply.interrupted: a trade order stopped after reserving emeralds on tight stock gives them back at once, and the other bot stocks the order without a pause', async () => {
+  // 8 emeralds, a reserve of 2: exactly the 6 one pickaxe costs
+  const s = settlement({ chests: [[WH, { emerald: 8 }], [ORDER, {}]] })
+  const villagers = [{ id: 'toolsmith', sells: { item: 'iron_pickaxe', price: 6, left: 3 } }]
+  const A = s.join('A'), B = s.join('B')
+  const mA = marketFor(A, villagers), mB = marketFor(B, villagers, mA.flows)
+  const id = A.plan.setTarget(tightOrder(1), 'Walter').id
+  // A is stopped at the first step after its reservation, before it walks to the warehouse chest to take it
+  A.abortAt = (b) => b.book.active(b.name).some(h => h.state === 'held')
+  await assert.rejects(A.run({ jobs: jobsWith(A, mA) }), { name: 'AbortError' })
+  assert.deepStrictEqual(A.bag, {}, 'A took nothing')
+  assert.deepStrictEqual(tradeHolds(A).map(h => [h.count, h.state, h.why]), [[6, 'closed', 'interrupted']], 'its untaken reservation went back with the claim')
+  assert.deepStrictEqual(A.plan.snapshot().claims.map(c => [c.by, c.state, c.why]), [['A', 'released', 'interrupted']])
+  assert.deepStrictEqual(A.book.active(), [])
+
+  // B, at once: the whole free stock is there for it; it buys the pickaxe and the order is not paused for anyone
+  const rb = await B.run({ jobs: jobsWith(B, mB) })
+  assert.deepStrictEqual(rb.results.map(x => [x.target, x.status, x.before, x.after, x.cooled]), [[id, 'stocked', 0, 1, false]])
+  assert.strictEqual(B.plan.open()[0].coolUntil, 0, 'no cool-down on the target')
+  assert.deepStrictEqual([s.w.count(ORDER, 'iron_pickaxe'), s.w.count(WH, 'emerald'), mA.flows.in.emerald], [1, 2, 6], 'the reserve of 2 kept, 6 paid once')
+
+  // A again: nothing carried, nothing to do
+  const ra = await A.run({ jobs: jobsWith(A, mA) })
+  assert.strictEqual(ra.status, 'saturated')
+  assert.deepStrictEqual([A.bag, B.bag, A.book.active()], [{}, {}, []])
+})
+
+test('supply.interrupted: emeralds the stopped bot already took stay booked as carried (never released as held) and go back to their chest when it resumes', async () => {
+  // two pickaxes cost 12: the reservation splits over both chests (8 + 4, the reserve of 2 kept); A takes the first and is stopped before the second
+  const s = settlement({ chests: [[WH, { emerald: 8 }], [WH2, { emerald: 8 }], [ORDER, {}]] })
+  const villagers = [{ id: 'toolsmith', sells: { item: 'iron_pickaxe', price: 6, left: 4 } }]
+  const A = s.join('A'), B = s.join('B')
+  const mA = marketFor(A, villagers), mB = marketFor(B, villagers, mA.flows)
+  const id = A.plan.setTarget(tightOrder(2, [WH, WH2]), 'Walter').id
+  A.abortAt = (b) => { const h = b.book.active(b.name); return h.some(x => x.state === 'carried') && h.some(x => x.state === 'held') }
+  await assert.rejects(A.run({ jobs: jobsWith(A, mA) }), { name: 'AbortError' })
+  assert.deepStrictEqual(A.bag, { emerald: 8 }, 'A carries what it took from the first chest')
+  assert.deepStrictEqual(tradeHolds(A).map(h => [h.chest.join(','), h.count, h.taken, h.state, h.why]),
+    [[k(WH), 8, 8, 'carried', undefined], [k(WH2), 4, 0, 'closed', 'interrupted']], 'the taken hold stays carried; only the untaken one is released')
+  assert.deepStrictEqual(A.plan.claims(), [], 'the claim went back at once')
+
+  // Walter tops the warehouse up; B stocks the order from the free stock, never from what A carries
+  s.w.put(WH2, 'emerald', 16)
+  const rb = await B.run({ jobs: jobsWith(B, mB) })
+  assert.deepStrictEqual(rb.results.map(x => [x.target, x.status, x.after, x.cooled]), [[id, 'stocked', 2, false]])
+  assert.strictEqual(A.book.active('A').filter(h => h.state === 'carried').length, 1, 'A\'s carried emeralds are still booked to A')
+
+  // A resumes: the order is stocked, so it only settles: the 8 emeralds go back to the chest they came from, nothing traded
+  const trades = A.calls.filter(c => c[0] === 'buy').length
+  const ra = await A.run({ jobs: jobsWith(A, mA) })
+  assert.deepStrictEqual(ra.results.map(x => [x.target, x.status]), [[id, 'stocked']])
+  assert.strictEqual(A.calls.filter(c => c[0] === 'buy').length, trades, 'settling never trades')
+  assert.deepStrictEqual([A.bag, A.book.active()], [{}, []])
+  assert.strictEqual(s.w.count(WH, 'emerald'), 8, 'the carried emeralds are back in their own chest')
+  assert.strictEqual(s.w.count(WH, 'emerald') + s.w.count(WH2, 'emerald') + mA.flows.in.emerald, 8 + 8 + 16, 'every emerald accounted for')
+  assert.deepStrictEqual(tradeHolds(A).find(h => h.chest.join(',') === k(WH)).why, 'returned')
+})
+
+// ---------------- selection: priority, then proximity, then the id; saturated targets are not walked back to in one run ----------------
+const { rank } = require('../brain/coord/engine')
+const T = (id, chest, priority = 0) => ({ id, chest, priority })
+
+test('rank: priority always first; equal priorities nearest chest first when the bot knows where it is, else by id', () => {
+  const near = T('restock:zinc@4,64,0', [4, 64, 0]), far = T('restock:apple@40,64,0', [40, 64, 0]), farHigh = T('restock:melon@80,64,0', [80, 64, 0], 3)
+  const ids = (list) => list.map(t => t.id)
+  assert.deepStrictEqual(ids(rank([near, far, farHigh])), [farHigh.id, far.id, near.id], 'no position: priority, then id (the old order)')
+  for (const here of [[3.5, 64, 0.5], { x: 3.5, y: 64, z: 0.5 }]) assert.deepStrictEqual(ids(rank([far, near, farHigh], here)), [farHigh.id, near.id, far.id], JSON.stringify(here))
+  assert.deepStrictEqual(ids(rank([near, far], [39, 64, 0])), [far.id, near.id])
+  for (const bad of [null, undefined, [NaN, 64, 0], { x: 1, y: 2 }, [1, 2], 'here']) assert.deepStrictEqual(ids(rank([near, far], bad)), [far.id, near.id], `invalid position ${JSON.stringify(bad)}: by id`)
+  const twinA = T('restock:b@10,64,0', [10, 64, 0]), twinB = T('restock:a@-10,64,0', [-10, 64, 0])
+  assert.deepStrictEqual(ids(rank([twinA, twinB], [0.5, 64, 0.5])), [twinB.id, twinA.id], 'equal distances: by id')
+  // the bot stands right next to a low priority chest: the far high priority one still comes first
+  assert.deepStrictEqual(ids(rank([near, farHigh], [4.5, 64, 0.5])), [farHigh.id, near.id])
+})
+
+// four bays of equal priority along a hall, the warehouse in the middle; the bot walks (its position follows its gotos)
+const BAY = { a: [2, 64, 0], b: [42, 64, 0], c: [12, 64, 0], d: [32, 64, 0] }
+const HALL = [22, 64, 0]
+const bays = () => settlement({ chests: [[HALL, { apple: 32, bread: 32, carrot: 32, cobblestone: 64 }], [BAY.a, { apple: 8 }], [BAY.b, {}], [BAY.c, { carrot: 8 }], [BAY.d, {}]] })
+const bayTargets = (plan) => [['apple', BAY.a], ['bread', BAY.b], ['carrot', BAY.c], ['cobblestone', BAY.d]]
+  .forEach(([item, chest]) => plan.setTarget({ job: 'restock', item, chest, level: 8, params: { warehouse: [HALL] } }, 'Walter'))
+function walking(b, start) {
+  b.at = [...start]
+  const goto = b.io.goto
+  b.io.goto = async (pos, ...rest) => { const ok = await goto(pos, ...rest); if (ok) b.at = [pos[0] + 0.5, pos[1], pos[2] + 0.5]; return ok }
+  b.io.here = () => b.at
+  return b
+}
+const gotos = (b, pos) => b.calls.filter(c => c[0] === 'goto' && (!pos || c[1] === k(pos))).length
+const path1 = (b, start) => { let at = start, d = 0; for (const c of b.calls.filter(x => x[0] === 'goto')) { const p = c[1].split(',').map(Number); d += Math.abs(p[0] - at[0]) + Math.abs(p[2] - at[2]); at = p } return d }
+
+test('selection: one run reads each saturated bay once and works the nearest open bay first; the same run without a position keeps the old id order', async () => {
+  const s = bays()
+  const A = walking(s.join('A'), [40, 64, 0])
+  bayTargets(A.plan)
+  const r = await A.run()
+  assert.strictEqual(r.status, 'saturated')
+  assert.deepStrictEqual(r.results.map(x => [x.target, x.before, x.after]), [['restock:bread@42,64,0', 0, 8], ['restock:cobblestone@32,64,0', 0, 8]], 'the nearest open bay first')
+  for (const pos of [BAY.a, BAY.c]) assert.strictEqual(gotos(A, pos), 1, `saturated bay ${k(pos)} read once`)
+  assert.deepStrictEqual(Object.values(r.skipped).sort(), ['saturated 8/8', 'saturated 8/8', 'saturated 8/8 (read earlier this run)', 'saturated 8/8 (read earlier this run)'])
+  // the old order (no position): the id order, and every pass walks back to the bays it already read
+  const o = bays()
+  const B = walking(o.join('B'), [40, 64, 0])
+  delete B.io.here
+  bayTargets(B.plan)
+  const rb = await B.run()
+  assert.deepStrictEqual(rb.results.map(x => x.target), ['restock:bread@42,64,0', 'restock:cobblestone@32,64,0'])
+  assert.deepStrictEqual([s.w.count(BAY.b, 'bread'), s.w.count(BAY.d, 'cobblestone'), o.w.count(BAY.b, 'bread'), o.w.count(BAY.d, 'cobblestone')], [8, 8, 8, 8])
+  // both runs read each saturated bay once (the memo is in the engine either way); the id order walks across the hall and back for it
+  const walked = { proximity: path1(A, [40, 64, 0]), idOrder: path1(B, [40, 64, 0]) }
+  assert.deepStrictEqual([gotos(A), gotos(B)], [14, 14])
+  assert.ok(walked.proximity < walked.idOrder, JSON.stringify(walked))
+})
+
+test('selection: a target the other bot stocked during this run is not walked to again; a result from before the run is not trusted', async () => {
+  let t = 1000000
+  const s = settlement({ now: () => t })
+  const A = s.join('A'), B = s.join('B')
+  A.plan.setTarget(bricks(16), 'Walter')
+  A.plan.setTarget(bread(8), 'Walter')
+  t += 1000
+  // B takes the bricks and waits inside its batch while A stocks the bread
+  const crafting = gate(), go = gate()
+  let first = true
+  B.io.craft = ((craft) => async (...a) => { if (first) { first = false; crafting.open(); await go.p } return craft(...a) })(B.io.craft)
+  const rb = B.run()
+  await crafting.p
+  t += 1000
+  const ra = await A.run()
+  assert.deepStrictEqual(ra.results.map(x => [x.job, x.after]), [['restock', 8]])
+  go.open()
+  const r = await rb
+  assert.deepStrictEqual(r.results.map(x => [x.job, x.after]), [['bricks', 16]])
+  assert.strictEqual(r.status, 'saturated')
+  assert.strictEqual(r.skipped['restock:bread@10,64,0'], 'saturated 8/8 (read by A this run)')
+  assert.ok(!B.calls.some(c => c[0] === 'goto' && c[1] === k(KIT)), 'B never walked to the bread chest A had just read at its level')
+  // the next run starts after A's batch: its result is old news, so B reads the chest itself
+  t += 1000
+  const r2 = await B.run()
+  assert.strictEqual(r2.status, 'saturated')
+  assert.strictEqual(r2.skipped['restock:bread@10,64,0'], 'saturated 8/8')
+  assert.ok(B.calls.some(c => c[0] === 'goto' && c[1] === k(KIT)))
+})
+
+test('selection: a target read saturated is read again in the same run when a batch since then drew from its chest', async () => {
+  // the bricks output chest is also the warehouse of a brick restock: that batch takes 8 bricks out of it, so the bricks target is short again
+  const s = settlement({ chests: [[IN, { stone: 64 }], [OUT, { stone_bricks: 16 }], [KIT, {}]] })
+  const A = s.join('A')
+  A.plan.setTarget(bricks(16), 'Walter')
+  A.plan.setTarget({ job: 'restock', item: 'stone_bricks', chest: KIT, level: 8, params: { warehouse: [OUT] } }, 'Walter')
+  const r = await A.run()
+  assert.deepStrictEqual(r.results.map(x => [x.target, x.before, x.after]), [['restock:stone_bricks@10,64,0', 0, 8], ['bricks:stone_bricks@4,64,0', 8, 16]])
+  assert.deepStrictEqual([s.w.count(OUT, 'stone_bricks'), s.w.count(KIT, 'stone_bricks')], [16, 8])
+  assert.strictEqual(r.status, 'saturated')
+})
+
+test('selection: after a lower-priority batch, a higher-priority target read saturated is read again (a human may have taken stock meanwhile)', async () => {
+  const s = settlement({ chests: [[IN, { stone: 64 }], [OUT, { stone_bricks: 16 }], [WH, { bread: 40 }], [KIT, {}]] })
+  let took = false
+  const A = s.join('A')
+  const fetch = A.io.fetch
+  A.io.fetch = async (pos, ...rest) => { if (!took && k(pos) === k(WH)) { took = true; s.w.take(OUT, 'stone_bricks', 8) } return fetch(pos, ...rest) }
+  A.plan.setTarget(bricks(16, 5), 'Walter')
+  A.plan.setTarget(bread(8, 1), 'Walter')
+  const r = await A.run()
+  assert.ok(took)
+  assert.deepStrictEqual(r.results.map(x => [x.job, x.before, x.after]), [['restock', 0, 8], ['bricks', 8, 16]], 'the bricks taken during the bread batch are made in the same run')
+  assert.strictEqual(r.status, 'saturated')
+})
+
+test('selection: an equal-priority bay a human empties during the run is seen at the next run (a known limit, README)', async () => {
+  const s = bays()
+  // from the west end: bays a and c are read saturated first, then d and b are worked
+  const A = walking(s.join('A'), [0, 64, 0])
+  bayTargets(A.plan)
+  let took = false
+  const fetch = A.io.fetch
+  // during the last batch (bread), long after bay a was read saturated, a human takes the apples
+  A.io.fetch = async (pos, item, ...rest) => { if (!took && item === 'bread') { took = true; s.w.take(BAY.a, 'apple', 8) } return fetch(pos, item, ...rest) }
+  const r1 = await A.run()
+  assert.ok(took)
+  assert.deepStrictEqual(r1.results.map(x => x.target), ['restock:cobblestone@32,64,0', 'restock:bread@42,64,0'])
+  assert.strictEqual(r1.skipped['restock:apple@2,64,0'], 'saturated 8/8 (read earlier this run)', 'not walked back to in this run')
+  assert.strictEqual(gotos(A, BAY.a), 1)
+  const r2 = await A.run()
+  assert.deepStrictEqual(r2.results.map(x => [x.target, x.before, x.after]), [['restock:apple@2,64,0', 0, 8]])
+})
+
 test('module: kits and trade orders are copied into the plan from their own settings and the warehouse\'s', () => {
   const register = require('../brain/coord')
   const dir = tmpDir()

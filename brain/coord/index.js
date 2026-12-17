@@ -69,7 +69,7 @@ module.exports = function register(api) {
     const bricksIo = require('../bricks').makeIo({ bot, S, ctx })
     const charcoalIo = require('../charcoal').makeIo({ bot, S, ctx })
     const vec = (p) => new Vec3(p[0], p[1], p[2])
-    const io = { ...bricksIo, inZone: (p) => S.inZone(vec(p)), danger: () => common.danger(bot, { minHealth: 8, radius: 8 }) }
+    const io = { ...bricksIo, inZone: (p) => S.inZone(vec(p)), danger: () => common.danger(bot, { minHealth: 8, radius: 8 }), here: () => bot.entity && bot.entity.position }
     const marketFor = () => bot.villagerTrader ? require('../supply/market')({ trader: bot.villagerTrader, ctx, log }) : null
     return { io, ioFor: (job) => job === 'bricks' ? bricksIo : charcoalIo, marketFor }
   }

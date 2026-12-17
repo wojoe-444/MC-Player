@@ -46,8 +46,11 @@ another process has the file open (an unlocked read), so the rename and the read
 ## One run (`engine.js`)
 
 1. Stop at once on danger (low health, a hostile near), releasing this bot's claims.
-2. Rank the open targets by priority. Skip a target in these cases: its job is unknown to this bot, this bot's own direct order of that job is
-   running, the target is paused, any of its positions is outside the work zone (checked before walking), or the other bot holds the claim.
+2. Rank the open targets: the highest priority first, always. Among equal priorities the nearest target chest comes first, measured from
+   where the bot stands (`io.here()`, wired to `bot.entity.position` in `index.js`); without a position, or at equal distances, by target id
+   (the order up to #777). After every target the bot walks to, the rest are ranked again from where it now stands. Skip a target in these
+   cases: its job is unknown to this bot, this bot's own direct order of that job is running, the target is paused, any of its positions is
+   outside the work zone (checked before walking), the other bot holds the claim, or it was read saturated earlier in this run (below).
 3. Read the target chest (the real stock), stamped with the plan's sequence. A saturated target (stock at its level) is skipped, unless this
    bot still carries something for it.
 4. Claim. The claim is refused if another claim on the target closed after the read. The bot then reads again instead of working on old
@@ -58,6 +61,23 @@ another process has the file open (an unlocked read), so the rename and the read
 6. Read the target chest again and record the gain. A job that is blocked (no input, no fuel, unreachable, refused, full), or a batch that
    leaves the chest short with no gain, pauses the target for 15 minutes for every bot.
 7. Rank again from the top. A saturated target hands the bot to the next one. A run stops after `maxBatches` batches (default 4).
+
+### Saturated targets in one run
+
+Up to #777 every pass walked back to every target above the next open one to read it again, so one run of N targets cost up to N^2 target
+reads. Now a target read at its level during this run is skipped without a walk (`saturated N/L (read earlier this run)`), and so is one the
+other bot read at its level right after a batch it finished during this run (`read by smeo this run`, from the plan's results). Such a read
+is trusted only while all of these hold, otherwise the bot walks and reads the chest again:
+
+- the bot carries nothing for the target, and the target is unchanged (level, priority, chest, params, when it was set);
+- no claim on the target, and no claim on any target whose positions include its chest (a batch that may draw from it or store into it,
+  by either bot; a target of a job this bot does not know counts as touching it), is active or closed since the read;
+- the target's priority is not above that of this bot's last batch, unless the read came after that batch: a higher-priority target is read
+  again after every lower-priority batch, because a human may have taken stock from it meanwhile, and priority always wins;
+- the other bot's result comes from a claim closed after this run started, and the batch ended after the target was last set.
+
+Known limit: a human who takes stock from an equal- or lower-priority target during a run is seen at the next run (the idle routine runs
+every 2 minutes), not after the next batch as before.
 
 An interruption (preemption by eating or danger, the scheduler's stop) releases the claim at once, so the other bot can take over. With
 it go the warehouse reservations the bot made for that target and never took (`job.interrupted`: the kit's `coord:<target>:` holds, the
@@ -84,6 +104,22 @@ bot's free time, which has a higher priority.
   - A bot with a stale read re-reads. A job that reports progress the chest does not show gets no credit and is paused.
   - The charcoal loop and the module commands are covered too.
   - Disabling the claim check, the stale-read rule, the step check, the release on interruption, the settling or the observed credit each fails at least one test.
+  - Selection: priority before proximity, nearest first among equals, the old id order without a position; each rule of "Saturated
+    targets in one run" (the run's own reads, the other bot's results, a batch touching the chest, a higher priority read again, no result
+    from before the run) and the trade order's `interrupted` release (tight stock: the other bot stocks the order at once; taken emeralds
+    stay carried and go back on resume) each fails a test when cut out.
+- **Real-physics measurements**: `test/coord.selection-physics.test.js` runs the real loop on mineflayer-pathfinder and prismarine-physics
+  (fair play checked: reach 4.5 with line of sight, nothing dug or placed), each time in a fresh copy of one world, before (the engine of
+  #777: id order, a re-read every pass) and after:
+  - one bot, four equal-priority bays along a 44-block hall (two stocked): 1271 -> 370 ticks, 325.7 -> 83.7 blocks walked, 14 -> 7 walks,
+    24 -> 18 chest opens;
+  - two bots, two wings joined by a 1-wide corridor, four equal-priority bays: 734 -> 111 ticks, 269.9 -> 27.2 blocks, 22 -> 8 walks,
+    46 -> 32 opens, 15 -> 0 corridor crossings, 115 -> 0 ticks with both bots in the corridor. With proximity and only each bot's own reads
+    (a control in the test), both bots finished their own wing and then crossed at the same moment to read the other's bays: 29 ticks
+    head-on in the corridor. The other bot's results of the run remove those crossings;
+  - a far priority 1 bay is read and worked before a near priority 0 bay;
+  - a trade order stopped the moment it reserves the warehouse's only free emeralds releases them; the other bot buys from a toolsmith behind
+    a counter and stocks the order with no pause; cut the release out and that batch finds no free emeralds and the order is paused.
 - **Executable evidence across processes**: `test/coord-settlement.multiprocess.test.js` runs two real Node processes
   (`test/coord-settlement.worker.js`) over one plan file, one book file and one fixture world file, each behind its own lock: a
   compounding settlement (bricks, a bread restock, a trade order that starts from zero emeralds and sells carrots, and a kit that takes
@@ -93,7 +129,9 @@ bot's free time, which has a higher priority.
 - **Remaining certification**: never run on a server. Needs a run with two real bot processes on the C1 fixture, judged by end probes of
   the chests. Then a bounded played run on observed, unsupplied stock.
 - **Known limits**: a lapsed lease while a slow step is still running can let both bots work one batch at once. The jobs size each batch to
-  the gap they read in the chest, so the overshoot is at most one batch. Ranking is by priority only, not by gap size or travel distance. A trade order's budget is counted per bot: an
+  the gap they read in the chest, so the overshoot is at most one batch. Ranking is by priority, then by the straight-line distance to the target chest (not the path length, the job's other chests or the gap
+  size). The measurements are from one lab world each; players do not collide there, villagers do not wander, and none of it has run on a
+  server. A trade order's budget is counted per bot: an
   order interrupted on one bot and finished by the other can spend up to the budget on each. A trade order run releases every `trade:` hold of
   that bot on start (brain/supply/order.js), so one bot should not run a coordinated and a direct trade order at the same time (the busy
   check prevents that while the direct order is active).
