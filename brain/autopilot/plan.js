@@ -1620,7 +1620,8 @@ module.exports = function plan(G, S, M, api, log) {
     const berryRange = FS.blockStateRange(bot, 'sweet_berry_bush')
     const waterRange = FS.blockStateRange(bot, 'water')
     const berryAdj = (p) => {
-      if (berryRange && FS.canFastScan(bot)) return FS.hasAdjacentStateInRange(bot, p.x, p.y, p.z, berryRange.min, berryRange.max)
+      // stock world column reads == the bot.blockAt fallback below for a stock blockAt (FS.canFastBlockRead), with no Block built
+      if (berryRange && FS.canFastBlockRead(bot)) return FS.hasAdjacentStateInRange(bot, p.x, p.y, p.z, berryRange.min, berryRange.max)
       let n = bot.blockAt(p.offset(1, 0, 0), false); if (n && n.name === 'sweet_berry_bush') return true
       n = bot.blockAt(p.offset(-1, 0, 0), false); if (n && n.name === 'sweet_berry_bush') return true
       n = bot.blockAt(p.offset(0, 0, 1), false); if (n && n.name === 'sweet_berry_bush') return true
@@ -1658,10 +1659,15 @@ module.exports = function plan(G, S, M, api, log) {
     if (!Mv._origGetBlock) Mv._origGetBlock = Mv.getBlock
     // the cells on top of the shelter roof are not a place to stand at all (a step cost was not enough: a timed-out search returns the
     // partial path whose end is nearest the bed, and that end was the roof, 03:26). bot._roofBox: x0..x1, z0..z1 and the standing y.
-    Mv.getBlock = function (pos, dx, dy, dz) { const b = Mv._origGetBlock.call(this, pos, dx, dy, dz)
+    // FS.movementsGetBlock: the stock getBlock exactly (every world value read live), minus the full Block rebuild (#771)
+    Mv.getBlock = function (pos, dx, dy, dz) { let b = FS.movementsGetBlock(this, pos, dx, dy, dz, Mv._origGetBlock); if (b === undefined) b = Mv._origGetBlock.call(this, pos, dx, dy, dz)
       if (b && b.name === 'sweet_berry_bush') { b.safe = false; b.physical = false }
-      try { const r = bot._roofBox && bot._roofBox(); if (b && r && b.position && b.position.y >= r.y && b.position.y <= r.y + 1 && b.position.x >= r.x0 && b.position.x <= r.x1 && b.position.z >= r.z0 && b.position.z <= r.z1 && b.boundingBox === 'empty') b.safe = false } catch {}
+      // the box is asked only for an empty cell with a position (the only cells it can mark): same verdicts, a fraction of the calls
+      try { if (b && b.position && b.boundingBox === 'empty') { const r = bot._roofBox && bot._roofBox(); if (r && b.position.y >= r.y && b.position.y <= r.y + 1 && b.position.x >= r.x0 && b.position.x <= r.x1 && b.position.z >= r.z0 && b.position.z <= r.z1) b.safe = false } } catch {}
       return b }
+    // no entity in the collision index: 0 without the 'x,y,z' key the stock lookup builds for every neighbour cell (#771)
+    if (!Mv._origNumEntitiesAt) Mv._origNumEntitiesAt = Mv.getNumEntitiesAt
+    Mv.getNumEntitiesAt = function (pos, dx, dy, dz) { const n = FS.movementsNumEntitiesAt(this, pos, Mv._origNumEntitiesAt); return n === undefined ? Mv._origNumEntitiesAt.call(this, pos, dx, dy, dz) : n }
   } catch (e) { log('PLAN', 'exclusions not installed: ' + e.message) }
 
   // ---- loop breaker (Walter 2026-11-03: the goal is hillclimbing, not a no-cheats run): three deaths in one spot within 30 min, or 25 min with no

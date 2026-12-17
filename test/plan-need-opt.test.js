@@ -350,3 +350,119 @@ test('a custom reader can filter a stock world without losing its policy', () =>
   bot.blockAt = p => p.y < 64 ? null : bot.world.getBlock(p)
   assert.equal(FS.canFastScan(bot), false)
 })
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #771: findBlocks tests 4 or 8 cells per 32-bit word of a palette section. Compared, cell list and order, with the stock
+// bot.findBlocks and with fastscan's own per-cell loops, over random worlds that change between calls.
+// ---------------------------------------------------------------------------------------------------------------------
+function mulberry32 (a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
+
+function threeWays (bot, q, label) {
+  FS._setSwarScan(false)
+  let loops
+  try { loops = FS.findBlocks(bot, q) } finally { FS._setSwarScan(true) }
+  const swar = FS.findBlocks(bot, q)
+  bot._disableFastScan = true
+  let stock
+  try { stock = FS.findBlocks(bot, q) } finally { bot._disableFastScan = false }
+  assert.deepEqual(vecKeys(swar), vecKeys(loops), `word scan vs per-cell loops: ${label}`)
+  assert.deepEqual(vecKeys(swar), vecKeys(stock), `word scan vs stock bot.findBlocks: ${label}`)
+  return swar
+}
+
+test('#771 findBlocks word scan equals the per-cell loops and stock findBlocks over random palettes (4, 5, 8 bits, direct) and edits', () => {
+  const { bot, world, set } = makeRealBot(2)
+  const rnd = mulberry32(771)
+  const pick = (a) => a[Math.floor(rnd() * a.length)]
+  const torch = registry.blocksByName.torch.defaultState
+  const wallTorch = registry.blocksByName.wall_torch.defaultState
+  const filler = registry.blocksArray.filter(b => b.boundingBox === 'block' && !/torch/.test(b.name)).map(b => b.defaultState)
+  const queries = () => [
+    { matching: FS.blockIds(bot, /^(torch|wall_torch)$/), point: new Vec3(Math.floor(rnd() * 20 - 10), 64, Math.floor(rnd() * 20 - 10)), maxDistance: 40, count: 400 },
+    { matching: FS.blockIds(bot, /^(torch|wall_torch)$/), point: new Vec3(rnd() * 10, 64.5, rnd() * 10), maxDistance: 17.5, count: 3 },
+    { matching: registry.blocksByName.torch.id, point: new Vec3(0, 70, 0), maxDistance: 30, count: 12 },
+    { matching: FS.blockIds(bot, /^stone$/), point: new Vec3(3, 55, 3), maxDistance: 9, count: 5000 }, // thousands of matches per section
+    { matching: FS.blockIds(bot, /^(stone|grass_block|torch)$/), point: new Vec3(-5, 62, 7), maxDistance: 12, count: 300 }
+  ]
+  let checked = 0
+  const seenBits = new Set()
+  for (let round = 0; round < 6; round++) {
+    // palette sizes per section: small (4 bits), 17..32 (5 bits: per-cell loops), 33..256 (8 bits), >256 (direct)
+    const distinct = [6, 12, 24, 60, 200, 300][round]
+    for (let i = 0; i < 400; i++) {
+      const x = Math.floor(rnd() * 64) - 32, z = Math.floor(rnd() * 64) - 32, y = 64 + Math.floor(rnd() * 16)
+      set(x, y, z, i % distinct < 3 ? pick([torch, wallTorch]) : filler[(i * 7 + round * 31) % Math.min(filler.length, distinct)])
+    }
+    // one dense section per round (chunk (round % 3 - 1, 0), y 64..79) with `distinct` states: 8-bit and direct palettes
+    const dx0 = (round % 3 - 1) * 16
+    for (let i = 0; i < distinct + 40; i++) {
+      const c = i % 4096
+      set(dx0 + (c & 15), 64 + (c >> 8), (c >> 4) & 15, i % 17 === 0 ? pick([torch, wallTorch]) : filler[(i + round * 13) % Math.min(filler.length, distinct)])
+    }
+    // edits between calls: torches removed and added, a column dropped and restored
+    for (let i = 0; i < 20; i++) set(Math.floor(rnd() * 64) - 32, 64 + Math.floor(rnd() * 16), Math.floor(rnd() * 64) - 32, rnd() < 0.5 ? torch : registry.blocksByName.air.defaultState)
+    const bits = new Set()
+    for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) { const sec = world.getColumn(cx, cz).sections[8]; if (sec && sec.data && sec.data.data) bits.add(sec.palette ? sec.data.data.bitsPerValue : 'direct') }
+    for (const b of bits) seenBits.add(b)
+    for (const q of queries()) { threeWays(bot, q, `round ${round} bits ${[...bits].join('/')} md ${q.maxDistance}`); checked++ }
+    if (round === 2) {
+      const c = world.getColumn(1, 1)
+      world.unloadColumn(1, 1)
+      for (const q of queries()) threeWays(bot, q, 'column unloaded')
+      world.setColumn(1, 1, c, false)
+    }
+  }
+  assert.ok(checked >= 30)
+  for (const b of [4, 5, 8, 'direct']) assert.ok(seenBits.has(b), `a ${b}-bit section was scanned (${[...seenBits]})`)
+})
+
+test('#771 findBlocks word scan keeps the per-cell loops\' answer on a malformed section (palette index past the palette, stale mask slots)', () => {
+  const run = (swar) => {
+    const { bot, world, set } = makeRealBot(1)
+    // a 4-bit section whose palette puts torch/wall torch at indices 9 and 11: the shared mask is marked there
+    const fill = registry.blocksArray.filter(b => b.boundingBox === 'block').slice(0, 9).map(b => b.defaultState)
+    for (let i = 0; i < fill.length; i++) set(i, 70, 0, fill[i])
+    set(10, 70, 0, registry.blocksByName.torch.defaultState)
+    set(11, 70, 0, registry.blocksByName.oak_planks.defaultState)
+    set(12, 70, 0, registry.blocksByName.wall_torch.defaultState)
+    const ids = FS.blockIds(bot, /^(torch|wall_torch|oak_planks)$/)
+    // the other column: palette [air, torch, wall_torch] but raw cells holding index 11 and 13 (no such palette entry)
+    set(-10, 66, -10, registry.blocksByName.torch.defaultState)
+    set(-11, 66, -10, registry.blocksByName.wall_torch.defaultState)
+    const sec = world.getColumn(-1, -1).sections[8]
+    assert.equal(sec.palette.length, 3)
+    // straight into the BitArray (the container's own set would add a palette entry)
+    sec.data.data.set(((66 & 15) << 8) | (5 << 4) | 5, 11)
+    sec.data.data.set(((67 & 15) << 8) | (6 << 4) | 4, 13)
+    assert.equal(sec.palette.length, 3)
+    FS._setSwarScan(swar)
+    try {
+      const a = FS.findBlocks(bot, { matching: ids, point: new Vec3(0, 70, 0), maxDistance: 20, count: 100 })
+      const b = FS.findBlocks(bot, { matching: ids, point: new Vec3(-8, 66, -8), maxDistance: 12, count: 100 })
+      return [vecKeys(a), vecKeys(b)]
+    } finally { FS._setSwarScan(true) }
+  }
+  const loops = run(false)
+  const swar = run(true)
+  assert.deepEqual(swar, loops)
+  // the cell holding index 11 counts (its mask slot is still marked from the first section), the one holding 13 does not
+  assert.ok(loops[1].includes('-11,66,-11'), loops[1].join(' '))
+  assert.ok(!loops[1].includes('-12,67,-10'), loops[1].join(' '))
+})
+
+test('#771 FS.hasTorchPair (packed bucket keys) equals a brute-force pair search, near home and far apart', () => {
+  const rnd = mulberry32(4242)
+  const brute = (ts) => { for (let i = 0; i < ts.length; i++) for (let j = 0; j < i; j++) { const a = ts[i], b = ts[j]; if (!(a.x === b.x && a.y === b.y && a.z === b.z) && Math.abs(a.x - b.x) <= 2 && Math.abs(a.y - b.y) <= 2 && Math.abs(a.z - b.z) <= 2) return true } return false }
+  let yes = 0, no = 0
+  for (let k = 0; k < 400; k++) {
+    const spread = [6, 40, 200, 5000, 3e7][k % 5] // the last two leave the packed range: the string-key path
+    const n = 2 + Math.floor(rnd() * 60)
+    const ts = []
+    for (let i = 0; i < n; i++) ts.push(new Vec3(Math.floor((rnd() - 0.5) * spread), Math.floor(rnd() * 40) - 20, Math.floor((rnd() - 0.5) * spread)))
+    if (k % 7 === 0) ts.push(ts[0].clone()) // duplicates are not pairs
+    const want = brute(ts)
+    assert.equal(FS.hasTorchPair(ts), want, `case ${k}`)
+    if (want) yes++; else no++
+  }
+  assert.ok(yes > 50 && no > 50, `both answers exercised (${yes}/${no})`)
+})
