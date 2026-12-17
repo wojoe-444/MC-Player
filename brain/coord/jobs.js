@@ -4,7 +4,7 @@ const { runBricks } = require('../bricks/cycle')
 const { runCharcoal, normalizeConfig: charcoalConfig } = require('../charcoal/cycle')
 const { runRestock, tally } = require('../warehouse/restock')
 const { runKit, normalizeKit, openRequest: openKit, unblock: unblockKit, ownsHoldWith } = require('../kits/kit')
-const { runOrder, unblock: unblockOrder } = require('../supply/order')
+const { runOrder, unblock: unblockOrder, ownsTradeHold } = require('../supply/order')
 const { isPos } = require('./plan')
 
 const defined = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null))
@@ -46,6 +46,8 @@ function makeJobs({ ioFor, marketFor = () => null, state, save = () => {}, log =
     return out
   }
   const kitHolds = (t) => `coord:${t.id}:`
+  // a batch stopped mid-way (the claim is released at once): give back this target's warehouse reservations that were never taken
+  const giveBack = (ownsHold) => (book ? book.release(by, 'interrupted', ownsHold).length : 0)
   const kitSource = (t) => ({ warehouse: p(t).warehouse || [], keep: keepOf(t, normalizeKit({ loadout: p(t).loadout }).loadout.map(l => l.item)) })
   const orderOf = (t) => defined({ orderChest: t.chest, item: t.item, level: t.level, maxEach: p(t).maxEach, budget: p(t).budget, sellCrop: p(t).sellCrop, sellMax: p(t).sellMax })
   const orderSource = (t) => ({ warehouse: p(t).warehouse || [], keep: keepOf(t, ['emerald', ...(p(t).sellCrop ? [p(t).sellCrop] : [])]) })
@@ -86,6 +88,7 @@ function makeJobs({ ioFor, marketFor = () => null, state, save = () => {}, log =
       pending: (t) => { const s = state[t.id]; return !!s && (s.carry || []).some(c => c.n > 0) },
       blocked: finished(['stocked']),
       busy: () => busy('warehouse'),
+      interrupted: (t) => giveBack(hold => hold.request === `coord:${t.id}`),
       run: (t, { checkpoint, level = t.level }) => runRestock(io('restock', checkpoint),
         { warehouse: p(t).warehouse || [], keep: { [t.item]: Math.max(p(t).keep || 0, warehouseKeep(t.item)) }, maxTrip: p(t).maxTrip, requests: [{ id: `coord:${t.id}`, chest: t.chest, item: t.item, level: level > 0 ? level : Number.EPSILON }] },
         slot(t), { book, by, save, ownsHold: hold => hold.request === `coord:${t.id}`, log: (m) => log(`restock ${m}`) }),
@@ -99,6 +102,7 @@ function makeJobs({ ioFor, marketFor = () => null, state, save = () => {}, log =
       pending: (t) => { const s = state[t.id]; return !!s && ((s.restock && s.restock.carry) || []).some(c => c.n > 0) },
       blocked: finished(['ready', 'stocked']),             // stocked: a settle found nothing left to hand back
       busy: () => busy('kits'),
+      interrupted: (t) => giveBack(ownsHoldWith(kitHolds(t))),
       run(t, { checkpoint }) {
         const st = slot(t)
         unblockKit(st)
@@ -123,6 +127,7 @@ function makeJobs({ ioFor, marketFor = () => null, state, save = () => {}, log =
       pending: (t) => { const s = state[t.id]; return !!s && (!!s.pending || (s.proceeds || 0) > 0 || ((s.goods && s.goods.n) || 0) > 0 || (s.carry || []).some(c => c.n > 0)) },
       blocked: finished(['stocked']),
       busy: () => busy('supply'),
+      interrupted: () => giveBack(ownsTradeHold),
       run(t, { checkpoint }) {
         const market = marketFor('supply', checkpoint)
         if (!market) return { status: 'not-configured', why: 'villager trading is not loaded on this bot' }

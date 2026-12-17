@@ -276,17 +276,20 @@ test('interrupt handoff: a process stopped mid-replacement releases its claim at
   s.clock.at = T
   assert.deepStrictEqual(s.plan.claims(), [], 'the interrupted claim is released at once')
   assert.match(s.plan.snapshot().claims.find(c => c.by === 'ozo' && c.target.startsWith('kits:') && c.state === 'released').why, /interrupted/)
-  assert.deepStrictEqual(s.book.active('ozo').map(h => h.state).sort(), ['carried', 'carried', 'held', 'held'])
+  // the reservations ozo made for the target and never took go back with the claim (they would block smeo's stock until ozo restarts);
+  // what it carries stays booked as carried
+  assert.deepStrictEqual(s.book.active('ozo').map(h => h.state).sort(), ['carried', 'carried'])
+  assert.strictEqual(s.book.holds().filter(h => h.by === 'ozo' && h.why === 'interrupted').length, 2, 'its untaken reservations released with the claim')
 
-  // smeo at once (same minute): its reservations go around what ozo carries and still holds
+  // smeo at once (same minute): its reservations go around what ozo carries
   const now = await runWorker(s, { by: 'smeo', now: T })
   assert.deepStrictEqual(now.results.map(r => [r.job, r.status, r.after]), [['kits', 'ready', KIT_LEVEL]])
   for (const h of s.book.holds().filter(x => x.by === 'smeo')) assert.ok(h.state === 'closed' && h.why === 'delivered', JSON.stringify(h))
 
-  // ozo resumes: releases what it still holds and hands its cargo back
+  // ozo resumes: hands its cargo back (nothing is left held to release)
   const back = await runWorker(s, { by: 'ozo', now: T + MINUTE })
   assert.deepStrictEqual(back.results.map(r => [r.job, r.status]), [['kits', 'stocked']])
   s.clock.at = T + MINUTE
-  assert.deepStrictEqual(s.book.holds().filter(h => h.by === 'ozo' && h.why === 'restart').length, 2, 'its untaken reservations released on restart')
+  assert.deepStrictEqual(s.book.holds().filter(h => h.by === 'ozo' && h.why === 'restart').length, 0, 'nothing was left held for the restart to release')
   replaced(s)
 })

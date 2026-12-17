@@ -56,7 +56,13 @@ async function work(io, plan, by, t, job, claim, before, cycles, log) {
     log(`${t.id}: ${r.status}, chest ${before} -> ${after === null ? '?' : after}${cool ? `; paused: ${coolWhy}` : ''}`)
     return { target: t.id, job: t.job, status: r.status, why: r.why, before, after, gain, cooled: cool, revoked }
   } catch (e) {
-    if (e && e.name === 'AbortError') plan.release(by, 'interrupted', c => c.id === claim.id)
+    if (e && e.name === 'AbortError') {
+      // the claim goes back at once, so the other bot can take the target over; so do the warehouse reservations this bot made for it and
+      // never took. Kept, they would stand between the other bot and that stock until this bot restarts or they expire (10 minutes): on tight
+      // stock its batch comes back short and the target is paused for every bot. What this bot carries stays booked as carried.
+      plan.release(by, 'interrupted', c => c.id === claim.id)
+      if (job.interrupted) { try { const n = job.interrupted(t); if (n) log(`${t.id}: interrupted; gave back ${n} reservation(s) I had not taken`) } catch (err) { log(`${t.id}: could not give back my reservations: ${err.message}`) } }
+    }
     throw e
   }
 }
