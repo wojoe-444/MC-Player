@@ -388,14 +388,44 @@ module.exports = function makeSkills({ bot, api, log }) {
   // the pathfinder's own digging picks its tool here too
   try { if (bot.pathfinder && !bot.pathfinder._minTier) { bot.pathfinder._minTier = true; bot.pathfinder.bestHarvestTool = (b) => { try { return S.toolFor(b).best } catch { return null } } } } catch {}
   const needsOreTool = b => b.harvestTools && ORE_RE.test(b.name)
+  // the held item drops this block (a block with no harvest list drops for anything, the bare hand included)
+  const handHarvests = (b) => !b.harvestTools || (bot.heldItem?.type != null && !!b.harvestTools[bot.heldItem.type])
+  S.handHarvests = handHarvests
   S.equipFor = async (block) => {
     const { best, bt, hand } = S.toolFor(block)
     if (block.harvestTools && !best) return false
     if (best && bt < hand) {
-      if (bot.heldItem?.type !== best.type) await bot.equip(best, 'hand', needsOreTool(block) ? S.ctx : null).catch(() => {})
+      // An equip can fail silently, or another routine (a torch or ladder placement, the scaffold block of a climb) can take the hand
+      // while it is in flight. The pickaxe was in the bag and stone, sandstone and coal ore were dug with a torch, planks or a ladder in
+      // hand (cannot_harvest, live flags 2026-12-01/02). One more equip; a block that needs a tool is refused if the hand still lacks it.
+      for (let i = 0; i < 2 && bot.heldItem?.type !== best.type; i++) await bot.equip(best, 'hand', needsOreTool(block) ? S.ctx : null).catch(() => {})
+      if (!handHarvests(block)) return false
     } else if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
     return true
   }
+  // Every dig, whoever starts it (the pathfinder's dig mode, nav's escalation, the mining and build engines, the safety reflexes), first
+  // holds a tool that drops the block when the bag has one. The pathfinder equips with .catch(() => {}) and digs whatever is in hand,
+  // and nav equips only when its tool choice differs from the hand. This never refuses a dig (an escape dig by hand still runs: the
+  // refusal for harvesting is S.equipFor's and the mining engine's); it only puts the right tool in hand. Installed once per bot, so
+  // a hot reload replaces the guard and keeps the original dig.
+  try {
+    if (typeof bot.dig === 'function') {
+      // (a dig set after the last guard, by a test or another plugin, is the one wrapped now)
+      if (!bot.dig._harvestGuard) bot._digUnguarded = bot.dig
+      const rawDig = bot._digUnguarded
+      const guardedDig = async function (block, ...rest) {
+        try {
+          if (block && block.harvestTools && !handHarvests(block)) {
+            const best = S.toolFor(block).best
+            for (let i = 0; i < 2 && best && !handHarvests(block); i++) await bot.equip(best, 'hand').catch(() => {})
+          }
+        } catch { /* the dig goes ahead as it would have */ }
+        return rawDig.call(bot, block, ...rest)
+      }
+      guardedDig._harvestGuard = true
+      bot.dig = guardedDig
+    }
+  } catch {}
   const reachOk = (b) => S.eye().distanceTo(v(b.position.x + 0.5, b.position.y + 0.5, b.position.z + 0.5)) <= 4.6
 
   S.inReach = reachOk
@@ -444,10 +474,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (!S.canSee(b) || S.inProjectField?.()) return false
     if (beforeDig && !beforeDig()) return false
     owner?.checkpoint()
-    // Equip can fail silently or the hand can change during lookAt. Any harvesting alternative is safe.
-    if (checkHand) {
-      const type = bot.heldItem?.type
-      if (type == null || !b.harvestTools?.[type]) return false
+    // Equip can fail silently or the hand can change during lookAt. Any harvesting alternative is safe. Not only ores: stone, sandstone
+    // and cobblestone were dug with a torch, planks or a ladder in hand while a pickaxe was in the bag (cannot_harvest, no drop). The
+    // tool goes back in hand once; still wrong, the dig is refused rather than spent for nothing.
+    if (b.harvestTools && !handHarvests(b)) {
+      if (checkHand) return false
+      if (!(await S.equipFor(b)) || !handHarvests(b)) return false
     }
     let timer = setTimeout(() => { try { bot.stopDigging() } catch {} }, 25000)
     try { await bot.dig(b, true); S.stats.dug++ } catch (e) { return false } finally { clearTimeout(timer) }

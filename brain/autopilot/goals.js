@@ -81,11 +81,22 @@ module.exports = function makeGoals(S, M, api, log) {
   }
 
   // ---------- helpers ----------
+  // the spot where the way up failed and one plain walk from there went nowhere: explore leaves it alone for a while (see explore())
+  const STUCK_BELOW_MS = 3 * 60000
+  const stuckBelow = () => {
+    const s = G.exploreStuck, p = bot.entity && bot.entity.position
+    return !!(s && p && Date.now() - s.at < STUCK_BELOW_MS && Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z) < 3 && !S.skyVisible())
+  }
+  G.exploreStuckBelow = stuckBelow
   async function explore(hop = 32, { walkOnly = false } = {}) {
     walkOnly ||= inField()
+    let below = false                                   // still underground after the way up failed: one plain local walk, not eight
     // never explore from underground: caves are where it drowned and suffocated; get to the sky first
     if (!S.skyVisible() && bot.entity.position.y < 64) {
       if (walkOnly) return false
+      // the way up and the walk from here both failed moments ago at this very spot: neither is repeated yet (a short wait, a clean fail,
+      // so the picker turns to a step that can work down here: eat, recover, the mine)
+      if (stuckBelow()) { G.stepWhy = `still underground at ${S.flo ? S.flo(bot.entity.position) : bot.entity.position} with no way up and no walk from here; not retried for ${Math.round(STUCK_BELOW_MS / 60000)} min`; await S.wait(3000); return false }
       const from = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z }
       const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore: surfaced first ' + JSON.stringify(up))
       // a climb that reached the sky, or moved the bot, returns as before. One that left the bot underground where it stood walks on from here:
@@ -93,13 +104,18 @@ module.exports = function makeGoals(S, M, api, log) {
       // every pass a no-op (the idle stall: 7 times in the journals in #391, and 'stuck' at y34 in the 04:00 journal, about 47 ms per pass)
       const now = bot.entity.position
       if (S.skyVisible() || Math.hypot(now.x - from.x, now.y - from.y, now.z - from.z) >= 0.8) return true
+      // ...but only one walk, a plain one. The eight surface headings, each an escalating go-to of up to 160 s, from a cave with a roof
+      // overhead made 'explore idle 1322s' (OzoGo444 at 985,34,2557 with 5 HP, 7 'standing still for 120s' flags), and the escalation
+      // digs through the rock toward a surface point (no digging unless it is an agreed job)
+      below = true
     }
     if (S.nightHold) { await S.wait(1500); return false }      // watchdog night guard: no outdoor wandering in the dark (4 deaths)
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
     if (!inField() && bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
     // walk to a new area along a rotating heading, avoiding oceans by trying other headings when the path fails
     let why = 'no path'
-    for (let i = 0; i < 8; i++) {
+    const tries = below ? 1 : 8
+    for (let i = 0; i < tries; i++) {
       S.check()
       const ang = (st.heading % 8) * Math.PI / 4
       const p = bot.entity.position
@@ -114,7 +130,7 @@ module.exports = function makeGoals(S, M, api, log) {
         tx = Math.floor(BX + Math.cos(a2) * r2); tz = Math.floor(BZ + Math.sin(a2) * r2)
       }
       const x0 = bot.entity.position.x, z0 = bot.entity.position.z
-      const r = await S.goto(new goals.GoalXZ(tx, tz), { dig: false, escalate: !walkOnly, ms: 40000 })
+      const r = await S.goto(new goals.GoalXZ(tx, tz), { dig: false, escalate: !walkOnly && !below, ms: 40000 })
       // near the target counts only when the walk moved the bot: a leash target lies 15-55 blocks from the zone centre, so it can be within 19 blocks
       // of a bot that never left its spot, and that walk passed as explored, so the stone hand-over was picked again in place (work order step-stone)
       const moved = Math.hypot(bot.entity.position.x - x0, bot.entity.position.z - z0)
@@ -123,7 +139,13 @@ module.exports = function makeGoals(S, M, api, log) {
       st.heading = (st.heading + 1 + Math.floor(Math.random() * 3)) % 8
     }
     G.save()
-    G.stepWhy = `no heading walked in 8 tries, last: ${why}`      // the journal's result line says why the run walked nowhere
+    if (below && !S.skyVisible()) {
+      const p = bot.entity.position
+      G.exploreStuck = { at: Date.now(), x: p.x, y: p.y, z: p.z }
+      G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock`
+      return false
+    }
+    G.stepWhy = `no heading walked in ${tries} tries, last: ${why}`      // the journal's result line says why the run walked nowhere
     return false
   }
   G.explore = explore
@@ -463,7 +485,8 @@ module.exports = function makeGoals(S, M, api, log) {
       // the run reports its outcome as the routine steps do (the journal's result line): ok when a walk arrived, fail (with its reason) when none did
       const t0 = Date.now(); let out = 'error'
       try { out = (await explore()) ? 'ok' : 'fail' } catch (e) { out = S.isAbort(e) ? 'aborted' : 'error'; throw e } finally { stepEnd('explore', out, t0) }
-      if (!S.skyVisible()) { const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore ended underground: surfaced ' + up) }
+      // (not when explore has just found no way up and no walk from this spot: the same climb again right away is the same failure)
+      if (!S.skyVisible() && !stuckBelow()) { const up = await (M.goSurface ? M.goSurface() : M.surface()); note('explore ended underground: surfaced ' + up) }
       return
     }
     G.lastStep = s.id

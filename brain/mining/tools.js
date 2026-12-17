@@ -1,7 +1,8 @@
 // Pickaxe handling: which tool may break which block, equipping it, and what to ask the crafting module for when the tools run low.
 const { pickTier, craftFor, TIER_NAME, cfg } = require('./ores')
 
-const SHOVEL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mud|clay|gravel|sand|red_sand|snow_block)$/
+// (snow: the thin layer on the ground drops a snowball only to a shovel, like the block)
+const SHOVEL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mud|clay|gravel|sand|red_sand|snow_block|snow)$/
 const EMPTY_ARR = Object.freeze([])
 const EMPTY_OBJ = Object.freeze({})
 
@@ -58,6 +59,8 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
     return false
   }
   const isOre = (b) => b.name.endsWith('_ore')
+  // a block with a harvest list drops only for the tools on it (the registry's own list: obsidian needs diamond, snow a shovel)
+  const drops = (it, b) => !b.harvestTools || !!b.harvestTools[it.type]
 
   // The tool to break `b` with. Ores: the fastest pickaxe that can harvest them. Filler: a shovel for dirt and sand, else the cheapest
   // pickaxe with durability left, so the good one lasts for the ore.
@@ -66,7 +69,7 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
     if (SHOVEL.test(b.name)) {
       for (let i = 0; i < items.length; i++) {
         const it = items[i]
-        if (it.name.endsWith('_shovel') && durLeft(it) >= 3) return it
+        if (it.name.endsWith('_shovel') && durLeft(it) >= 3 && drops(it, b)) return it
       }
     }
     if (isOre(b)) {
@@ -75,7 +78,7 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
       for (let i = 0; i < items.length; i++) {
         const it = items[i]
         if (!it.name.endsWith('_pickaxe')) continue
-        if (durLeft(it) < 3) continue
+        if (durLeft(it) < 3 || !drops(it, b)) continue
         const tier = pickTier(it.name)
         if (tier < req || tier > lowest) continue
         let t = 0
@@ -91,7 +94,7 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
       const it = items[i]
       if (!it.name.endsWith('_pickaxe')) continue
       const left = durLeft(it)
-      if (left < 3) continue
+      if (left < 3 || !drops(it, b)) continue
       const tier = pickTier(it.name)
       if (left > keep && (tier < bestKeepTier || (tier === bestKeepTier && left > bestKeepLeft))) {
         bestKeep = it; bestKeepTier = tier; bestKeepLeft = left
@@ -101,11 +104,17 @@ module.exports = function makeTools({ bot, limits, log = () => {} }) {
     return bestKeep || bestAny
   }
 
+  // The chosen tool in hand, checked: an equip that did not take (another routine put a torch or a ladder in hand while it was in
+  // flight) left stone, sandstone and coal ore dug with that item for no drop (cannot_harvest with a pickaxe in the bag). One more try,
+  // then false (the engine's 'no-tool': the block is left, not dug for nothing). No pickaxe at all is false too (choose finds none).
+  const holding = (it) => !!bot.heldItem && bot.heldItem.type === it.type && bot.heldItem.name === it.name
   async function equipFor(b) {
     const it = choose(b)
     if (!it) return false
-    if (!bot.heldItem || bot.heldItem.type !== it.type || bot.heldItem.name !== it.name) await bot.equip(it, 'hand')
-    return true
+    for (let i = 0; i < 2 && !holding(it); i++) {
+      try { await bot.equip(it, 'hand') } catch (e) { if (i) throw e }
+    }
+    return holding(it)
   }
 
   // What is missing for mining `ore`? null = fine, else { item, why }.

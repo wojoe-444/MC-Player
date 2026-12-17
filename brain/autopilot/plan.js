@@ -2260,12 +2260,33 @@ module.exports = function plan(G, S, M, api, log) {
   const wet = (x0, z0, x1, z1) => { let w = 0; const n = Math.min(16, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 4)); for (let i = 1; i < n; i++) { const x = Math.floor(x0 + (x1 - x0) * i / n), z = Math.floor(z0 + (z1 - z0) * i / n); for (let y = 80; y > 50; y -= 2) { const b = S.block(v(x, y, z)); if (!b) break; if (b.name === 'water') { w++; break } if (b.boundingBox === 'block') break } } return w }
   // the nearest remembered animal (seen in the last 30 min) on this side of the water. need() and run() both use it: a step that is due must have a
   // dry animal to walk to, or the picker keeps choosing it to fail (the journal: fails in 10-50 ms with no move, a goal switch each time)
-  const dryAnimal = (from) => (st.animalSeen || []).filter(x => Date.now() - x[4] < 30 * 60000).sort((p, q) => S.dist(v(p[0], p[1], p[2])) - S.dist(v(q[0], q[1], q[2]))).find(x => wet(from.x, from.z, x[0], x[2]) <= 3)
+  // Underground (no sky, well below home), a sighting more than a few blocks above the bot is a surface animal: no walk with dig off reaches
+  // it, and the escalating go-to digs toward it through the rock. Smeo444 at 1096,34,2503: 17 noPath in 5 min, one remembered surface animal
+  // after another (up to 30 of them), each walk failing and each run dropping only the one it tried. Those sightings wait in memory until
+  // the bot is back up (other steps take it up: the surface steps, goSurface); a cave animal at the bot's own level is still hunted.
+  const buried = (from) => !S.skyVisible() && from.y < (st.home ? st.home[1] - 8 : 56)
+  // a spot whose walk found no path is left for 20 minutes: the sighting timer re-adds the animals still in view every 10 s, so forgetting
+  // the sightings alone had the next run walk at the same herd as soon as the step cooled down
+  const HUNT_NOPATH_MS = 20 * 60000
+  const noPathAt = (x) => (st.huntNoPath || []).some(q => Date.now() - q[2] < HUNT_NOPATH_MS && Math.hypot(x[0] - q[0], x[2] - q[1]) <= 12)
+  const reachable = (from, x) => (!buried(from) || x[1] - from.y <= 6) && !noPathAt(x)
+  const dryAnimal = (from) => (st.animalSeen || []).filter(x => Date.now() - x[4] < 30 * 60000 && reachable(from, x)).sort((p, q) => S.dist(v(p[0], p[1], p[2])) - S.dist(v(q[0], q[1], q[2]))).find(x => wet(from.x, from.z, x[0], x[2]) <= 3)
   steps.push({ id: 'hunt-memory', budget: 240000, need: () => daylightLeft() > 3000 && bot.health > 8 && S.foodPoints() < 12 && !!bot.entity && !!dryAnimal(bot.entity.position), cool: 120000, run: async () => {
     const me0 = bot.entity.position
     const a = dryAnimal(me0)
     if (!a) return false
     const r = await S.goto(new goals.GoalNear(a[0], a[1], a[2], 4), { dig: false, ms: 150000 })
+    // no path to the sighting: the herd around it (sightings within 12 blocks) is behind the same water, cliff or rock, so it is forgotten
+    // together. Dropping one sighting per failed walk made the next run walk at its neighbour and fail the same way (14 noPath in 5 min,
+    // OzoGo444 at 1085,80,2362, 2026-12-01)
+    if (!(r && r.ok)) {
+      const before = (st.animalSeen || []).length
+      st.animalSeen = (st.animalSeen || []).filter(x => x !== a && Math.hypot(x[0] - a[0], x[2] - a[2]) > 12)
+      st.huntNoPath = (st.huntNoPath || []).filter(q => Date.now() - q[2] < HUNT_NOPATH_MS).concat([[a[0], a[2], Date.now()]]).slice(-12)
+      note(`hunt-memory: no path to the ${a[3]} seen at ${a[0]},${a[1]},${a[2]} (${r && (r.err || r.why) || 'stopped'}); forgot ${before - st.animalSeen.length} sighting(s) there`)
+      G.save()
+      return false
+    }
     let n = 0
     // not only the ones in view: after a long walk they are usually behind a hill; S.kill walks up to them
     const me1 = bot.entity.position
