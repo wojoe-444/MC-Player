@@ -22,6 +22,7 @@ const B = require('./blocks')
 const { dimOf } = require('./waypoints')
 const { interrupted } = require('./route')
 const { Reach, PROTECTED, SCAFFOLD } = require('./reach')
+const { CorridorYield } = require('./yield')
 
 const TICK_MS = 50
 const BAD_STAND = /lava|fire|cactus|magma|campfire|powder_snow|berry|cobweb|portal|sculk|pointed_dripstone|tripwire|water/
@@ -37,7 +38,7 @@ class Navigator extends EventEmitter {
     this.persist = persist
     this.saved = saved
     this.los = los                 // { canSee(block) -> bool, ensure({ target, ctx, label }) -> Promise<bool> } from brain/los.js via the api; null = no check
-    this.cfg = { maxFall: 3, quietGoals: true, silenceHere: true, netherGuard: true, netherLocalMax: 8, replans: 3, minProgress: 1.5, rescanTicks: 200, escalate: true, doors: {}, stuck: {}, reach: {}, ...config }
+    this.cfg = { maxFall: 3, quietGoals: true, silenceHere: true, netherGuard: true, netherLocalMax: 8, replans: 3, minProgress: 1.5, rescanTicks: 200, escalate: true, doors: {}, stuck: {}, reach: {}, yield: {}, ...config }
     this.t = 0
     this.pen = new Penalties()
     this.mvHandle = null
@@ -54,6 +55,8 @@ class Navigator extends EventEmitter {
     // hand-driven ladder climbing and completion (brain/nav/ladders.js); the plain walk is what it uses to get to the foot of the ladder
     this.ladders = new LadderWork({ bot, goals, log })
     this.ladderOwner = null
+    // two players head-on in a 1-wide passage (brain/nav/yield.js): one steps into a pocket, the other waits, both go on; config.yield = false turns it off
+    this.yieldGate = new CorridorYield({ bot, log: (m) => this.log(m), config: this.cfg.yield })
     this._onTick = () => this.tick()
     this._onGoalUpdated = goal => this.onGoalUpdated(goal)
   }
@@ -198,11 +201,12 @@ class Navigator extends EventEmitter {
     // someone replaced the Movements object (e.g. a restart of join.js's setupMovement): configure the new one too
     if (this.t % 40 === 0 && this.bot.pathfinder.movements !== this.mv) { this.log('movements replaced; re-applying nav config'); this.applyMovements() }
     const c = this.current
-    if (!c) return
+    if (!c) { this.yieldGate.tick(null, null); return }
     if (this.t % this.cfg.rescanTicks === 0) this.rescanDoors()
     if (c.isAborted && c.isAborted()) return this.finish(c, { ok: false, err: 'aborted' })
     if (this.t - c.startTick > c.maxTicks) return this.finish(c, { ok: false, err: 'timeout' })
     if (this.guard.escaping) return                                            // climbing out of lava has priority over everything
+    if (this.yieldGate.tick(c, this.yieldIo(c))) return                        // letting another player by in a 1-wide passage (or waiting for it)
     // The pathfinder followed a partial path to its end and now idles because the goal was not in reach: plan again from here.
     if (c.awaitingReplan && !this.bot.pathfinder.isMoving() && !this.stuck.maneuvering) {
       const h = c.goal.heuristic ? c.goal.heuristic(this.bot.entity.position.floored()) : 0
@@ -213,6 +217,29 @@ class Navigator extends EventEmitter {
   }
 
   setGoal(c) { this.bot.pathfinder.setGoal(c.goal, c.dynamic) }
+
+  // what brain/nav/yield.js may do to the go-to in flight: stop walking, walk to a pocket, go on, give up (never dig, place or teleport)
+  yieldIo(c) {
+    const io = c.yieldIo || (c.yieldIo = {
+      pause: () => {
+        const gate = this.yieldGate
+        gate.pausing = true
+        try { this.bot.pathfinder.setGoal(null) } finally { gate.pausing = false }
+        this.bot.clearControlStates()
+      },
+      walkTo: (x, y, z) => {
+        const g = new this.goals.GoalBlock(x, y, z)
+        this.yieldGate.pocketGoal = g                                         // before setGoal: onGoalUpdated lets it through
+        this.bot.pathfinder.setGoal(g)
+        return g
+      },
+      resume: () => { c.awaitingReplan = false; this.stuck.reset(); if (!c.done) this.setGoal(c) },
+      fail: (err) => this.finish(c, { ok: false, err })
+    })
+    io.path = this.stuck.livePath
+    io.maneuvering = this.stuck.maneuvering
+    return io
+  }
 
   // Ownership spans safehand, travel legs and the deferred result.
   retire(reason, clearControls = true) {
@@ -228,6 +255,7 @@ class Navigator extends EventEmitter {
   // dig movements here so delayed cleanup cannot reset the successor's keys.
   onGoalUpdated(goal) {
     if (goal && goal === this.current?.goal) return this.rescanDoors() // install, replan or stuck resume
+    if (goal ? this.yieldGate.owns(goal) : this.yieldGate.pausing) return  // the corridor yield's own walk to a pocket, or its pause
     if (!goal && (this.reach.internalSet || this.stuck.pausing)) return
     if (!goal && this.guard.pausing && !['manual', 'placing'].includes(this.reach.phase)) return
     this.retire(goal ? 'replaced' : 'goal changed', false)
@@ -358,6 +386,7 @@ class Navigator extends EventEmitter {
         this.setGoal(c)                                    // the pathfinder dropped the goal when it announced it; set it again and carry on
       }
       c.onPath = (r) => {
+        if (this.yieldGate.active) return                                    // the walk to a pocket, not this goal's path
         if (r.status === 'noPath' || r.status === 'timeout') {
           if (!r.path.length) return this.finish(c, { ok: false, err: r.status === 'timeout' ? 'path search timed out' : 'no path' })
           // a goal up a ladder that does not reach it: do not ride the partial path up to the end of the rungs (and into whatever is there), hand over now
@@ -365,7 +394,8 @@ class Navigator extends EventEmitter {
           c.awaitingReplan = true                                              // follow the part we do have, then try again from there
         } else if (r.status === 'success') c.awaitingReplan = false
       }
-      c.onStuck = () => this.finish(c, { ok: false, err: 'stuck' })
+      // a player's body in the way is not something to dig round (reach.js does not retry 'blocked by player')
+      c.onStuck = () => this.finish(c, { ok: false, err: this.yieldGate.playerAhead(this.stuck.livePath) ? 'blocked by player' : 'stuck' })
       c.onLoop = () => this.finish(c, { ok: false, err: 'ladder-loop' })
       this.stuck.on('ladder-loop', c.onLoop)
       bot.on('goal_reached', c.onReached)
@@ -402,6 +432,12 @@ class Navigator extends EventEmitter {
     if (c.onLoop) this.stuck.removeListener('ladder-loop', c.onLoop)
     if (this.current === c) this.current = null
     c.offPickup?.()
+    if (this.yieldGate.ep?.c === c) {
+      const pocket = this.yieldGate.pocketGoal
+      this.yieldGate.end()
+      if (pocket && this.stuck.action?.goal === pocket) this.stuck.reset()
+      if (pocket && bot.pathfinder.goal === pocket && !this.guard.escaping) { this.reach.internal(() => bot.pathfinder.setGoal(null)); bot.clearControlStates() }
+    }
     if (this.stuck.action?.goal === c.goal) {
       this.stuck.reset()
       if (!bot.pathfinder.goal && !this.guard.escaping) bot.clearControlStates()
@@ -559,6 +595,7 @@ class Navigator extends EventEmitter {
       ladderDescentTicks: this.descent ? this.descent.ticks : 0,
       farmland: { jumpsHeld: this.farmland ? this.farmland.stats.held : 0, dropsPriced: this.mvHandle && this.mvHandle.stats ? this.mvHandle.stats.farmlandDropsPriced : 0 },
       penalties: this.pen.size,
+      yield: this.yieldGate.status(),
       reach: this.reach.status()
     }
   }
