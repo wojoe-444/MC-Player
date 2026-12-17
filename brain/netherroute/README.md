@@ -37,6 +37,9 @@ Steps next to and into a portal, and every move in the Nether, are short straigh
 for lava, holes and walls). The lava-in-hand guard runs before every step. Chests use the iron farm's io: reach, line of sight, the work zone,
 private chests refused.
 
+A stop ("supply stop", or the scheduler) while the bot waits inside a portal for the game to send it through first steps back out to the cell it
+stood on: a stop is never a crossing, and a player left standing in a portal is sent through a few seconds later on its own.
+
 ## Accounting
 
 A unit is **earned** only when every step of its way was seen: the source chest lost it while the bag gained it in the Nether, both crossings
@@ -76,6 +79,30 @@ not a registry status and not certification.
   `S.fetch` and `S.store` skills (contract-checked), through two trips, a cancel inside a fetch in the Nether and `supply home`. It loads through
   `brain/index.js` ahead of the legacy portal commands. Disabling the return-crossing credit rule, the one-way reconcile, the arrival check, the
   fetch booking on a stop, the vitals check, the start landing check or the source verification each fails a test.
+- **Real-physics evidence** (`test/nether-and-endprep-physics.test.js`, offline, serial, virtual time): the chat module and its scheduler task on
+  the real mineflayer-pathfinder, prismarine-physics, the real Navigator at its production default (`escalate: true`), the real body skills
+  (S.goto, S.fetch, S.store, S.canSee) and the real nav SegmentWalker, in one block map with both dimensions as far-apart regions. A modelled
+  server portal sends a player who stood 80 ticks in a portal cell to the linked cell, with a 10 tick cooldown after arrival. Chests refuse
+  (and hang) beyond 4.5 blocks or without a clear ray; every dig, place and walk option is recorded; every tick moves under 0.35 blocks except
+  one pathfinder recentring per walk and one portal transfer per entry. Proven there: two round trips fill a 96 quartz order (852 ticks,
+  50.8 blocks walked, 4 transfers, own quartz and old stock untouched); lava beside the Nether landing and an open chasm into lava under it
+  are refused on arrival and left through the same portal without standing on the landing, touching lava or falling; lava beside the
+  overworld landing stops the route before the portal; a player's wall between the bot and the portal is not dug through (a mutant without
+  `escalate: false` in io.js digs it); a store chest walled off while the bot carries cargo keeps the trip open with the cargo in the bag, and
+  `supply home` stores and credits it once reopened; a stop in the Nether mid-fetch is recovered and credited by `supply home`; a stop
+  inside the portal steps back out.
+- **Bugs the real-physics lab found** (each fix reverted alone fails its scenario):
+  1. The straight step into a portal used the stock SegmentWalker, which counts a `nether_portal` block as a hazard: it stopped one block
+     short, so every crossing ended `portal-dead` and blocked the route. The module test had replaced the walk with a teleport. io.js now
+     uses a walker that lets exactly the aimed-at portal cell through (portal feet, open head, solid non-hazard floor); every other live check
+     is the walker's own.
+  2. `supply stop` while the bot stood in the portal waiting to be sent ended the task but left the bot in the portal; the game sent it
+     into the Nether alone. It now steps back out first.
+  3. A `supply home` that only stored cargo said "Supply delivered: ." (an empty reason).
+- **Not proven by the lab** (model limits): chunk loading after a dimension change (all cells are loaded at once), the client's respawn and
+  position packets, the real portal search and arrival cell, ghasts, piglins, hostile mobs, fall damage, hunger, lava flowing and fire
+  spreading. The step out of a portal goes to the first safe cell (radius 1 checked), which can be the side of the hazard that caused the
+  retreat (2.9 blocks from lava, at the edge of the chasm in the lab): safe by the radius-1 rule, not the safest side.
 - **Remaining certification**: never run on a server. Real portals (walking in, the dimension change, chunk loading, the portal cooldown), real
-  `SegmentWalker` steps onto each landing, two played round trips with every chest read at both ends, a played stop and `supply home`, and a bounded
+  `SegmentWalker` steps onto each landing on a server (offline physics only so far), two played round trips with every chest read at both ends, a played stop and `supply home`, and a bounded
   run on Nether stock that was observed rather than supplied.

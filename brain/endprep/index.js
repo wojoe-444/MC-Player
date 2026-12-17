@@ -257,7 +257,17 @@ module.exports = function register(api) {
           st.active = false; st.task = null; if (st.run.kit) st.run.kit.prov = null; save()
           try { scheduler.cancel('endprep', 'cancelled') } catch {}
           const released = releaseHeld('cancelled')
-          return say(`End prep stopped${released ? `, ${released} reservations released` : ''}.`)
+          // a stop in the middle of packing leaves warehouse cargo in the bag (its holds stay "carried"): say so, it is not the bot's own
+          // (on real physics the stop said only "End prep stopped" while the bag held a bow, a bucket, a pickaxe and 8 pearls)
+          const carried = {}
+          let open = []
+          try { open = book.active(by()).filter(hold => hold.state === 'carried' && ownsEndHold(hold)) } catch {}
+          for (const hold of open) {
+            const left = (hold.taken || 0) - (hold.delivered || 0) - (hold.returned || 0) - (hold.lost || 0)
+            if (left > 0) carried[hold.item] = (carried[hold.item] || 0) + left
+          }
+          const cargo = Object.entries(carried).map(([item, count]) => `${count} ${item}`).join(', ')
+          return say(`End prep stopped${released ? `, ${released} reservations released` : ''}.${cargo ? ` I carry ${cargo} from the warehouse: it goes into the kit or back at the next "end stage".` : ''}`)
         }
         if (RETRYRE.test(text)) { unblock(kitState()); save(); return say('End kit unblocked. Say "end stage" to pack it again.') }
       } })

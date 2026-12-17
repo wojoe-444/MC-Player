@@ -63,6 +63,25 @@ the kit sized to the current route (a route that now sees more empty frames make
   walled-off portal is no access and nothing is dug. The live throw io follows simulated eye entities and picks up the dropped eye. The
   code has no attack, dig, place, block-use or portal-use call. Breaking the line-of-sight check, the hold prefix, the unseen-frame rule,
   the route expiry, the return leg or the uncertainty each fails a test.
+- **Real-physics evidence** (`test/nether-and-endprep-physics.test.js`, offline, serial, virtual time): `end prepare`, `end route`,
+  `end stage` and `end stop` through the chat module and its scheduler task on the real mineflayer-pathfinder, prismarine-physics, the real
+  Navigator at its production default (`escalate: true`), the real body skills and the real warehouse module and book, in a chamber of two
+  warehouse bays (a doorway, a pillar), a 1-wide corridor, the pickup room, a second 1-wide corridor and a portal room with 12 frames over a
+  lava pool. Chests refuse (and hang) beyond 4.5 blocks or without a clear ray; every frame read is re-checked with the lab's shape raycast;
+  every dig, place and walk option is recorded. Proven there: the route is verified and the preset kit (with 10 eyes for 8 empty frames) is
+  staged from both bays above the reserve, the bot's own bread and 3 eyes untouched, every `end:` hold delivered (517 ticks, 84 blocks
+  walked, 7 walks), no lava touched, a frame buried behind a pillar never read; a walled-off portal room is `no-access` with nothing dug and
+  the bot back at the pickup chest (a mutant without `escalate: false` tunnels into the room); a wall that goes up behind the bot is
+  `one-way`, says where it stopped and stages nothing; a corridor closed while the bot carries kit items sends every item back to its own
+  chest with no hold left open, and the kit is staged once it reopens; a warehouse short of pearls and eyes above its reserve gives an
+  honest short kit, keeps the reserve and the bot's own eyes, and blocks after two packings that deliver nothing; a stop while carrying
+  reports the cargo and the next `end stage` settles it.
+- **Bug the real-physics lab found** (the fix reverted alone fails its scenario): `end stop` in the middle of packing said only "End prep
+  stopped, N reservations released" while the bag held warehouse cargo the shared book still marks `carried`. It now names that cargo
+  (read from the book) and says it goes into the kit or back at the next `end stage`. A stop during the very withdrawal (a few ticks) is
+  not in the book yet and is not named; the book records it when the window closes and the next packing settles it.
+- **Not proven by the lab** (model limits): eye throws (locate), walks over 96 blocks (nav/route travel), chunk loading, darkness,
+  silverfish, mobs, fall damage and the stronghold's real corridors.
 - **Remaining certification**: never run on a server. Needs a played run: eyes thrown in a real world with a real stronghold (the 1 degree
   bearing error and the 6 block "came down" threshold are unmeasured), a real long walk with chunk loading, mobs and night, frames read
   in a real portal room (silverfish, darkness and the stronghold's corridors are untested), a kit staged from observed, unsupplied stock,

@@ -38,7 +38,8 @@ module.exports = function register(api) {
     const earned = listOf(earnedNow)
     if (result.status === 'filled') return `Supply order filled${earned ? `: ${earned} earned this run` : ''}, every unit seen leaving the Nether chest and arriving in the store.`
     const blocked = st.run.blocked ? ' Say "supply ok" once you have checked the route.' : ''
-    return `Supply ${result.status}: ${result.why}.${earned ? ` Earned this run: ${earned}.` : ''}${blocked}${openTripNote()}`
+    // a "supply home" trip that only stored cargo has no reason to give: it said "Supply delivered: ." on real physics
+    return `Supply ${result.status}${result.why ? `: ${result.why}` : ''}.${earned ? ` Earned this run: ${earned}.` : ''}${blocked}${openTripNote()}`
   }
   async function run(ctx) {
     const skills = bot._ap && bot._ap.S
