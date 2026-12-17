@@ -159,4 +159,4 @@ function openPlan(file, { now = Date.now, ttl = CLAIM_TTL, coolMs = COOL_MS, wai
   }
 }
 
-module.exports = { openPlan, targetId, checkTarget, CLAIM_TTL, COOL_MS, key, isPos }
+module.exports = { openPlan, targetId, checkTarget, CLAIM_TTL, COOL_MS, KEEP_CLOSED, key, isPos }
