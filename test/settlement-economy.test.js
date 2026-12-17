@@ -49,7 +49,7 @@ const abortError = (why) => { const error = new Error(`aborted: ${why}`); error.
 // a copy of a production module with one line changed: the mutation checks below prove the census and the guards catch a weakened rule
 function mutant(rel, from, to) {
   const file = require.resolve(rel)
-  const source = fs.readFileSync(file, 'utf8')
+  const source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
   assert.ok(source.includes(from), `the mutation target is still in ${rel}: ${from}`)
   const copy = new Module(file, module)
   copy.filename = file
