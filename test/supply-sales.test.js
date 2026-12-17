@@ -212,6 +212,53 @@ test('a crash inside the farmer\'s trade window: the saved pending sale is booke
   assert.deepStrictEqual(bot.bag, { carrot: 10 })
 })
 
+test('partial harvests: earning runs that bank emeralds but stay short of one pickaxe are progress, not failures; the third harvest buys it', async () => {
+  const fieldWorld = world([[W1, chest({ carrot: 64 })], [ORDER, chest()]])
+  const { book } = tmpBook()
+  const bot = botIn(fieldWorld, { bag: { carrot: 10 } })
+  const farmer = { crop: 'carrot', unit: 22, max: 64, used: 0 }
+  const villagers = bazaar(bot, { sellers: { V1: { item: 'iron_pickaxe', price: 6, max: 4, used: 0 } }, buyers: { F1: farmer } })
+  const st = {}
+  const run = () => runOrder(bot.io, villagers, { ...ORDER_CONFIG, level: 1 }, st, { book, by: 'A', source: { warehouse: [W1], keep: KEEP }, now: bot.now })
+  const results = []
+  for (let harvest = 1; harvest <= 3; harvest++) {
+    fieldWorld.put(W1, 'carrot', 66)                  // one small harvest banked above the 64-carrot reserve: three trades of 22
+    results.push(await run())
+    if (harvest < 3) {
+      assert.strictEqual(results.at(-1).status, 'no-emeralds', results.at(-1).why)
+      assert.deepStrictEqual([results.at(-1).record.deposited, st.failures, st.blocked || null], [3, 0, null], `harvest ${harvest}: 3 emeralds banked is progress, the order is not blocked`)
+    }
+  }
+  assert.deepStrictEqual(results.map(result => fieldWorld && result.record.earned), [3, 3, 2])
+  assert.deepStrictEqual(results.map(result => [result.status, result.record.paid, result.record.bought]), [['no-emeralds', 0, 0], ['no-emeralds', 0, 0], ['stocked', 6, 1]])
+  assert.deepStrictEqual([fieldWorld.count(ORDER, 'iron_pickaxe'), fieldWorld.count(W1, 'emerald'), fieldWorld.count(W1, 'carrot')], [1, 2, 64 + 22], 'the emerald reserve is full again and 64 carrots stay')
+  assert.deepStrictEqual([villagers.paidOut, villagers.received, st.totals.deposited], [8, 6, 8])
+  assert.deepStrictEqual(bot.bag, { carrot: 10 }, 'the bot\'s own carrots are never sold')
+  assert.deepStrictEqual(book.active(), [])
+})
+
+test('emeralds carried from an interrupted run and lost meanwhile do not stop the next run from withdrawing what it earns', async () => {
+  const fieldWorld = world([[W1, chest({ carrot: 400 })], [ORDER, chest()]])
+  const { book } = tmpBook()
+  const st = {}
+  const bot = botIn(fieldWorld, { bag: { carrot: 10 }, abortAt: () => st.carry.some(entry => entry.item === 'emerald') })
+  const farmer = { crop: 'carrot', unit: 22, max: 64, used: 0 }
+  const villagers = bazaar(bot, { sellers: { V1: { item: 'iron_pickaxe', price: 6, max: 4, used: 0 } }, buyers: { F1: farmer } })
+  const run = () => runOrder(bot.io, villagers, { ...ORDER_CONFIG, level: 1 }, st, { book, by: 'A', source: { warehouse: [W1], keep: KEEP }, now: bot.now })
+  openRequest(st, 'start', bot.now)
+  await assert.rejects(run(), /aborted/)
+  assert.deepStrictEqual([bot.bag.emerald, st.carry.filter(entry => entry.item === 'emerald').reduce((total, entry) => total + entry.n, 0), fieldWorld.count(W1, 'emerald')], [6, 6, 2], 'stopped holding the 6 emeralds it withdrew for the pickaxe')
+  bot.add('emerald', -6)                              // the carried emeralds are gone (a death while paused)
+  const result = await run()
+  assert.strictEqual(result.status, 'stocked', result.why)
+  assert.deepStrictEqual([result.record.lost, result.record.earned, result.record.deposited, result.record.proceedsLost, result.record.paid], [6, 6, 6, 0, 6], 'the 6 missing emeralds are booked lost first; the 6 earned are banked, withdrawn and paid, never mistaken for the lost ones')
+  const emeraldHolds = book.holds().filter(hold => hold.item === 'emerald')
+  assert.deepStrictEqual(emeraldHolds.map(hold => [hold.taken, hold.delivered, hold.lost, hold.why]), [[6, 0, 6, 'lost'], [6, 6, 0, 'delivered']], 'the book says which emeralds were lost and which paid the toolsmith')
+  assert.deepStrictEqual([fieldWorld.count(ORDER, 'iron_pickaxe'), fieldWorld.count(W1, 'emerald'), villagers.received, villagers.paidOut], [1, 2, 6, 14])
+  assert.deepStrictEqual([st.carry, bot.bag], [[], { carrot: 10 }])
+  assert.deepStrictEqual(book.active(), [])
+})
+
 // ---- part 2: the module by chat, over the real body skills and the real villager trader ----
 const { rig } = require('./treefarm.helpers')
 const los = require('../brain/los')
