@@ -23,7 +23,10 @@ const wait = (ms) => new Promise(r => setTimeout(r, ms))
 
 module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, stopNav = () => {}, canSee = null, config, state, save, rulesFn = () => null, now = Date.now, log = () => {} }) {
   const C = config
-  const mover = makeMover({ bot, goals, tryGoto, safehand, stopNav })
+  // Every walk of this job is a plain one: api.tryGoto is nav.goto, which ESCALATES a go-to the plain planner cannot solve (digs, bridges,
+  // pillars: brain/nav/reach.js) unless told not to. This job digs only its own plan's cells; a blocked walk must fail, not tunnel.
+  const plainGoto = (goal, label, ms, opts = {}) => tryGoto(goal, label, ms, { ...opts, escalate: false })
+  const mover = makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })
   const los = makeLos({ bot, goals, mover, canSee, log })
   let running = false, stopFlag = false, last = null, rulesCache = null
   let openSet = new Set(state.opened)
@@ -64,6 +67,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (sum.actions >= C.maxActionsPerRun) throw new Capped(`${sum.actions} actions`)
     if (now() - sum.t0 > C.maxRunMs) throw new Capped('the time budget')
   }
+  const insidePlan = () => { try { return P.owns(plan(), bot.entity.position) } catch { return false } }
   const standingIn = (x, z) => { const p = bot.entity.position; return Math.floor(p.x) === x && Math.floor(p.z) === z && Math.abs(p.y - Y()) < 0.6 }
   async function standAt(ctx, x, z) {
     if (standingIn(x, z)) return true
@@ -96,6 +100,19 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     await collect(ctx, v(cx + 0.5, Y(), cz + 0.5), rad)
   }
 
+  // bot.dig(block, true) looks at the block's centre (mineflayer digFace 'auto'): the ray from the eye to that centre must hit this block first,
+  // not the stone in front of it. A visible corner alone is not enough: the crosshair would rest on another block (acting through a wall).
+  function crosshairOn(b) {
+    try {
+      const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0), c = b.position.offset(0.5, 0.5, 0.5), d = c.minus(eye), n = d.norm()
+      const hit = bot.world && typeof bot.world.raycast === 'function' ? bot.world.raycast(eye, d.scaled(1 / n), n + 0.01) : null
+      return !!hit && hit.position.equals(b.position)
+    } catch { return false }
+  }
+  // Dig order inside a column: the head-height block first, then the feet block (so the feet block's centre is in plain view from the parent
+  // column, as a player tunnels), then any higher blocks (from the parent or from inside the column).
+  const digOrder = (cells) => { const y = Y(); return [...cells].sort((a, b) => (a.y === y + 1 ? -1 : 0) - (b.y === y + 1 ? -1 : 0) || a.y - b.y) }
+
   // Dig one cell of a column. The bottom two are dug from the parent column (already open); higher ones from the parent if it is tall enough,
   // else from inside the column. The safety check runs again right before the dig: the world may have changed during the walk.
   async function digCell(ctx, sum, col, cell) {
@@ -111,7 +128,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     for (const s of stands) {
       if (!standable(s.x, s.z) || !(await standAt(ctx, s.x, s.z))) continue
       const b = at(cell.x, cell.y, cell.z)
-      if (b && los.canSee(b)) { block = b; break }
+      if (b && los.canSee(b) && crosshairOn(b)) { block = b; break }
     }
     if (!block) throw new Hazard('no clear line of sight from a safe spot', [cell.x, cell.y, cell.z])
     if (!bot.heldItem || bot.heldItem.name !== tool.name) await bot.equip(tool, 'hand')
@@ -174,7 +191,11 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (have('torch') < tl) throw new Needs(`${tl} torches (I have ${have('torch')})`)
     await collectAll(ctx)                                  // drops a stopped run may have left
     for (const col of pl.columns) {
-      for (const cell of P.cellsOf(pl, col)) await digCell(ctx, sum, col, cell)
+      const cells = P.cellsOf(pl, col)
+      // the whole column is checked before any block of it is opened: with the head block first, a hazard beside the feet block must not
+      // leave a half-open column (and its drop) against the lava or cave. Each cell is checked again right before its own dig.
+      for (const cell of cells) { const r = check(cell); if (!r.ok) throw new Hazard(r.why, r.at) }
+      for (const cell of digOrder(cells)) await digCell(ctx, sum, col, cell)
       await light(ctx, sum, col)
     }
     await collectAll(ctx)
@@ -222,6 +243,12 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (e instanceof Hazard) {
         sum.hazard = { why: e.why, at: e.at }; state.halt = { why: e.why, at: e.at, t: now() }
         try { await collectAll(ctx) } catch (err) { if (err && err.name === 'AbortError') throw err }   // no item piles left behind at the stop
+        // the stop leaves the bot in the dead end it dug, beside the lava or cave it stopped before: it walks back to the home anchor
+        if (insidePlan()) {
+          let home = false
+          try { home = await walkHome(ctx) } catch (err) { if (err && err.name === 'AbortError') throw err }
+          state.halt.walkedHome = home
+        }
         return finish(sum, manual)
       }
       if (e instanceof Needs) { sum.needs = e.what; return finish(sum, manual) }
