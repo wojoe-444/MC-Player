@@ -11,6 +11,15 @@ const KEEP_CLOSED = 100
 const key = (p) => p.join(',')
 const isPos = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger)
 const targetId = (t) => `${t.job}:${t.item}@${key(t.chest)}`
+// Windows refuses to rename over a file another process has open for a moment (an unlocked read of the plan, a virus scan): EPERM, EACCES or
+// EBUSY. The plan is written by renaming a finished temp file over it, so such a refusal is retried briefly instead of failing the bot's run.
+const BUSY = ['EPERM', 'EACCES', 'EBUSY']
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+function retried(fn, tries = 100) {
+  for (let i = 0; ; i++) {
+    try { return fn() } catch (e) { if (i >= tries || !BUSY.includes(e && e.code)) throw e; pause(10) }
+  }
+}
 
 function checkTarget(t) {
   if (!t || typeof t.job !== 'string' || !t.job) return 'a target needs a job'
@@ -24,7 +33,7 @@ function openPlan(file, { now = Date.now, ttl = CLAIM_TTL, coolMs = COOL_MS, wai
   const empty = () => ({ seq: 0, targets: [], claims: [], results: [] })
   const read = () => {
     let raw
-    try { raw = fs.readFileSync(file, 'utf8') } catch (e) { if (e.code === 'ENOENT') return empty(); throw e }
+    try { raw = retried(() => fs.readFileSync(file, 'utf8')) } catch (e) { if (e.code === 'ENOENT') return empty(); throw e }
     const p = JSON.parse(raw)
     if (!p || !Number.isInteger(p.seq) || !Array.isArray(p.targets) || !Array.isArray(p.claims)) throw new Error('the settlement plan is unreadable')
     p.results = Array.isArray(p.results) ? p.results : []
@@ -33,7 +42,7 @@ function openPlan(file, { now = Date.now, ttl = CLAIM_TTL, coolMs = COOL_MS, wai
   const write = (p) => {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(p, null, 1)); fs.renameSync(tmp, file)
+    fs.writeFileSync(tmp, JSON.stringify(p, null, 1)); retried(() => fs.renameSync(tmp, file))
   }
   const close = (p, c, state, why) => { c.state = state; c.why = why; c.closedAt = now(); c.closeSeq = ++p.seq }
   const tidy = (p) => {

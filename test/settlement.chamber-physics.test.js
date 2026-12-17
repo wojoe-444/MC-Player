@@ -288,8 +288,17 @@ test('scenario 1: an expedition kit packed from two warehouse bays, lost on an e
   assert.deepEqual([...new Set(chests.opens.map(open => open.chest))].sort(), [WA, WB, KIT].map(p => p.join(',')).sort())
   assert.equal(chests.opens[0].chest, KIT.join(','))
   assert.equal(chests.opens.at(-1).chest, KIT.join(','))
-  assert.ok(walked(steps) > 150, 'walked ' + walked(steps))
+  // the bot really crossed the settlement: at least to bay A's chest and back to the kit chest, each leg less the two chest reaches
+  const crossing = 2 * (KIT[0] - WA[0] - 2 * REACH)
+  assert.ok(walked(steps) > crossing, 'walked ' + walked(steps))
   const packed = playedFairly(sim, walks, steps)
+  // batched logistics (one trip for every kit line into one kit chest): each chest is walked to once per trip, so the whole pack stays within
+  // one round of the settlement (kit -> bay A -> bay B -> bay A -> kit), far under the four separate trips it took one line at a time
+  // (198.7 blocks, 15 walks, 30 chest opens on the same chamber)
+  const packOpens = chests.opens.length
+  assert.ok(packed.walked < 100, JSON.stringify(packed))
+  assert.ok(packed.walks <= 8, JSON.stringify(packed))
+  assert.ok(packOpens <= 18, 'chest opens ' + packOpens)
 
   // the expedition: Walter's kit is lost far away (the chest is emptied), and he asks for a replacement
   const lost = chests.empty(KIT)
@@ -313,7 +322,8 @@ test('scenario 1: an expedition kit packed from two warehouse bays, lost on an e
   assert.ok(chests.opens.length > opensBefore && walks.length > walksBefore)
   const replaced = playedFairly(sim, walks, steps)
   assert.deepEqual(kitState.history.map(h => [h.reason, h.status]), [['start', 'ready'], ['replacement', 'ready']])
-  context.diagnostic(`scenario 1 packed ${JSON.stringify({ ticks: first.ticks, ...packed })}`)
+  assert.ok(second.ticks < 600 && replaced.walks - packed.walks <= 8 && chests.opens.length - packOpens <= 18, JSON.stringify({ ticks: second.ticks, replaced, opens: chests.opens.length - packOpens }))
+  context.diagnostic(`scenario 1 packed ${JSON.stringify({ ticks: first.ticks, opens: packOpens, ...packed })}`)
   context.diagnostic(`scenario 1 replaced ${JSON.stringify({ ticks: second.ticks, readinessMs: second.value.record.readinessMs, opens: chests.opens.length, ...replaced })}`)
 })
 

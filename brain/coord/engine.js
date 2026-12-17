@@ -8,11 +8,12 @@ class Revoked extends Error {
   constructor(why) { super(why); this.name = 'CoordRevoked' }
 }
 
-async function observe(io, t) {
+// the stock of a target read from its chest: the count of its item, or the job's own measure of the read (a kit: every line capped at its count)
+async function observe(io, t, job) {
   if (!(await io.goto(t.chest, 'target chest'))) return { error: 'cannot reach the target chest' }
   const r = await io.readChest(t.chest)
   if (!r || r.error) return { error: `target chest: ${r ? r.error : 'no read'}` }
-  return { count: tally(r, t.item) }
+  return { count: job && job.measure ? job.measure(t, r) : tally(r, t.item) }
 }
 
 function rank(targets) {
@@ -44,7 +45,7 @@ async function work(io, plan, by, t, job, claim, before, cycles, log) {
       if (e && e.name === 'CoordRevoked') { revoked = true; r = { status: 'revoked', why: e.message } } else r = { status: 'error', why: (e && e.message) || String(e) }
     }
     if (revoked) await wrapUp(io, t, job, cycles, log)
-    const o = await observe(io, t)
+    const o = await observe(io, t, job)
     const after = o.error ? null : o.count
     const gain = after === null ? null : after - before
     const blocked = !revoked && ((job.blocked && job.blocked(r.status)) || r.status === 'error')
@@ -93,7 +94,7 @@ async function runCoord(io, plan, { by, jobs, save = () => {}, log = () => {}, n
       const holder = plan.claims().find(c => c.target === t.id && c.by !== by)
       if (holder) { skipped[t.id] = `${holder.by} is working it`; continue }
       const seq = plan.seq()
-      const o = await observe(io, t)
+      const o = await observe(io, t, job)
       if (o.error) { skipped[t.id] = o.error; continue }
       if (o.count >= t.level && !pending) { skipped[t.id] = `saturated ${o.count}/${t.level}`; continue }
       const c = plan.claim({ by, target: t.id, readSeq: seq, before: o.count })

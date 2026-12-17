@@ -375,6 +375,137 @@ test('coordinated bricks cannot burn the previous charcoal batch restart fuel', 
   assert.strictEqual(worker.bag.charcoal, 2)
 })
 
+// ---------------- kits and trade orders as coordinated jobs ----------------
+const LOADOUT = [{ item: 'bread', count: 16 }, { item: 'iron_pickaxe', count: 1 }, { item: 'torch', count: 32 }, { item: 'cobblestone', count: 64 }]
+const kitT = { job: 'kits', item: 'kit', chest: KIT, level: 113, params: { loadout: LOADOUT, warehouse: [WH], keep: { bread: 8, torch: 16 } } }
+const kitIn = (w) => Object.fromEntries(LOADOUT.map(l => [l.item, w.count(KIT, l.item)]))
+const loseKit = (w) => { for (const l of LOADOUT) w.take(KIT, l.item, 64) }
+
+test('kits join the plan: one batch packs the whole kit (measured line by line), the other bot replaces it after a loss, a cancelled kit hands its cargo back', async () => {
+  const s = settlement({ chests: [[WH, { bread: 60, torch: 128, cobblestone: 256, iron_pickaxe: 3 }], [KIT, {}]] })
+  const A = s.join('A'), B = s.join('B')
+  const id = A.plan.setTarget(kitT, 'Walter').id
+  assert.strictEqual(id, 'kits:kit@10,64,0')
+  const r = await A.run()
+  assert.deepStrictEqual(r.results.map(x => [x.job, x.status, x.before, x.after]), [['kits', 'ready', 0, 113]])
+  assert.deepStrictEqual(kitIn(s.w), { bread: 16, iron_pickaxe: 1, torch: 32, cobblestone: 64 })
+  assert.deepStrictEqual(A.calls.filter(c => c[0] === 'fetch').map(c => c[2]), ['bread', 'iron_pickaxe', 'torch', 'cobblestone'], 'one trip: each line fetched once')
+  // a kit chest holding more than a line needs counts that line only up to its level: extra torches never make up for missing bread
+  s.w.put(KIT, 'torch', 30); s.w.take(KIT, 'bread', 16)
+  const rb = await B.run()
+  assert.deepStrictEqual(rb.results.map(x => [x.job, x.status, x.before, x.after]), [['kits', 'ready', 97, 113]], 'B sees the gap of 16 bread despite 30 extra torches')
+  assert.strictEqual(s.w.count(KIT, 'bread'), 16)
+  assert.strictEqual(s.w.count(KIT, 'torch'), 62, 'the extra torches are left alone')
+  s.w.take(KIT, 'torch', 30)
+
+  // the loss: B replaces the whole kit; A, asked at once, finds it saturated
+  loseKit(s.w)
+  assert.deepStrictEqual((await B.run()).results.map(x => [x.status, x.after]), [['ready', 113]])
+  assert.strictEqual((await A.run()).status, 'saturated')
+  assert.deepStrictEqual([s.w.count(WH, 'bread'), s.w.count(WH, 'torch'), s.w.count(WH, 'cobblestone'), s.w.count(WH, 'iron_pickaxe')], [60 - 48, 128 - 64, 256 - 128, 3 - 2], 'two kits and one bread line left the warehouse')
+
+  // lost again; A is stopped while it carries part of the kit, and Walter cancels the kit: A hands every line back to the warehouse
+  loseKit(s.w)
+  s.w.put(WH, 'bread', 16)
+  A.abortAt = (b) => (b.bag.torch || 0) > 0
+  await assert.rejects(A.run(), { name: 'AbortError' })
+  assert.deepStrictEqual(A.bag, { bread: 16, iron_pickaxe: 1, torch: 32 })
+  A.plan.cancel(id, 'Walter')
+  const settled = await A.run()
+  assert.strictEqual(settled.status, 'idle')
+  assert.deepStrictEqual(A.bag, {}, 'nothing kept')
+  assert.deepStrictEqual(kitIn(s.w), { bread: 0, iron_pickaxe: 0, torch: 0, cobblestone: 0 }, 'nothing delivered to the cancelled kit')
+  assert.deepStrictEqual([s.w.count(WH, 'bread'), s.w.count(WH, 'torch'), s.w.count(WH, 'cobblestone'), s.w.count(WH, 'iron_pickaxe')], [28, 64, 128, 1])
+  assert.deepStrictEqual(A.book.active(), [], 'its held reservation released, its carried ones returned')
+})
+
+// a villager market over the fixture world: what crosses a counter is counted on the villager's side
+function marketFor(b, villagers, flows = { in: {}, out: {}, ledger: [] }) {
+  const v = (id) => villagers.find(x => x.id === id)
+  const add = (n, c) => { b.bag[n] = (b.bag[n] || 0) + c; if (b.bag[n] <= 0) delete b.bag[n] }
+  const moved = (side, item, n) => { flows[side][item] = (flows[side][item] || 0) + n }
+  return {
+    flows,
+    observe: async (item) => ({ offers: villagers.filter(x => x.sells && x.sells.item === item).map(x => ({ villager: x.id, index: 0, price: x.sells.price, left: x.sells.left })) }),
+    observeSales: async (crop) => ({ offers: villagers.filter(x => x.buys && x.buys.crop === crop).map(x => ({ villager: x.id, index: 1, unit: x.buys.unit, gives: x.buys.gives, per: x.buys.unit / x.buys.gives, left: x.buys.left })) }),
+    async buy(offer, { item, times, maxSpend }) {
+      b.calls.push(['buy', item, times])
+      const s = v(offer.villager).sells
+      const n = Math.min(times, s.left, Math.floor(maxSpend / s.price), Math.floor((b.bag.emerald || 0) / s.price))
+      add('emerald', -n * s.price); add(item, n); s.left -= n; moved('in', 'emerald', n * s.price); moved('out', item, n)
+      return { traded: n, price: s.price }
+    },
+    async sell(offer, { crop, times, maxCrop }) {
+      b.calls.push(['sell', crop, times])
+      const x = v(offer.villager).buys
+      const n = Math.min(times, x.left, Math.floor(maxCrop / x.unit), Math.floor((b.bag[crop] || 0) / x.unit))
+      add(crop, -n * x.unit); add('emerald', n * x.gives); x.left -= n; moved('in', crop, n * x.unit); moved('out', 'emerald', n * x.gives)
+      return { traded: n }
+    },
+    record: (deal) => flows.ledger.push(deal)
+  }
+}
+const ORDER = [16, 64, 0]
+const orderT = (level) => ({ job: 'supply', item: 'iron_pickaxe', chest: ORDER, level, params: { warehouse: [WH], keep: { carrot: 32, emerald: 2 }, maxEach: 8, budget: 16, sellCrop: 'carrot', sellMax: 24 } })
+
+test('the trade order joins the plan: emeralds earned from surplus carrots, one pickaxe bought for the gap, and a cancelled order only hands back', async () => {
+  const s = settlement({ chests: [[WH, { carrot: 400 }], [ORDER, {}]] })
+  const villagers = [{ id: 'toolsmith', sells: { item: 'iron_pickaxe', price: 6, left: 3 } }, { id: 'farmer', buys: { crop: 'carrot', unit: 22, gives: 1, left: 16 } }]
+  const A = s.join('A'), B = s.join('B')
+  const mA = marketFor(A, villagers), mB = marketFor(B, villagers, mA.flows)
+  const jobsOf = (b, m) => makeJobs({ ioFor: () => b.io, marketFor: () => m, state: b.state, book: b.book, by: b.name })
+  const id = A.plan.setTarget(orderT(1), 'Walter').id
+  const r = await A.run({ jobs: jobsOf(A, mA) })
+  assert.deepStrictEqual(r.results.map(x => [x.job, x.status, x.before, x.after]), [['supply', 'stocked', 0, 1]])
+  assert.strictEqual(s.w.count(ORDER, 'iron_pickaxe'), 1)
+  assert.deepStrictEqual([mA.flows.in.carrot, mA.flows.out.emerald, mA.flows.in.emerald, mA.flows.out.iron_pickaxe], [176, 8, 6, 1], 'earned 8 (6 to pay, 2 to fill the emerald reserve), paid 6')
+  assert.deepStrictEqual([s.w.count(WH, 'emerald'), s.w.count(WH, 'carrot')], [2, 400 - 176])
+  assert.deepStrictEqual(A.bag, {})
+  assert.strictEqual((await B.run({ jobs: jobsOf(B, mB) })).status, 'saturated', 'B buys nothing for a stocked order')
+  assert.strictEqual(mA.flows.out.iron_pickaxe, 1)
+
+  // Walter raises the order; A is stopped while it carries emeralds, before any trade; he cancels it: A trades nothing more and hands back
+  A.plan.setTarget(orderT(2), 'Walter')
+  const buy = mA.buy
+  mA.buy = async () => { const e = new Error('aborted: preempted'); e.name = 'AbortError'; e.reason = 'preempted'; throw e }
+  await assert.rejects(A.run({ jobs: jobsOf(A, mA) }), { name: 'AbortError' })
+  mA.buy = buy
+  assert.strictEqual(A.bag.emerald, 6, 'stopped carrying the emeralds for the second pickaxe')
+  const trades = A.calls.filter(c => c[0] === 'buy' || c[0] === 'sell').length
+  A.plan.cancel(id, 'Walter')
+  assert.strictEqual((await A.run({ jobs: jobsOf(A, mA) })).status, 'idle')
+  assert.strictEqual(A.calls.filter(c => c[0] === 'buy' || c[0] === 'sell').length, trades, 'settling never trades')
+  assert.deepStrictEqual(A.bag, {})
+  assert.strictEqual(s.w.count(WH, 'emerald'), 2 + 6, 'the carried emeralds are back in the warehouse')
+  assert.strictEqual(s.w.count(ORDER, 'iron_pickaxe'), 1)
+  assert.deepStrictEqual(A.book.active(), [])
+  const ledger = A.state[id].ledger
+  assert.strictEqual(ledger.filter(d => d.kind === 'buy').reduce((a, d) => a + d.paid, 0), mA.flows.in.emerald, 'the order ledger matches the villagers\' counters')
+  assert.strictEqual(ledger.filter(d => d.kind === 'sell').reduce((a, d) => a + d.sold, 0), mA.flows.in.carrot)
+})
+
+test('module: kits and trade orders are copied into the plan from their own settings and the warehouse\'s', () => {
+  const register = require('../brain/coord')
+  const dir = tmpDir()
+  const f = fakeApi(dir)
+  const h = register(f.api)
+  const cmd = f.cmds[0]
+  const say = (t) => { assert.ok(cmd.match('Walter', t), t); cmd.run('Walter', t, t) }
+  say('coord add kits priority 2')
+  assert.match(f.said.at(-1), /Cannot add kits: set the kit chest/)
+  fs.writeFileSync(path.join(dir, 'OzoGo444', 'kits.json'), JSON.stringify({ active: false, config: { kitChest: KIT, loadout: [...LOADOUT, { item: 'elytra', count: 1 }] } }))
+  say('coord add kit')
+  assert.match(f.said.at(-1), /name the warehouse chests first/)
+  fs.writeFileSync(path.join(dir, 'OzoGo444', 'warehouse.json'), JSON.stringify({ active: false, config: { warehouse: [WH], keep: { bread: 8, emerald: 2, carrot: 32 }, requests: [] } }))
+  fs.writeFileSync(path.join(dir, 'OzoGo444', 'supply.json'), JSON.stringify({ active: false, config: { orderChest: ORDER, item: 'iron_pickaxe', level: 2, maxEach: 8, budget: 20, sellCrop: 'carrot', sellMax: 24 } }))
+  say('coord add kits priority 2'); say('coord add supply priority 1')
+  assert.deepStrictEqual(h.plan.open().map(t => [t.id, t.level, t.priority]), [['kits:kit@10,64,0', 113, 2], ['supply:iron_pickaxe@16,64,0', 2, 1]])
+  assert.deepStrictEqual(h.plan.open()[0].params.loadout, LOADOUT, 'irreplaceable cargo never enters a coordinated kit')
+  assert.deepStrictEqual(h.plan.open()[1].params, { warehouse: [WH], keep: { bread: 8, emerald: 2, carrot: 32 }, maxEach: 8, budget: 20, sellCrop: 'carrot', sellMax: 24 })
+  say('coord drop kits')
+  assert.deepStrictEqual(h.plan.open().map(t => t.job), ['supply'])
+})
+
 function fakeApi(dir, name = 'OzoGo444') {
   const said = [], submitted = [], cancelled = [], cmds = [], routines = []
   const api = {
