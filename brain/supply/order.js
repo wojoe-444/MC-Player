@@ -274,6 +274,16 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
   const own = {}
   for (const [item, n] of Object.entries(cargo)) own[item] = Math.max(n ? (st.own && st.own[item]) || 0 : 0, io.count(item) - n)
   st.own = own
+  // carried items of an interrupted run that the bag no longer holds above the bot's own are lost: booked now, before anything is earned or
+  // taken, so emeralds earned later are never mistaken for them (nor booked as lost proceeds in their place)
+  for (const item of new Set(st.carry.map(entry => entry.item))) {
+    const missing = carriedOf(st, item) - Math.max(0, io.count(item) - (own[item] || 0))
+    if (missing <= 0) continue
+    spread(carryOf(st, item), missing, (entry, amount) => book.settle(entry.hold, { lost: amount }))
+    st.carry = st.carry.filter(entry => entry.n > 0)
+    st.totals.lost += missing
+    log(`${missing} carried ${item} are no longer in my bag: booked as lost`)
+  }
   save()
   const spareEmeralds = () => Math.min(carried(st), Math.max(0, io.count('emerald') - own.emerald))
   const spareCrop = () => Math.min(carriedOf(st, crop), Math.max(0, io.count(crop) - (own[crop] || 0)))
@@ -334,7 +344,7 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
       rec.orderPaid = prov.paid; rec.orderBought = prov.bought
       rec.orderSold = prov.sold || 0; rec.orderEarned = prov.earned || 0
       st.failures = 0; st.prov = null
-    } else if (moved.bought > 0 || moved.delivered > 0) st.failures = 0
+    } else if (moved.bought > 0 || moved.delivered > 0 || moved.deposited > 0) st.failures = 0
     else if (!WAITS.has(status) && ++st.failures >= MAX_FAILS) {
       st.blocked = `${st.failures} runs in a row bought nothing: ${why}`
       rec.status = status = 'blocked'; rec.why = why = st.blocked
@@ -386,14 +396,14 @@ async function runOrder(io, market, config, st, { book, by, source = {}, save = 
 
   const emeraldKeep = keeps.emerald || 0
   const cheapest = Math.min(...p.lines.map(line => line.price))
-  const need = Math.max(0, p.cost - carried(st))
+  const need = Math.max(0, p.cost - spareEmeralds())
   const drawn = need > 0 ? await withdraw(io, book, by, st, { warehouse, keep: emeraldKeep, want: need, request, save, log }) : null
   let sale = null
   if (crop && spareEmeralds() < p.cost) {
     const reserveGap = drawn ? Math.max(0, emeraldKeep - (drawn.kept || 0)) : 0
     sale = await sellCrops(p.cost - spareEmeralds() + reserveGap)
     if (sale.status === 'danger' || sale.status === 'unreachable') return finish(sale.status, sale.why)
-    const more = Math.max(0, p.cost - carried(st))
+    const more = Math.max(0, p.cost - spareEmeralds())
     if (sale.earned > 0 && more > 0) await withdraw(io, book, by, st, { warehouse, keep: emeraldKeep, want: more, request, save, log })
   }
   if (spareEmeralds() < cheapest) {
