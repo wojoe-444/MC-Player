@@ -59,8 +59,11 @@ another process has the file open (an unlocked read), so the rename and the read
    leaves the chest short with no gain, pauses the target for 15 minutes for every bot.
 7. Rank again from the top. A saturated target hands the bot to the next one. A run stops after `maxBatches` batches (default 4).
 
-An interruption (preemption by eating or danger, the scheduler's stop) releases the claim at once, so the other bot can take over. The
-interrupted bot keeps its job state. At its next run it settles what it carried for the target: a saturated target gets the owed output and
+An interruption (preemption by eating or danger, the scheduler's stop) releases the claim at once, so the other bot can take over. With
+it go the warehouse reservations the bot made for that target and never took (`job.interrupted`: the kit's `coord:<target>:` holds, the
+restock request's, the trade order's `trade:` holds); kept, they stood between the other bot and that stock until a restart or their
+10-minute expiry, and on tight stock the other bot's batch came back short and paused the target for every bot (real-physics scenario 3b in
+test/settlement.trading-and-contention-physics.test.js). What the bot carries stays booked as carried. The interrupted bot keeps its job state. At its next run it settles what it carried for the target: a saturated target gets the owed output and
 the unused input back. A crashed bot's claim blocks the target until its lease runs out. Walter's stop (`coord stop`, or the scheduler's
 stop) turns coordination off on that bot until `coord start`. A preemption does not.
 

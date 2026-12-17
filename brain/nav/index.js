@@ -324,7 +324,9 @@ function register(api) {
     goto: (goal, o) => nav.goto(goal, o),
     approachBlock: (pos, o) => nav.approachBlock(pos, o),
     gotoNear: (o) => nav.gotoNear(o),
-    tryGoto: (goal, label, ms) => nav.goto(goal, { label, ms }),
+    // same signature as join.js tryGoto(goal, label, ms, opts): opts (escalate: false above all) must reach nav.goto, or a job's plain walk
+    // silently becomes an escalating one that digs, bridges or pillars (brain/nav/reach.js)
+    tryGoto: (goal, label, ms, opts = {}) => nav.goto(goal, { ...opts, label, ms }),
     getMap, plan,
     goToWaypoint: (query) => goToWaypoint(api.ownerName, query)
   }

@@ -26,7 +26,10 @@ const abortError = () => { const e = new Error('stopped'); e.name = 'AbortError'
 
 module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, stopNav = () => {}, canSee = null, config, state, save, rulesFn = () => null, now = Date.now, log = () => {} }) {
   const C = config
-  const mover = makeMover({ bot, goals, tryGoto, safehand, stopNav })
+  // Every walk of this job is a plain one: api.tryGoto is nav.goto, which ESCALATES a go-to the plain planner cannot solve (digs, bridges,
+  // pillars: brain/nav/reach.js) unless told not to. The plot touches only its own cells; a walled-off chest or bed must fail, not be tunnelled to.
+  const plainGoto = (goal, label, ms, opts = {}) => tryGoto(goal, label, ms, { ...opts, escalate: false })
+  const mover = makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })
   const los = makeLos({ bot, goals, mover, canSee, log })
   let running = false, stopFlag = false, last = null, waterStatus = null
   const L = () => state.ledger

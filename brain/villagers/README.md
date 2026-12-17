@@ -16,7 +16,11 @@ Design and phases: `DESIGN.md`. This folder only **talks to villagers**: it neve
 ## Rules it keeps
 Line of sight: `api.canSee(entity)` before every trade window (tries 4 other spots around the villager, otherwise says "no clear line of sight").
 Unseen villagers are "unknown" (no profession is reported or stored for them). Stops the trip when health is low or a hostile is within 8 blocks.
-Walks only after `safehand.ensureSafeForMove()`. Chat only when a command finishes. Villagers that are nitwits, jobless or babies are skipped.
+Walks only after `safehand.ensureSafeForMove()`, and every walk is a plain one (`escalate: false`): `api.tryGoto` and the navigator's
+`gotoNear` dig, bridge or pillar a go-to the plain planner cannot solve unless told not to, so a stall a player walled off is refused, never
+tunnelled to. The first walk to a villager is `api.gotoNear` (the navigator's stops within 4.2 of the villager's cell, a block's reach); a
+trade window needs 3.0 from the eye, so a walk still short of that closes in with `GoalNear(villager, 2)`. Proven on real physics in
+test/settlement.trading-and-contention-physics.test.js. Chat only when a command finishes. Villagers that are nitwits, jobless or babies are skipped.
 
 ## Files
 - `state`: `brain/state/villagers-state.json` (villagers met with last offers, ledger of every deal, totals, plan flags, upkeep flag).
