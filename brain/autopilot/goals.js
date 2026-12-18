@@ -79,6 +79,48 @@ module.exports = function makeGoals(S, M, api, log) {
     const zone = near.filter(e => !S.penned(e) && S.canSee(e) && S.inZone && !S.inZone(e.position)).length
     return `no passive animal to hunt: ${known.length} passive animals known, ${known.length - near.length} beyond 110 blocks, ${penned} penned, ${unseen} out of sight, ${zone} outside the work zone; bag ${S.foodPoints()} food points and ${S.rawFood()} raw meat, food ${bot.food}`
   }
+  // ---------- no home, no food, night coming (live LAN 62616, Wave 17B, 05:53-05:58) ----------
+  // At y 23 with no home and almost no food, the food step ran 4 times with no reason logged and no change in the bag, the loop detector parked
+  // it for 15 min, the bot climbed out with 0 food and food stayed parked; with no home the picker's night and dawn rules were off, so the idle
+  // fallback explored about 230 blocks into the dusk and a zombie killed it. The same no-food, no-home chain was behind the 04:33 and 04:49 deaths.
+  const bagFood = () => S.foodPoints() + S.rawFood()
+  // a deep spot with a roof (a cave, a mine): no passive animal lives down here. S.underground's own line is y 55; a leaf canopy at the surface stays out
+  const FOOD_BELOW_Y = 56
+  const deepBelow = () => { try { return bot.entity.position.y < FOOD_BELOW_Y && !S.skyVisible() } catch { return false } }
+  // dark now, or dusk (sunset starts at 12000, the night clock at 12700): a walk started at dusk runs on into the dark. A missing clock
+  // (minimal mocks) or a broken isNight reads as day, so day play is never held back by a read that failed
+  const DUSK = 12000
+  const darkOrDusk = () => {
+    let dark = false
+    try { dark = !!S.isNight() } catch { dark = false }
+    const tod = bot.time && typeof bot.time.timeOfDay === 'number' ? bot.time.timeOfDay : null
+    return dark || (tod != null && tod >= DUSK && tod < 12700)
+  }
+  // no home to go to (no bed, no shelter): the picker's night and dawn rules need st.home and so are off; this is their stand-in for wandering
+  const darkWithNoHome = () => !st.home && darkOrDusk()
+  // the kills the body skill counts (S.stats.killed: the hunted entity is gone). null when the skills layer keeps no count
+  const killCount = () => { try { const n = S.stats && S.stats.killed; return typeof n === 'number' ? n : null } catch { return null } }
+  const here = () => { const p = bot.entity.position; return `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` }
+  const upText = (up) => typeof up === 'string' ? up.slice(0, 60) : JSON.stringify(up)
+  // A loop-detector park of the food step is about the place it was parked in. With an empty bag and the bot now somewhere else (40 blocks on,
+  // or out under the sky from a spot that had none), the park is lifted: starving on the surface while food sits parked for 15 min from a cave
+  // is the Wave 17B chain. Same spot, or food still in the bag: the park holds (the loop detector's job: no thrash in place).
+  const PARK_WAKE = new Set(['food'])
+  const PARK_MOVED = 40
+  const parkSpot = () => { const p = bot.entity.position; let sky = false; try { sky = !!S.skyVisible() } catch {} return { x: p.x, y: p.y, z: p.z, sky } }
+  const wakeParked = (id) => {
+    const pk = G.parked && G.parked[id]
+    if (!pk || !PARK_WAKE.has(id) || G.cool[id] !== pk.until) return false
+    try {
+      if (bagFood() > 0) return false
+      const p = bot.entity.position, moved = Math.hypot(p.x - pk.x, p.y - pk.y, p.z - pk.z)
+      const surfaced = !pk.sky && !!S.skyVisible()
+      if (moved <= PARK_MOVED && !surfaced) return false
+      delete G.parked[id]; G.cool[id] = 0
+      note(`${id}: parked at ${Math.floor(pk.x)},${Math.floor(pk.y)},${Math.floor(pk.z)}${pk.sky ? '' : ' (no sky)'}; now ${surfaced ? 'under the sky' : moved.toFixed(0) + ' blocks away'} with no food in the bag: the park is lifted`)
+      return true
+    } catch { return false }
+  }
 
   // ---------- helpers ----------
   // the spot where the way up failed and one plain walk from there went nowhere: explore leaves it alone for a while (see explore())
@@ -384,6 +426,17 @@ module.exports = function makeGoals(S, M, api, log) {
 
     // --- food ---
     { id: 'food', need: () => S.foodPoints() + S.rawFood() * 3 < 14 && bot.food < 17, cool: 45000, run: async () => {
+      // deep underground with no home (Wave 17B: y 23, no sky): no passive animal lives down here, and with no home G.step's own climb for
+      // SURFACE steps (it needs st.home) never ran. Up first; still below after that, the run fails with the reason instead of hunting the dark.
+      // Not at dusk or night: out of a cave into the dark with no home and no food is how it died (05:58)
+      if (!st.home && !inField() && deepBelow()) {
+        const y = Math.floor(bot.entity.position.y)
+        if (darkOrDusk()) { G.stepWhy = `food: underground (y ${y}, no sky) with no home and no animal down here; dark outside, not climbing out into the night`; return false }
+        let up = null
+        try { up = M.goSurface ? await M.goSurface() : M.surface ? await M.surface() : 'no way up known' } catch (e) { if (S.isAbort(e) || (e && e.name === 'StepTimeout')) throw e; up = 'error: ' + (e && e.message) }
+        note(`food: underground at y ${y} with no home, up first (${upText(up)})`)
+        if (deepBelow()) { G.stepWhy = `food: underground (y ${y}, no sky) with no home and no animal down here; the way up (${upText(up)}) left it at ${here()}`; return false }
+      }
       const a = S.animals(Object.keys(PASSIVE_FOOD), 110).filter(e => !S.inZone || S.inZone(e.position))
       if (!a.length) {
         if (bot.food <= 10) return 'explore'
@@ -391,9 +444,16 @@ module.exports = function makeGoals(S, M, api, log) {
         try { G.stepWhy = foodWhy() } catch { /* a telemetry error must not break the step */ }
         return false
       }
-      let n = 0
-      for (let i = 0; i < 4 && a[i]; i++) { await S.kill(a[i]); n++; if (S.rawFood() + S.foodPoints() / 3 >= 8) break }
-      return n > 0 } },
+      // a run passes only when the bag gained food. S.kill answers nothing: it chases for up to 25 s and gives up quietly, and counting each
+      // chase as a hunt made an unreachable cow a pass, four passes in a row with an unchanged bag and the 15-min park (Wave 17B, no reason logged)
+      const bag0 = bagFood(), kills0 = killCount(), hunted = []
+      for (let i = 0; i < 4 && a[i]; i++) { await S.kill(a[i]); hunted.push(a[i].name); if (S.rawFood() + S.foodPoints() / 3 >= 8) break }
+      if (bagFood() > bag0) return true
+      // no kill count (a skills layer that keeps none): the bag alone cannot tell a kill from a miss, so the hunt passes as it always did
+      if (kills0 == null) return hunted.length > 0
+      const killed = killCount() - kills0
+      G.stepWhy = `food: hunted ${hunted.length} (${hunted.join(', ')}), ${killed} killed, no food gained${killed ? ' (the drop not picked up)' : ' (out of reach or got away)'}; bag ${S.foodPoints()} food points and ${S.rawFood()} raw meat, food ${bot.food} at ${here()}`
+      return false } },
 
     // --- coal ---
     // with a home, fuel is charcoal and the coal the iron tunnels pass; this step dug its own holes down next to home into the flooded caves
@@ -455,7 +515,7 @@ module.exports = function makeGoals(S, M, api, log) {
       // the retry policy (#445): the last attempt failed and nothing it depended on has changed since (a held step is never a survival step or free time; see retries.js).
       // Asked before the cooldown, so the distinct approach for a held step can start at once instead of after its cooldown.
       if (G.retry && !URGENT.has(s.id)) { let b = null; try { b = G.retry.blocks(s.id) } catch { b = null } if (b) { if (!held.includes(s)) held.push(s); return false } }
-      if ((G.cool[s.id] || 0) > t) return false
+      if ((G.cool[s.id] || 0) > t && !wakeParked(s.id)) return false
       // committed to a step that the picker keeps leaving for this one (A,B,A,B): let it finish before this one comes back
       // (a committed step that the retry policy holds does not want to run: the other one is not kept waiting for it)
       if (G.commit.skips(s.id, (id) => { const b = steps.find(x => x.id === id); return b && allowed(id) && (G.cool[id] || 0) <= t && !((night || dawn) && G.role !== 'assistant' && (NIGHT_SKIP.has(id) || DAWN_SKIP.has(id))) && !(G.retry && G.retry.holds(id)) && b.need() })) return false
@@ -551,6 +611,15 @@ module.exports = function makeGoals(S, M, api, log) {
       // and clearing its rest timer made that pass repeat every minute while idle)
       let lhReady = false; if (lh && G.role !== 'assistant' && st.home) { try { lhReady = !!lh.need() } catch {} }
       if (lhReady && Date.now() - (G.idleLightAt || 0) > 60000) { G.idleLightAt = Date.now(); G.lastStep = 'light-home'; note('nothing to do: lighting more ground around home'); S.stepDeadline = Date.now() + 150000; try { await lh.run() } catch (e) { if (S.isAbort(e)) throw e } finally { S.stepDeadline = 0 } return }
+      // dark (or dusk) with no home: no bed to sleep in, no shelter to go to, and the picker's night rules are off (they need a home). Wandering now
+      // walked it about 230 blocks into the dusk with 0 food and no bed, and a zombie killed it (Wave 17B, 05:58). It waits out the dark where it is;
+      // the steps that still want to run (eat, food in sight, crafting) are picked as before, this is only the idle fallback
+      if (darkWithNoHome() && G.role !== 'assistant') {
+        if (G.lastStep !== 'night-wait') note(`nothing to do at night (no home): waiting out the dark at ${here()}, not exploring`)
+        G.lastStep = 'night-wait'
+        await S.wait(5000)
+        return
+      }
       // Only the daytime fallback can offer a gap to the optional board client.
       if (api.offerTeaching?.(S.ctx)) return
       // random exploring kept walking it into the sea (drowned, 06:34) and caves: with a home, idle time is spent there, not wandering
@@ -571,13 +640,20 @@ module.exports = function makeGoals(S, M, api, log) {
     note(`step ${s.id}`)
     let r
     // loop detector (general, any step): the same step picked 4 times in a row while the bag did not change = no progress; park that step for 15 min
-    const sig = S.items().map(i => i.name + i.count).sort().join(',')
-    G.picks = (G.picks || []).concat([{ id: s.id, sig }]).slice(-4)
+    // for the food step the place counts too (PARK_WAKE): a run down a cave and a run up under the sky are not the same attempt, and runs 40
+    // blocks apart are not one stuck spot (Wave 17B: 4 runs underground parked food for the surface too)
+    const placeBound = PARK_WAKE.has(s.id)
+    const sig = S.items().map(i => i.name + i.count).sort().join(',') + (placeBound ? (deepBelow() ? '|below' : '|up') : '')
+    const at = placeBound ? parkSpot() : null
+    G.picks = (G.picks || []).concat([{ id: s.id, sig, at }]).slice(-4)
     // (steps whose work does not show in the bag are exempt: the mob farm's kills go into the farm's own chest; it was parked 15 min
     // with mobs dropping, 08:09)
     const NOBAG = new Set(['mob-farm', 'shelter', 'light-home', 'night-home', 'take-cover'])
-    if (!s.synthetic && !NOBAG.has(s.id) && G.picks.length === 4 && G.picks.every(p => p.id === s.id && p.sig === sig)) {
+    const samePlace = (p) => !at || !p.at || Math.hypot(p.at.x - at.x, p.at.y - at.y, p.at.z - at.z) <= PARK_MOVED
+    if (!s.synthetic && !NOBAG.has(s.id) && G.picks.length === 4 && G.picks.every(p => p.id === s.id && p.sig === sig && samePlace(p))) {
       G.cool[s.id] = Date.now() + 15 * 60000; G.picks = []
+      // where it was parked: wakeParked lifts the park once the bot is elsewhere with nothing to eat
+      if (placeBound) { G.parked = G.parked || {}; G.parked[s.id] = { ...at, until: G.cool[s.id] } }
       note(`loop: ${s.id} ran 4 times with no change in the bag, parked for 15 min`)
       stepEnd(s.id, 'parked')
       return
@@ -627,7 +703,9 @@ module.exports = function makeGoals(S, M, api, log) {
     stepEnd(s.id, out || (r === 'explore' ? 'explore' : r ? 'ok' : 'fail'), t0)
     // a hand-over to explore is judged by its walk: one that got somewhere passes (picked again in 2 s); one that walked nowhere fails like any
     // failed run, so its cooldown grows. Counted as a pass, a stuck explore re-picked the food step every 2 s (autopilot-stalled:food, smeo 16:04)
-    const handover = r === 'explore'
+    let handover = r === 'explore'
+    // ...but not into the dark with no home: the hand-over is the same wander as the idle fallback's (Wave 17B). A failed run, with the reason
+    if (handover && darkWithNoHome()) { handover = false; r = false; G.stepWhy = `${s.id}: nothing in sight, and dark outside with no home: not exploring into the night (at ${here()})`; note(G.stepWhy) }
     if (handover) { note(`${s.id}: nothing in sight, exploring`); r = !!(await explore()) }
     if (handover && r) G.cool[s.id] = Date.now() + 2000
     else if (!r) { G.failedCount = (G.failedCount || 0) + 1; G.fails[s.id] = (G.fails[s.id] || 0) + 1; G.cool[s.id] = Date.now() + Math.min(300000, (s.cool || 15000) * G.fails[s.id]); note(`${s.id} failed x${G.fails[s.id]}`) }
