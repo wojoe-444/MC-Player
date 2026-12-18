@@ -97,6 +97,9 @@ module.exports = function makeGoals(S, M, api, log) {
     }
     return 'no full block within 48 blocks'
   }
+  // what the bot can cut with, for the journal: S.equipFor refuses stone with no pickaxe in the bag, so the climb cannot cut a stone roof and
+  // 'no way up' reads the same as a cave with no wall to climb until the result names the pickaxe (work order step-explore)
+  const toolsHeld = () => `pickaxe tier ${tier('pickaxe')}, wood ${S.logs() * 4 + S.planks()} units`
   async function explore(hop = 32, { walkOnly = false } = {}) {
     walkOnly ||= inField()
     let below = false                                   // still underground after the way up failed: one plain local walk, not eight
@@ -151,7 +154,7 @@ module.exports = function makeGoals(S, M, api, log) {
     if (below && !S.skyVisible()) {
       const p = bot.entity.position
       G.exploreStuck = { at: Date.now(), x: p.x, y: p.y, z: p.z }
-      G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock; overhead: ${roofAbove()}`
+      G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock; overhead: ${roofAbove()}; ${toolsHeld()}`
       return false
     }
     G.stepWhy = `no heading walked in ${tries} tries, last: ${why}`      // the journal's result line says why the run walked nowhere
