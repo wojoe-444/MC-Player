@@ -45,6 +45,9 @@ module.exports = function install({
   // a low-health flight from a melee mob holds the `body` lease (taxonomy: walk controls and the pathfinder goal) while it runs: the combat reflex yields
   // the movement keys to it, as it does to breath. Without this the reflex walked the bot up to a zombie at 3/20 hp on most ticks (work order death-smeo444-was-slain-by-zombie)
   const bodyLease = (on) => { if (reflex) { if (on) reflex.claim('body', 1000, 'low-health flight from a melee mob'); else reflex.release('body') } }
+  // the last walk the stuck monitor gave up (brain/nav/stuck.js emits it on the bot), when and where: see retreat
+  let lastGaveUp = { at: -Infinity, pos: null }
+  if (typeof bot.on === 'function') bot.on('stuck-give-up', (e) => { lastGaveUp = { at: now(), pos: (e && e.pos) || bot.entity.position.clone() } })
   const chosen = {}                                        // settings Walter set himself: only these are saved, so a new default is never overridden by an old copy
   try { if (stateFile) { const st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); mode = st.mode || mode; for (const k of ['creeperStrike', 'emergencyEntomb']) if (typeof st[k] === 'boolean' && st[k + 'Chosen'] === true) { C[k] = st[k]; chosen[k] = true } } } catch { /* first run */ }
   if (mode !== 'warn' && mode !== 'fight') mode = 'fight'
@@ -858,6 +861,10 @@ module.exports = function install({
     // the spot we walk to is cover only while no archer in range sees it: a skeleton that moves round to see it sends the flight to a new spot at once,
     // not when the walk ends (work order death-ozogo444-was-shot-by-skeleton: the walk went on into the sight it had gained; test fix-death-ozogo444-was-shot-by-skeleton-walk)
     const coverSeen = archer && !!L.cover && archersNear(bot.entity.position).some(m => seenBy(bot, m, { x: L.cover.x + 0.5, y: L.cover.y, z: L.cover.z + 0.5 }))
+    // A walk the stuck monitor gave up here, after this flight was set, is what dropped the flight at this spot: setting it again from here is the same
+    // walk into the same wall, about once a second, and the stall flag fired on every cycle (work order flag-stuck). The flight waits until the bot is
+    // 2 blocks from that spot. A creeper flight is set again from where the creeper is, so it is never held.
+    if (!d.creeper && L.key === key && !bot.pathfinder.goal && lastGaveUp.at > L.fleeSetAt && d3(bot.entity.position, lastGaveUp.pos) < 2) return
     if (L.key !== key || refresh || coverSeen) {
       L.key = key; L.fleeSetAt = t; L.goalFor = null
       const owner = ownerEntity()
