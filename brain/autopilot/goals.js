@@ -90,6 +90,13 @@ module.exports = function makeGoals(S, M, api, log) {
     return !!(s && p && Date.now() - s.at < STUCK_BELOW_MS && Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z) < 3 && !S.skyVisible())
   }
   G.exploreStuckBelow = stuckBelow
+  // the spot where every heading of a surface explore pass walked nowhere: the passes from within 3 blocks of it wait here for 20 min instead of
+  // walking the same failing headings again (each pass was eight escalating noPath walks, the repeated_failure flood, work order flag-repeated-failure)
+  const FAILED_HERE_MS = 20 * 60000
+  const failedHere = () => {
+    const s = G.exploreFailedAt, p = bot.entity && bot.entity.position
+    return !!(s && p && Date.now() - s.at < FAILED_HERE_MS && Math.hypot(p.x - s.x, p.z - s.z) < 3)
+  }
   // what is overhead, for the journal: skyVisible() counts any full block, so a leaf canopy and a cave roof both read as 'no sky' and the result line must tell them apart
   const roofAbove = () => {
     const p = bot.entity.position, x = Math.floor(p.x), z = Math.floor(p.z), y0 = Math.floor(p.y)
@@ -126,6 +133,8 @@ module.exports = function makeGoals(S, M, api, log) {
     if (S.nightHold) { await S.wait(1500); return false }      // watchdog night guard: no outdoor wandering in the dark (4 deaths)
     if (S.isNight() && st.home) { note('explore: not at night'); await S.wait(1500); return false }   // 'stone: nothing in sight, exploring' walked it into the sea at night (18:42)
     if (!inField() && bot.entity.position.y > 55 && !S.skyVisible()) { const a = await M.ascend(40); note('boxed in: ascend ' + a.ok) }
+    // every heading from this spot walked nowhere a few minutes ago: wait here, and walk again once the hold is over (see failedHere)
+    if (!walkOnly && failedHere()) { G.stepWhy = `every heading walked nowhere from ${Math.floor(bot.entity.position.x)},${Math.floor(bot.entity.position.z)} in the last ${Math.round(FAILED_HERE_MS / 60000)} min; not walked again yet`; await S.wait(3000); return false }
     // walk to a new area along a rotating heading, avoiding oceans by trying other headings when the path fails
     let why = 'no path'
     const tries = below ? 1 : 8
@@ -159,6 +168,7 @@ module.exports = function makeGoals(S, M, api, log) {
       G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock; overhead: ${roofAbove()}; ${toolsHeld()}`
       return false
     }
+    if (!walkOnly && !below) { const p = bot.entity.position; G.exploreFailedAt = { at: Date.now(), x: p.x, z: p.z } }      // no heading walked from here: see failedHere
     G.stepWhy = `no heading walked in ${tries} tries, last: ${why}`      // the journal's result line says why the run walked nowhere
     return false
   }
