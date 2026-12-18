@@ -34,9 +34,18 @@ module.exports = function install({ bot, say, goals, tryGoto, safehand, stopNav 
     state.warned[cond] = now(); say(text)
   }
 
+  // Every walk here is a plain walk (escalate: false): the integrator's gotoNear (the brain/nav Navigator) escalates a walk the plain planner
+  // cannot solve by default, and a station chest a player walled off would be dug out of its room (Wave 14A lab, CF4b).
+  // The navigator's "in reach" is the nearest point of the block's cube; a chest is opened from within 4.5 of its centre (the strict fair-play
+  // reach of the Wave 14A lab; vanilla allows 4.5 + 1 to the box): when the walk stopped farther (4.66 from the input chest's centre, the
+  // lab refused the open: CF4c), one plain step closer.
+  const eyeTo = (pos) => bot.entity.position.offset(0, 1.62, 0).distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5))
   const move = async (ctx, pos, label, radius = 3) => {
     await safehand.ensureSafeForMove()
-    return (gotoNearDep || gotoNear)({ bot, goals, tryGoto, ctx, pos, radius, label, ms: 60000, stop: stopNav })
+    const ok = await (gotoNearDep || gotoNear)({ bot, goals, tryGoto, ctx, pos, radius, label, ms: 60000, stop: stopNav, escalate: false })
+    if (!ok || eyeTo(pos) <= 4.5) return ok
+    await gotoNear({ bot, goals, tryGoto, ctx, pos, radius: 2, reach: 0, label, ms: 20000, stop: stopNav, escalate: false })
+    return eyeTo(pos) <= 4.5
   }
 
   // Walter's rule: only touch what a crosshair could point at. Walks to a spot with a clear view when needed.

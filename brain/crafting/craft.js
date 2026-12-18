@@ -5,7 +5,7 @@ const { resolve, pretty } = require('./names')
 const { plan, maxFeasible, tally } = require('./planner')
 const FS = require('../autopilot/fastscan')
 const { Vec3 } = require('vec3')
-const { dimOf, sleep } = require('../util')
+const { dimOf, sleep, gotoNear: stepNear } = require('../util')
 const { createRecipeBook } = require('./recipebook')
 
 const withTimeout = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} timed out`)), ms) })]).finally(() => clearTimeout(t)) }
@@ -94,6 +94,14 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
   }
   const viewNote = (noView) => noView.length ? ` No clear line to ${noView.length === 1 ? 'the chest' : 'some chests'} at ${noView.slice(0, 2).join(' and ')} (walls in the way), so I left ${noView.length === 1 ? 'it' : 'them'} alone.` : ''
 
+  const eyeTo = (pos) => bot.entity.position.offset(0, 1.62, 0).distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5))
+  // The navigator's "in reach" is the nearest point of the block's cube; a chest or a table is used from within 4.5 of its centre (the strict
+  // fair-play reach of the Wave 14A lab; vanilla allows 4.5 + 1 to the box). When the walk stopped farther, one plain step closer (it stopped
+  // 4.66 from the centre and the lab refused the open or the craft: CF1c, CF1d).
+  async function closer(ctx, pos, label) {
+    if (eyeTo(pos) > 4.5 && typeof api.tryGoto === 'function' && api.goals) await stepNear({ bot, goals: api.goals, tryGoto: api.tryGoto, ctx, pos, radius: 2, reach: 0, label, ms: 20000, stop: api.stopNav, escalate: false })
+    return eyeTo(pos) <= 4.5
+  }
   async function findTable(ctx, opts = {}) {
     const tableId = reg.blocksByName.crafting_table.id
     const me = bot.entity.position
@@ -104,22 +112,29 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
     for (const pos of cands.slice(0, 3)) {
       await api.safehand.ensureSafeForMove()
       ctx.progress('walking to a crafting table')
-      const ok = await api.gotoNear({ pos, radius: 2, label: 'the crafting table', ctx, ms: 60000 })
-      if (!ok) continue
+      // a plain walk: the integrator's gotoNear escalates by default and would dig a walled-off table out of a player's room (Wave 14A, CF2b)
+      const ok = await api.gotoNear({ pos, radius: 2, label: 'the crafting table', ctx, ms: 60000, escalate: false })
+      if (!ok || !(await closer(ctx, pos, 'the crafting table'))) continue
       const blk = bot.blockAt(pos)
       if (blk && blk.name === 'crafting_table' && await ensureView(ctx, pos)) return blk
     }
     return null
   }
 
-  async function gather(ctx, route, skip, taken, noView) {
+  // To a chest (fetching, putting back): a plain walk, since the integrator's gotoNear escalates by default and would dig a walled-off chest
+  // out of a player's room (Wave 14A, CF2a); then within 4.5 of its centre.
+  async function walkToChest(ctx, pos) {
+    const near = await api.gotoNear({ pos, radius: 3, label: 'a chest', ctx, ms: 60000, escalate: false })
+    return near && closer(ctx, pos, 'a chest')
+  }
+
+  async function gather(ctx, route, skip, taken, noView, takenFrom = null) {
     let i = 0
     for (const stop of route) {
       ctx.checkpoint()
       ctx.progress(`chests ${++i}/${route.length}`)
       await api.safehand.ensureSafeForMove()
-      const near = await api.gotoNear({ pos: stop.pos, radius: 3, label: 'a chest', ctx, ms: 60000 })
-      if (!near) { skip.add(stop.key); api.log('crafting', `could not reach chest ${stop.key}`); continue }
+      if (!(await walkToChest(ctx, stop.pos))) { skip.add(stop.key); api.log('crafting', `could not reach chest ${stop.key}`); continue }
       const blk = bot.blockAt(stop.pos)
       if (!blk || !chests.CHEST_NAMES.has(blk.name)) { if (blk) chests.gone(stop.key); skip.add(stop.key); continue }
       if (!await ensureView(ctx, stop.pos)) { skip.add(stop.key); noView.push(stop.key); api.log('crafting', `no clear line to chest ${stop.key}`); continue }
@@ -136,6 +151,7 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
           seen[name] -= n
           if (!seen[name]) delete seen[name]
           taken.set(name, (taken.get(name) || 0) + n)
+          if (takenFrom) { const rec = takenFrom.get(stop.key) || { pos: stop.pos, items: new Map() }; rec.items.set(name, (rec.items.get(name) || 0) + n); takenFrom.set(stop.key, rec) }
         }
         chests.observe(stop.key, seen)
       } catch (e) { skip.add(stop.key); api.log('crafting', `chest ${stop.key}: ${e.message}`) }
@@ -219,9 +235,61 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
     throw new Error(`${lastErr ? lastErr.message : 'no way to craft it'}${tried > 1 ? ` (tried ${tried} ways, details in idle.log)` : ''}`)
   }
 
+  // A job that had everything but could not craft puts back what it took out of the chests for it: each chest gets what came out of it, as far
+  // as the bag still holds it (never more). Without this a craft that found no table kept Walter's logs and cobblestone (Wave 14A lab, CF2b).
+  // Plain walks and a clear view only; a chest that cannot be reached keeps its share in the bag (logged).
+  async function giveBack(ctx, takenFrom) {
+    const back = []
+    for (const [k, rec] of takenFrom) {
+      const items = [...rec.items].map(([name, n]) => [name, Math.min(n, have(name))]).filter(([, n]) => n > 0)
+      if (!items.length) continue
+      await api.safehand.ensureSafeForMove()
+      ctx.progress('putting back what I took')
+      const blk0 = bot.blockAt(rec.pos)
+      if (!(await walkToChest(ctx, rec.pos)) || !blk0 || !chests.CHEST_NAMES.has(blk0.name) || !(await ensureView(ctx, rec.pos))) { api.log('crafting', `could not put ${items.map(([n, c]) => c + ' ' + n).join(', ')} back into chest ${k}`); continue }
+      let win
+      try {
+        win = await bot.openContainer(bot.blockAt(rec.pos))
+        for (const [name, n] of items) { try { await win.deposit(idOf(name), null, n); back.push(`${n} ${pretty(name)}`) } catch (e) { api.log('crafting', `putting ${name} back into ${k}: ${e.message}`) } }
+        const seen = {}
+        for (const it of win.containerItems()) seen[it.name] = (seen[it.name] || 0) + it.count
+        chests.observe(k, seen)
+      } catch (e) { api.log('crafting', `chest ${k}: ${e.message}`) }
+      finally { try { win && win.close() } catch {} }
+    }
+    return back
+  }
+
+  // A table remembered from an earlier step of the job (craftMany, toolSet) is used only while it is still within reach and in view: a later
+  // item's chest trip walks away from it, and a craft at a table out of reach is refused (the tool set failed at the axe, Wave 14A lab, CF1b).
+  async function tableStillUsable(ctx, table) {
+    const b = table && bot.blockAt(table.position)
+    if (!b || b.name !== 'crafting_table') return false
+    if (eyeTo(b.position) > 4.5) return false
+    return ensureView(ctx, b.position)
+  }
+
   // Only for callers whose job allows placing (api.crafting.craft(..., { placeTable: true })): put a crafting table on the floor next to the
   // bot, from the bag or crafted from planks. Never replaces or breaks a block, needs air above the floor block and a clear view of it.
-  const NO_PLACE_ON = /(chest|barrel|furnace|smoker|door|gate|ladder|sign|rail|torch|lantern|bed|sapling|farmland|lava|water|fire|glass_pane|bars|hopper|dropper|dispenser|spawner|portal|slab|stairs|trapdoor)/
+  // a right-click on a block with a use opens, tunes or toggles it and places nothing (vanilla useItemOn without sneaking): a note block
+  // under the table's cell was tuned instead (Wave 14A lab, CF3)
+  const NO_PLACE_ON = /(chest|barrel|furnace|smoker|door|gate|ladder|sign|rail|torch|lantern|bed|sapling|farmland|lava|water|fire|glass_pane|bars|hopper|dropper|dispenser|spawner|portal|slab|stairs|trapdoor|note_block|shulker_box|crafting_table|crafter|anvil|enchanting_table|brewing_stand|beacon|lectern|loom|cartography_table|grindstone|stonecutter|smithing_table|bell|jukebox|lever|repeater|comparator|daylight_detector|cake|respawn_anchor|decorated_pot|chiseled_bookshelf|flower_pot|vault|button|candle)/
+  // entities whose box never stops a block being placed (vanilla Entity.blocksBuilding is false); every other box does, the bot's own included
+  const NO_BLOCKS_BUILDING = /^(item|experience_orb|arrow|spectral_arrow|trident|snowball|egg|ender_pearl|fishing_bobber|potion|splash_potion|lingering_potion|experience_bottle|eye_of_ender|firework_rocket|item_frame|glow_item_frame|painting|leash_knot|marker|interaction|block_display|item_display|text_display)$/
+  const boxIn = (e, c, pad = 0.01) => {
+    const p = e && e.position
+    if (!p) return false
+    const w = (e.width || 0.6) / 2, h = e.height || 1.8
+    return p.x - w < c.x + 1 + pad && p.x + w > c.x - pad && p.y < c.y + 1 + pad && p.y + h > c.y - pad && p.z - w < c.z + 1 + pad && p.z + w > c.z - pad
+  }
+  // the bot's own 0.6 x 1.8 box: standing at x = 5.85 it reaches into the cell x = 6, and the server refuses a table there (Wave 14A lab, CF3)
+  const selfIn = (c) => boxIn(bot.entity, c)
+  // anybody else's box (Walter, a villager, a cow): refused by the server too (Wave 14A lab, CF3)
+  const othersIn = (c) => Object.values(bot.entities || {}).some(e => e && e !== bot.entity && e.isValid !== false && !NO_BLOCKS_BUILDING.test(e.name || '') && boxIn(e, c))
+  // a cell of a 1-wide passage (open on two opposite sides, shut on the other two): a table there plugs a doorway or a corridor (Wave 14A lab, CF3)
+  const openAt = (p) => { const a = bot.blockAt(p), b = bot.blockAt(p.offset(0, 1, 0)); return !!a && !!b && a.boundingBox === 'empty' && b.boundingBox === 'empty' }
+  const shutAt = (p) => { const a = bot.blockAt(p), b = bot.blockAt(p.offset(0, 1, 0)); return (!!a && a.boundingBox === 'block') || (!!b && b.boundingBox === 'block') }
+  const inPassage = (c) => [[1, 0], [0, 1]].some(([x, z]) => openAt(c.offset(x, 0, z)) && openAt(c.offset(-x, 0, -z)) && shutAt(c.offset(z, 0, x)) && shutAt(c.offset(-z, 0, -x)))
   async function placeTable(ctx, opts = {}) {
     if (!have('crafting_table')) {
       ctx.progress('making a crafting table')
@@ -240,11 +308,17 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
       const b = bot.blockAt(ref), a1 = bot.blockAt(ref.offset(0, 1, 0)), a2 = bot.blockAt(ref.offset(0, 2, 0))
       if (!b || b.boundingBox !== 'block' || NO_PLACE_ON.test(b.name)) continue
       if (!a1 || a1.name !== 'air' || !a2 || a2.name !== 'air') continue
+      if (inPassage(ref.offset(0, 1, 0))) continue
       cands.push({ ref, d: Math.abs(dx) + Math.abs(dz) })
     }
     cands.sort((a, b) => a.d - b.d)
-    for (const { ref } of cands.slice(0, 4)) {
+    let tries = 0
+    for (const { ref } of cands) {
+      if (tries >= 4) break
       ctx.checkpoint()
+      // checked at the click (a mob or a player may have walked in): a cell a box stands in is skipped without spending a try
+      if (selfIn(ref.offset(0, 1, 0)) || othersIn(ref.offset(0, 1, 0))) continue
+      tries++
       if (!await ensureView(ctx, ref)) continue
       try {
         await bot.equip(item, 'hand')
@@ -347,9 +421,10 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
     const id = idOf(st.name)
     // "count" means this many more: remember the target total so a preempted job that resumes does not craft twice
     if (st.goal == null) { st.before = have(st.name); st.goal = st.before + st.count }
-    const skip = new Set(), taken = new Map(), noView = []
+    const skip = new Set(), taken = new Map(), noView = [], takenFrom = new Map()
     const made = () => have(st.name) - st.before
-    const done = (ok, text, extra) => ({ ok, text: clip(text), made: made(), ...extra })
+    let result = null, complete = false
+    const done = (ok, text, extra) => (result = { ok, text: clip(text), made: made(), ...extra })
     const plans = (n) => planFor(id, n, skip, useChests)
     const none = (want, p) => done(false, missingLine({ name: st.name, count: want, p }, viewNote(noView), useChests), { missing: tally(p.missing, nameOf) })
     try {
@@ -373,7 +448,7 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
         if (!canFit(additions)) return done(false, `My bag is too full for ${pretty(st.name)}: I would have to take ${tally(p.take, nameOf).join(', ')}. Please clear a few slots.`)
         const route = chests.assign(list, reg, p.take, bot.entity.position, skip)
         if (!route.length) break
-        await gather(ctx, route, skip, taken, noView)
+        await gather(ctx, route, skip, taken, noView, takenFrom)
       }
       // final plan from what is in the bag now
       ctx.checkpoint()
@@ -388,8 +463,10 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
         partialFrom = want
       }
       if (use.take.size) return done(false, `The chests did not have everything (${tally(use.take, nameOf).join(', ')} not found). Say "index chests" to refresh my list.${viewNote(noView)}`)
+      complete = true          // the bag holds every ingredient from here on
       if (!canFit(new Map([[st.name, use.yield]]))) return done(false, `My bag has no room for the ${pretty(st.name)}. Please clear a few slots.`)
       let table = session.table || null
+      if (table && !(await tableStillUsable(ctx, table))) { await closeSession(session); session.table = table = null }
       if (use.needsTable && !table) {
         table = await findTable(ctx, opts)
         if (!table && opts.placeTable && st.name !== 'crafting_table') table = await placeTable(ctx, opts)
@@ -413,6 +490,13 @@ module.exports = function createCrafter({ api, chests, config, recipesOf }) {
       return done(false, `Couldn't finish crafting ${pretty(st.name)}: ${e.message}`)
     } finally {
       if (!opts.session) { try { await closeSession(session); if (bot.currentWindow) bot.closeWindow(bot.currentWindow) } catch {} }
+      // A job that had every ingredient but could not craft (no table in reach, no room, a refused craft) puts back what it took out of the
+      // chests. Short of ingredients it keeps the part it found, ready for the next try (test/crafting.test.js, the stale index). Not after a
+      // stop: an AbortError leaves `result` unset.
+      if (result && !result.ok && complete && takenFrom.size) {
+        try { const back = await giveBack(ctx, takenFrom); if (back.length) result.text = clip(`${result.text} I put back ${back.slice(0, 3).join(', ')}.`) }
+        catch (e) { if (e && e.name === 'AbortError') throw e; api.log('crafting', `putting things back: ${e.message}`) }
+      }
     }
   }
 

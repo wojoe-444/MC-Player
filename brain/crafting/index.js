@@ -8,6 +8,7 @@ const makeChests = require('./chests').create
 const makeCrafter = require('./craft')
 const makeFinder = require('./find')
 const config = require('./config.json')
+const { withPlankVariants } = require('../autopilot/plankvariants')
 
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) } catch { return fallback } }
 
@@ -29,7 +30,9 @@ function register(api) {
   const chests = makeChests({ dir: api.dir, overlayFile: api.statePath('crafting-chests.json'), indexFile: config.chestIndexFile, furnaceConfig: furnaceCfg, rules: { ...config, reserved: require('../storage-model').makeReserved(process.env.BOT_REGISTRY || path.join(__dirname, '..', '..', '..', 'bot-shared', 'registry.json')) }, now: api.now, log })
   const Recipe = require('prismarine-recipe')(reg).Recipe
   const recipeCache = new Map()
-  const recipesOf = (id) => { if (!recipeCache.has(id)) recipeCache.set(id, Recipe.find(id, null)); return recipeCache.get(id) }
+  // minecraft-data lists each planks recipe for the plain log only; the server takes the whole log tag (stripped logs, woods, stripped woods,
+  // hyphae): without these a chest of the Earth map's oak_wood was "missing oak planks" (Wave 14A lab, CF1c)
+  const recipesOf = (id) => { if (!recipeCache.has(id)) recipeCache.set(id, withPlankVariants(Recipe.find(id, null), reg.items[id], reg, Recipe)); return recipeCache.get(id) }
 
   const crafter = makeCrafter({ api, chests, config, recipesOf })
   const finder = makeFinder({ api, chests, config, outFile: api.statePath('find-last.txt') })

@@ -26,7 +26,10 @@ How it works:
 3. In each chest it reads the real contents, withdraws at most the planned amount, re-plans, then crafts. If the chest held less than
    the index said it crafts what it can (`Crafted 32 ... (wanted 48; out of ingredients: ...)`) or reports exactly what is missing.
 4. 3x3 recipes need a table: nearest visible `crafting_table` within 64, then the known one from `config.json` (-1051,151,2320).
-   2x2 recipes (sticks, planks, ...) are crafted in the bag without walking.
+   2x2 recipes (sticks, planks, ...) are crafted in the bag without walking. A table remembered from an earlier item of the same job
+   (`craftMany`, `toolSet`) is used only while it is still within 4.5 blocks and in view; after a chest trip the bot walks back to it.
+   Planks come from the whole log tag the server accepts: plain and stripped logs, woods, stripped woods, stripped bamboo, stems and hyphae
+   (`../autopilot/plankvariants.js`), so a chest of the Earth map's `oak_wood` is not "missing oak planks".
 5. Runs as one scheduler task `craft` at `PRIORITY.CHAT`, `onUserStop: 'cancel'`; it calls `safehand.ensureSafeForMove()` before every walk
    and checks `ctx.checkpoint()` between steps. A preempted job resumes toward the same target total (no double crafting).
 
@@ -35,7 +38,20 @@ Line of sight (Walter's survival-legit rule): before it opens a chest or uses a 
 `No clear line to the chest at x,y,z (walls in the way)`. If `api.ensureLineOfSight` does not exist the module fails closed (opens nothing).
 `find` only reads the index and loaded blocks, so it needs no line of sight.
 
-Safety rules it keeps: no digging/placing; never takes `lava_bucket`; never takes anything from the furnace stations' fuel and input
+Walks (Wave 14A real-physics lab, `test/crafting-and-furnace.physics.test.js`): every walk to a chest or a table passes `escalate: false`.
+The integrator's `api.gotoNear` (the brain/nav Navigator) escalates by default, and a chest or table a player walled off would otherwise be
+dug out of its room. The navigator's "in reach" is the nearest point of the block's cube; a chest or table is used from within 4.5 blocks
+of its centre (the lab's strict fair-play reach; vanilla allows 4.5 + 1 to the box), so when a walk stops farther the bot
+takes one plain step closer. A job that had every ingredient but could not craft
+(no table in reach, no room) puts back what it took, into the chest each item came from. A job short of ingredients keeps the part it
+found, and a stop (AbortError) puts nothing back.
+
+The portable table (`api.crafting.craft(..., { placeTable: true })`, for callers whose job allows placing) goes on plain floor next to
+the bot. Never on a block a right-click would use (chest, furnace, table, note block, anvil, shulker box, ...), never into the bot's own
+box (standing at x = 5.85 its box reaches into x = 6) or anybody else's, never into a 1-wide doorway or corridor. Occupied cells cost no
+attempt; four clicks at most. The table is not taken back afterwards (it stays as a work table for the next job).
+
+Safety rules it keeps: no digging; no placing except that table on request; never takes `lava_bucket`; never takes anything from the furnace stations' fuel and input
 chests, nor buckets from their output chests (rules in `config.json`, positions from `brain/furnace-config.json`); refuses to take items
 when the bag cannot hold them (no piles on the ground); chat is one line when it starts a trip and one line at the end.
 
