@@ -200,3 +200,15 @@ test('seal(): the block must really appear (blockUpdate): a placement the server
   const r = await makeEntomb({ bot, sleep: () => Promise.resolve() }).seal()
   assert.strictEqual(r.ok, false); assert.ok(r.open > 0); assert.strictEqual(r.placed, 0); assert.ok(calls >= 2)
 })
+test('seal(): cancels an active bite via _eatCancel before equipping filler blocks so auto-eat does not wedge', async () => {
+  const { bot } = rig({ pos: [0.5, 64, 0.5], items: ['stone_pickaxe', 'cobblestone'] }); cave(bot); blockOps(bot); bot.give('cobblestone', 30)
+  const order = []
+  bot.autoEat = { isEating: true }
+  bot._eatCancel = (reason) => { order.push('cancel:' + reason); bot.autoEat.isEating = false }
+  const origEquip = bot.equip
+  bot.equip = async (item, dest) => { order.push('equip:' + item.name); return origEquip(item, dest) }
+  const r = await makeEntomb({ bot, sleep: () => Promise.resolve() }).seal()
+  assert.strictEqual(r.ok, true)
+  assert.strictEqual(order[0], 'cancel:entomb placing', 'must cancel eating before swapping hand: ' + JSON.stringify(order))
+  assert.strictEqual(order[1], 'equip:cobblestone', 'then equip filler block: ' + JSON.stringify(order))
+})

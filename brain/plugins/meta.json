@@ -5,5 +5,5 @@
   "summary": "Community mineflayer plugins (auto-eat, armor-manager) loaded from vendor/.",
   "requires": [],
   "provides": [],
-  "claims": []
+  "claims": ["hands"]
 }

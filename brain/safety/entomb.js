@@ -159,8 +159,11 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     return best[0] || null
   }
   // Place one filler block at `target` against the visible face `r`. Waits for the block to appear (the server's blockUpdate) and retries once.
+  const eatingNow = () => { try { return (bot._reflexes && bot._reflexes.heldByOther('hands', 'safety') === 'eat') || !!(bot.autoEat && bot.autoEat.isEating) } catch { return false } }
   async function placeOne(target, r) {
     if (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500) return false   // a mob in reach: the sword has the hand (combat), walling in waits (no slot flip-flop, review of #20)
+    // emergency sealing beats a bite in progress, but cancelling cleanly via brain/plugins prevents the 3 s timeout / wedged "Already eating!" (live LAN 62616, Wave 13D)
+    if (eatingNow() && typeof bot._eatCancel === 'function') { try { bot._eatCancel('entomb placing') } catch { /* ignore */ } }
     const refBlock = bot.blockAt(r.ref)
     if (canSee && refBlock && !(await canSee(refBlock))) return false
     const here = bot.blockAt(target)
