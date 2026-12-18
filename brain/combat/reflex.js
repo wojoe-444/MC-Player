@@ -54,7 +54,15 @@ function create(bot, overrides = {}, hooks = {}) {
   // another layer is placing a block right now (nav pillar): switching to the sword made it try to place the sword (20:25)
   // a mob in melee range beats a placing job: safety walling itself in held the cobblestone while a zombie killed OzoGo444 in four hits (08:26)
   let meleeClose = false, equipping = false
-  const holdSlot = (it) => { if (!it) return false; { const h = bot._reflexes && bot._reflexes.heldByOther('hands', 'combat'); if (h && (h !== 'placer' || (/_sword$|_axe$/.test(it.name) && !meleeClose))) return false }   /* safehand holds the slot: nothing; a placing job: no weapon swap */ if (!bot._reflexes && (bot._placingUntil || 0) > Date.now() && /_sword$|_axe$/.test(it.name)) return false; const s = it.slot - 36; if (s >= 0 && s < 9) { if (bot.quickBarSlot !== s) bot.setQuickBarSlot(s); return true }
+  // Someone is eating (brain/plugins holds the `hands` lease as 'eat' for the whole bite; without a registry, auto-eat's own flag). A slot switch,
+  // a bow draw, a raised shield or a released use key all stop the bite: against a skeleton 12 blocks off the bow and the sword went into the
+  // hand mid-bite, auto-eat timed out, "Already eating!" followed and OzoGo444 was shot three times in 50 minutes with food in the bag (live LAN
+  // 62616, Wave 13D). The bite goes on unless a melee mob is in reach: then the sword wins at once (a zombie never meets a bot holding bread).
+  const eatingNow = () => { const r = bot._reflexes; if (r && r.heldByOther('hands', 'combat') === 'eat') return true; try { return !!(bot.autoEat && bot.autoEat.isEating) } catch { return false } }
+  const eatHolds = () => !meleeClose && eatingNow()
+  // a melee mob in reach while eating: stop the bite cleanly through brain/plugins (it gives the hand back now instead of after auto-eat's 3 s timeout)
+  const yieldEat = () => { if (!eatingNow()) return; stats.eatYields = (stats.eatYields || 0) + 1; try { if (bot._eatCancel) bot._eatCancel('melee mob in reach') } catch {} }
+  const holdSlot = (it) => { if (!it) return false; if (eatHolds()) { stats.eatHandHolds = (stats.eatHandHolds || 0) + 1; return false } if (meleeClose) yieldEat(); { const h = bot._reflexes && bot._reflexes.heldByOther('hands', 'combat'); if (h && h !== 'eat' && (h !== 'placer' || (/_sword$|_axe$/.test(it.name) && !meleeClose))) return false }   /* safehand holds the slot: nothing; a placing job: no weapon swap; eating: only for a melee mob in reach */ if (!bot._reflexes && (bot._placingUntil || 0) > Date.now() && /_sword$|_axe$/.test(it.name)) return false; const s = it.slot - 36; if (s >= 0 && s < 9) { if (bot.quickBarSlot !== s) bot.setQuickBarSlot(s); return true }
     // not in the hotbar (a sword that was just crafted, food picked up with a full hotbar): swap it in through the inventory instead of giving up. One swap at a time.
     if (!equipping && (!bot.heldItem || bot.heldItem.name !== it.name)) { equipping = true; stats.invEquips = (stats.invEquips || 0) + 1; Promise.resolve(bot.equip(it, 'hand')).catch(() => {}).then(() => { equipping = false }) }
     return false }
@@ -69,6 +77,9 @@ function create(bot, overrides = {}, hooks = {}) {
   function shield(on) {
     if (on === shielding) return
     if (on && !hasShield()) return
+    // eating owns the use key: raising the off-hand shield replaces the bite (vanilla startUsingItem), and lowering it (deactivateItem) releases
+    // the bite too. The shield stays down while the bite runs; a shield that was up when the bite began is already down (auto-eat re-pressed use).
+    if (eatHolds()) { if (on) { stats.eatShieldHolds = (stats.eatShieldHolds || 0) + 1; return } shielding = false; return }
     shielding = on; if (on) stats.shieldUps++
     if (on) { bot.activateItem(true) } else { bot.deactivateItem() }
   }
@@ -208,7 +219,7 @@ function create(bot, overrides = {}, hooks = {}) {
       for (const up of gear.armorUpgrades(items(), worn)) { await bot.equip(up.item, up.slot); stats.organizeMoves++ }
       const sh = bot.inventory.slots[45]
       if (!sh || sh.name !== 'shield') { const it = find(/^shield$/); if (it) { await bot.equip(it, 'off-hand'); stats.organizeMoves++ } }
-      const sw = sword(); if (sw) { await bot.equip(sw, 'hand'); stats.organizeMoves++ }
+      const sw = sword(); if (sw && !eatHolds()) { await bot.equip(sw, 'hand'); stats.organizeMoves++ }   // not over a bite in progress
       for (const it of [bowItem(), food()]) {
         if (it && !(it.slot >= 36 && it.slot <= 44)) {
           const used = new Set(items().filter(i => i.slot >= 36 && i.slot <= 44).map(i => i.slot))
@@ -556,6 +567,8 @@ function create(bot, overrides = {}, hooks = {}) {
     const closeThreat = live.find(t => t.reach < 5 && t.kind !== 'ranged')
     const dead = !!e && !!e.metadata && typeof e.metadata[9] === 'number' && e.metadata[9] <= 0   // the corpse of the target (20 ticks of death animation)
     if (!e || !e.position || dead || closeThreat) { cancelDraw(); return true }
+    // a bite began mid-draw (auto-eat put the food in the hand): the draw is gone, and releasing the use key now would stop the bite, not loose an arrow
+    if (eatHolds()) { bowState = null; stats.drawCancels = (stats.drawCancels || 0) + 1; return true }
     const aim = bowAim(e)
     if (aim) bot.look(aim.yaw, aim.pitch, true); else face(aimPoint(e))
     if (age >= P.bowDraw) {
