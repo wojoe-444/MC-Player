@@ -11,6 +11,7 @@ const DEFAULTS = {
   ownerWarnRange: 14,  // mob near Walter (not the bot)
   fightRange: 9,       // mobs inside this are "close" and get a reaction (ranged mobs: rangedRange)
   rangedRange: 14,
+  archerFleeRange: 16,   // at low health an archer is a threat out to this many blocks: a skeleton's arrows reach 15 and its flight runs to 16 (runtime.js retreat)
   retreatRange: 7,     // in warn mode, back away when a mob is this close
   minFightHealth: 9.5,   // below this never fight (except desperate self-defence), always retreat
   recoverHealth: 14,   // once low, stay in "recovering" until this
@@ -74,11 +75,13 @@ function assess(s, cfg = {}) {
   }
   list.sort((a, b) => b.prof.danger - a.prof.danger || a.dist - b.dist)
   const rangeOf = (m) => m.prof.range || (m.prof.kind === 'ranged' ? C.rangedRange : m.prof.kind === 'explosive' ? C.creeperWatch : C.fightRange)
-  const near = list.filter(m => m.dist <= rangeOf(m))
-  out.threats = near
-
   // 8 health or less: disengage. Hide in the nearest known shelter when there is one (post-mortem: the bot used to stand and hold in the open).
   const lowHealth = s.health <= C.minFightHealth || (!!s.recovering && s.health < C.recoverHealth)
+  // at low health an archer counts out to archerFleeRange: a skeleton shoots from 15 blocks and stands there, and beyond rangedRange (14) it was
+  // "recover" (no flight) while the bot stood in its fire (work order death-ozogo444-was-shot-by-skeleton)
+  const near = list.filter(m => m.dist <= (lowHealth && m.prof.kind === 'ranged' ? Math.max(rangeOf(m), C.archerFleeRange) : rangeOf(m)))
+  out.threats = near
+
   const shelterOk = !!s.shelter && s.shelter.dist <= C.shelterMax
   const nightOpen = !!s.night && !!s.outdoors
   const lowHealthRetreat = (lowHealth || nightOpen) && shelterOk ? 'shelter' : lowHealth ? 'owner' : 'away'
