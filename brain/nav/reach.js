@@ -99,8 +99,11 @@ class Breaches {
     const item = this.itemFor(rec)
     if (!item) { r.log(`breach: nothing to close ${rec.name} at ${rec.x},${rec.y},${rec.z} with`); return false }
     const fx = rec.x + 0.5 - rec.from.x, fy = rec.y + 0.5 - rec.from.y, fz = rec.z + 0.5 - rec.from.z
-    const ax = Math.abs(fx), ay = Math.abs(fy), az = Math.abs(fz)
-    const u = ax >= ay && ax >= az ? [Math.sign(fx), 0, 0] : az >= ay ? [0, 0, Math.sign(fz)] : [0, Math.sign(fy), 0]
+    const ax = Math.abs(fx), az = Math.abs(fz)
+    // the far side is away from where the bot stood when it broke the block. `from` is the FEET: a block broken at head height in front of the
+    // bot has its centre 1.5 above them, which read as "dug from below", so the spots to close it from were looked for on top of the wall and
+    // the upper half of every 2-high hole stayed open (N3 E). Only a block straight above or below the bot (under half a block off) is vertical.
+    const u = Math.max(ax, az) >= 0.5 ? (ax >= az ? [Math.sign(fx), 0, 0] : [0, 0, Math.sign(fz)]) : [0, Math.sign(fy) || 1, 0]
     const spots = []
     for (let k = 1; k <= 2; k++) for (const dy of [0, -1, 1]) spots.push(new Vec3(rec.x + u[0] * k, rec.y + u[1] * k + dy, rec.z + u[2] * k))
     const standable = (s) => { const f = bot.blockAt(s.offset(0, -1, 0)), a = bot.blockAt(s), h = bot.blockAt(s.offset(0, 1, 0)); return f && a && h && f.boundingBox === 'block' && !HAZARD.test(f.name) && a.boundingBox === 'empty' && h.boundingBox === 'empty' }
@@ -206,8 +209,15 @@ class Reach {
   }
   dist(t) { const p = this.bot.entity.position; return Math.hypot(t.x + 0.5 - p.x, t.z + 0.5 - p.z) + (t.y == null ? 0 : Math.abs(t.y - p.y) * 0.5) }
   isHazard(b) { return !!b && HAZARD.test(b.name) }
+  // a dig that lets a liquid into the hole: lava on any side, water on the top or a side (it does not flow up). Water let into a 2-high tunnel
+  // fills it and drowns the bot (drowning is the top killer, brain/nav/movements.js), so the hand digs refuse it as the planner does
+  // (Movements.dontCreateFlow): the beeline dug the stone beside a wall of water twice and swam on (test/nav.reach-escalation.physics.test.js N3 D)
   floodRisk(c) {
-    for (const [dx, dy, dz] of SIX) { const b = this.blk(c.x + dx, c.y + dy, c.z + dz); if (b && b.name === 'lava') return true }
+    for (const [dx, dy, dz] of SIX) {
+      const b = this.blk(c.x + dx, c.y + dy, c.z + dz)
+      if (!b) continue
+      if (b.name === 'lava' || (dy !== -1 && b.name === 'water')) return true
+    }
     return false
   }
   attachedTo(b, movements) {            // does something hang on this block (a ladder, a torch, a sign ...)? Walter: never dig a ladder's wall.
@@ -284,6 +294,13 @@ class Reach {
       this.log(`reach: "${label}" ${r ? 'failed (' + r.err + ')' : 'starts digging'}; escalating toward ${target.x},${target.y},${target.z}`)
       const res = await this.escalate(goal, target, run, opts)
       if (this.stopped(run)) return { label, ok: false, secs: secs(), err: this.run !== run || run.cancelled === 'replaced' ? 'replaced' : 'aborted' }
+      // putting a broken wall back (Breaches.finish) walks to the cells it closes, away from the goal: an "arrived" go-to ended 2.5 blocks short
+      // of it (N3 E). Walk back with a plain go-to (dig mode is off again) and report what that walk found.
+      if (res.ok && !this.satisfied(goal)) {
+        const back = await nav.gotoOnce(goal, { label, ms: 30000, isAborted: () => this.stopped(run), netherOk: opts.netherOk })
+        if (this.stopped(run)) return { label, ok: false, secs: secs(), err: this.run !== run || run.cancelled === 'replaced' ? 'replaced' : 'aborted' }
+        if (!back.ok) { res.ok = false; res.err = 'could not get back after closing the wall (' + back.err + ')' }
+      }
       this.last = { label, ok: res.ok, err: res.err || null, via: res.via || null, secs: secs(), at: Date.now() }
       if (res.ok) this.stats.solved++; else if (!this.stopped(run)) this.stats.gaveUp++
       this.log(`reach: "${label}" ${res.ok ? 'arrived via ' + res.via : 'ended: ' + res.err} after ${secs()}s`)
@@ -297,6 +314,9 @@ class Reach {
     const nav = this.nav, bot = this.bot
     const budget = Math.ceil((opts.maxMs || this.cfg.maxMs) / 50)
     const start = this.t
+    // the budget bounds the hand-driven level too, not only the start of a round: one round of 70+ moves ran a 60 s budget to 75-82 s
+    // (test/nav.reach-escalation.physics.test.js N3 B-D), and plan.js gives escalating go-tos a step's time box
+    run.deadline = start + budget
     let best = this.dist(target), stall = 0, via = 'plan'
     nav.enterDigMode()
     run.digMode = true
@@ -361,6 +381,7 @@ class Reach {
     const visits = new Map()
     let fails = 0, did = 0
     while (did++ < steps && !this.stopped(run)) {
+      if (run.deadline && this.t >= run.deadline) return { ok: false, err: 'out of time' }
       await this.lethalPause(run)
       if (this.stopped(run)) break
       if (this.satisfied(goal)) return { ok: true }
