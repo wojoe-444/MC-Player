@@ -405,7 +405,7 @@ module.exports = function install({
       const heldWall = entombHeldAt > 0 && snap.now - entombHeldAt < 3000      // a wall-in was wanted and held back for a melee mob in reach just now
       deaths.sample({
         health: snap.health, food: bot.food, pos: { x: snap.me.pos.x, y: snap.me.pos.y, z: snap.me.pos.z }, light: here && typeof here.light === 'number' ? here.light : null,
-        underground: light.underground(), loadout: loadout.summary(), phase: cs.phase,
+        underground: light.underground(), loadout: loadout.summary(), phase: cs.phase, stand: d.stand || null,
         mobs: snap.mobs.map(m => ({ name: m.name, dist: Math.round(d3(snap.me.pos, m.pos)) })).filter(m => m.dist <= 24),
         doing: entombed ? 'walled in' : `${d.action} ${d.target ? d.target.name : ''} (${d.reason || 'calm'})${d.action === 'flee' ? ` via ${fleeGoal}${archerInSight(snap) ? ', archer in sight' : ''}${combatEngaged() ? ', combat reflex engaged' : ''}${heldWall ? ', wall-in held back for a melee mob in reach' : ''}${flyerNote(snap, d)}` : ''}`.trim()
       })

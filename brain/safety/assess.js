@@ -132,7 +132,8 @@ function assess(s, cfg = {}) {
   // (melee only: an archer shot the bot while it fled, and walking up to it at low health is walking into its fire; work order death-smeo444-was-shot-by-skeleton)
   if (lowHealth && cornered && s.hasWeapon && !dangerous && !creeper && fighters.length === 1 && fighters[0].dist <= 3 && fighters[0].prof.kind === 'melee')
     return { ...out, action: 'fight', target: fighters[0], reason: 'cornered, last stand', retreat: lowHealthRetreat }
-  if (lowHealth) return { ...out, action: 'flee', target: nearest, reason: `health ${Math.round(s.health)}/20`, retreat: lowHealthRetreat }
+  // the facts behind "no last stand" for the death record (work order death-ozogo444-was-slain-by-spider): cornered and its hits, the fighters near, the sword
+  if (lowHealth) return { ...out, action: 'flee', target: nearest, reason: `health ${Math.round(s.health)}/20`, retreat: lowHealthRetreat, stand: { cornered, hits, fighters: fighters.map(m => m.name), sword: !!s.hasWeapon } }
   if (dangerous) return { ...out, action: 'flee', target: dangerous, reason: `${dangerous.name} is too dangerous to fight` }
   if (cplan) {
     if (cplan.type === 'flee' || cplan.type === 'withdraw') return { ...out, action: 'flee', target: cmob, reason: cplan.reason, urgent: !!cplan.urgent, creeper: cplan.type }
