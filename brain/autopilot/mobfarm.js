@@ -8,6 +8,7 @@
 //   { "killSpot": [x,y,z], "killBox": {x0,x1,y0,y1,z0,z1} (the cells the mobs stand in), "chests": [[x,y,z],...] (the farm's chest),
 //     "overflow": [[x,y,z],...] (chests the loot is moved to), "overflowSpots": [[x,y,z],...] (where new overflow chests may go) }
 const fs = require('fs')
+const los = require('../los')
 
 module.exports = function mobfarm(G, S, M, api, log) {
   const bot = S.bot, { goals } = S, v = S.v
@@ -23,6 +24,35 @@ module.exports = function mobfarm(G, S, M, api, log) {
   // telemetry (work order finding-ozo-mobfarm-overdue): the outcome check reports "no kills", but nothing said whether a mob ever reached the kill pocket,
   // so "none fell in" and "they fell in and were not killed" read the same. need() looks at the pocket each time the scheduler asks: keep when mobs were there.
   const sawMobs = (n) => { const s = st.mobSeen = st.mobSeen || { first: 0, last: 0, max: 0 }; const t = Date.now(); if (!s.first) s.first = t; s.last = t; s.max = Math.max(s.max || 0, n) }
+  // a chest is opened only from where a player could: within 4.5 of the eye and in view. After a walk that failed (Walter's wall across the corridor) the
+  // open went out anyway, and an open out of reach never answers (mineflayer waits for windowOpen with no timeout): the step hung (lab MF2a)
+  const canOpen = (b) => !!b && S.eye().distanceTo(b.position.offset(0.5, 0.5, 0.5)) <= 4.5 && S.canSee(b)
+  // where to aim a swing: a point on the mob that a ray from the eye reaches, entering its hit box within 3 blocks (survival reach) with no block's
+  // collision shape before it. Through the one-block slit only the upper part of a mob on the hopper is in view. The old filter measured 3.2 to a point
+  // 0.4 up the mob and aimed 0.6 up: a mob in the pocket of mobfarmbuild's farm (feet in the hopper's bowl) was 3.21 away by that measure and never
+  // hit, and the aim point lay behind the rock under the slit (lab MF1: 0 hits)
+  function aimAt(e) {
+    const eye = S.eye(), p = e.position, h = e.height || 1.8, r = (e.width || 0.6) / 2
+    const box = [p.x - r, p.y, p.z - r, p.x + r, p.y + h, p.z + r]
+    const W = los.fastRayWorld(bot) || bot.world
+    for (const f of [0.75, 0.6, 0.9, 0.45, 0.3]) {
+      const pt = p.offset(0, h * f, 0), d = pt.minus(eye), len = d.norm(); if (len < 1e-6) continue
+      const u = d.scaled(1 / len)
+      let t0 = 0, t1 = Infinity, ok = true
+      for (const [o, du, lo, hi] of [[eye.x, u.x, box[0], box[3]], [eye.y, u.y, box[1], box[4]], [eye.z, u.z, box[2], box[5]]]) {
+        if (Math.abs(du) < 1e-9) { if (o < lo || o > hi) ok = false; continue }
+        let a = (lo - o) / du, b = (hi - o) / du; if (a > b) [a, b] = [b, a]
+        t0 = Math.max(t0, a); t1 = Math.min(t1, b)
+      }
+      if (!ok || t0 > t1 || t0 > 3.0) continue
+      let hit = null; try { hit = W.raycast(eye, u, t0) } catch { continue }
+      if (!hit) return pt
+    }
+    return null
+  }
+  // the farm's loot the bot carries (name -> count), taken out of the farm chest and not stored yet: the only things the overflow chests get. The bag
+  // used to be emptied by name (arrows, bows, swords, iron ingots, shovels: farm loot, but the bot's own bow and arrows, iron sword and shovel too)
+  const carried = () => (st.mobLoot = st.mobLoot || {})
 
   // cobblestone from its own smooth stone: set a stone block down at stoneSpot and mine it back (used for the sword here and the birch
   // farm's stone axe: G.makeCobble)
@@ -58,6 +88,7 @@ module.exports = function mobfarm(G, S, M, api, log) {
           if (S.count('cobblestone') >= 2) break
           const cb = S.block(v(...q)); if (!cb || !/chest|barrel/.test(cb.name)) continue
           await S.goto(new goals.GoalNear(q[0], q[1], q[2], 2), { dig: false, ms: 40000, escalate: false })
+          if (!canOpen(S.block(v(...q)))) continue
           let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { continue }
           try { const cob = box.containerItems().find(i => i.name === 'cobblestone'); if (cob) await box.withdraw(cob.type, null, Math.min(cob.count, 8)) } catch {} finally { try { box.close() } catch {} }
         }
@@ -72,6 +103,8 @@ module.exports = function mobfarm(G, S, M, api, log) {
 
   // hit every mob in the shaft from the kill spot, through the gap; never move off the spot meanwhile
   async function killPass(c) {
+    // hurt: not to the slit at all (skeletons shoot through it; the pass below stops under 8, but only once the bot stood there: lab MF2c)
+    if (bot.health < 8) { note('mob farm: health ' + Math.round(bot.health) + ', not going to the slit'); return { hits: 0, kills: 0 } }
     const k = v(...c.killSpot)
     if (S.dist(k.offset(0.5, 0, 0.5)) > 0.8) {
       const r = await S.goto(new goals.GoalBlock(k.x, k.y, k.z), { dig: false, ms: 60000, escalate: false })
@@ -80,15 +113,17 @@ module.exports = function mobfarm(G, S, M, api, log) {
     const sw = sword(); if (sw) { try { await bot.equip(sw, 'hand') } catch {} }
     let hits = 0, kills = 0, idle = 0
     const t0 = Date.now()
+    // every mob of the pass, those that landed during it too: the count used to look only at the ones there at the start (lab MF1: '2 mobs finished
+    // (3 hits)' with three dead), and the telemetry reads it
     const before = new Set(victims(c).map(e => e.id))
     while (Date.now() - t0 < 60000) {
       S.check()
-      const vs = victims(c).filter(e => S.eye().distanceTo(e.position.offset(0, (e.height || 1.8) * 0.4, 0)) <= 3.2)
+      const vs = victims(c).map(e => ({ e, aim: aimAt(e) })).filter(x => x.aim)
       if (!vs.length) { if (++idle > 6) break; await S.wait(500); continue }
       idle = 0
       if (bot.health < 8) { note('mob farm: health ' + Math.round(bot.health) + ', stopping the pass'); break }     // skeletons shoot through the slit
-      const e = vs.sort((a, b) => (a.health || 20) - (b.health || 20))[0]
-      try { await bot.lookAt(e.position.offset(0, Math.min(0.6, (e.height || 1.8) * 0.3), 0), true); bot.attack(e); hits++ } catch {}
+      const { e, aim } = vs.sort((a, b) => (a.e.health || 20) - (b.e.health || 20))[0]
+      try { await bot.lookAt(aim, true); bot.attack(e); hits++; before.add(e.id) } catch {}
       await S.wait(700)                                            // a full-strength stone sword swing every 0.65 s
     }
     kills = [...before].filter(id => !bot.entities[id]).length
@@ -100,6 +135,7 @@ module.exports = function mobfarm(G, S, M, api, log) {
     const cp = v(...c.chests[0]); const cb = S.block(cp); if (!cb || !/chest/.test(cb.name)) return 0
     // a farm from mobfarmbuild.js keeps its chest out of reach of the kill spot (behind rock): stand where it can be seen
     if (c.chestSpot) { const cs = v(...c.chestSpot); if (S.dist(cs.offset(0.5, 0, 0.5)) > 1.2) await S.goto(new goals.GoalBlock(cs.x, cs.y, cs.z), { dig: false, ms: 40000, escalate: false }) }
+    if (!canOpen(S.block(cp))) { note('mob farm: the farm chest is out of reach from here'); return 0 }
     let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { return 0 }
     let moved = 0, free = 0
     try {
@@ -110,20 +146,30 @@ module.exports = function mobfarm(G, S, M, api, log) {
         let errs = 0
         // one stack that will not come out (items with data: enchanted bows, damaged armor) must not stop the rest (17:00: 'farm chest full'
         // three passes running with 25 free slots in the bag and nothing moved)
-        for (const it of box.containerItems()) { if (S.freeSlots() <= 2 || errs >= 6) break; try { await box.withdraw(it.type, it.metadata == null ? null : it.metadata, it.count, it.nbt || null); moved += it.count } catch (e) { errs++; if (errs === 1) log('MOBFARM', 'withdraw ' + it.name + ': ' + e.message) } }
+        for (const it of box.containerItems()) { if (S.freeSlots() <= 2 || errs >= 6) break; try { await box.withdraw(it.type, it.metadata == null ? null : it.metadata, it.count, it.nbt || null); moved += it.count; carried()[it.name] = (carried()[it.name] || 0) + it.count } catch (e) { errs++; if (errs === 1) log('MOBFARM', 'withdraw ' + it.name + ': ' + e.message) } }
       }
     } catch {} finally { try { box.close() } catch {} }
     // loot already in the bag goes too: with the bag full (05:43, 0 free slots, the overflow chests full) nothing could be withdrawn,
-    // so it returned here and never got to the new overflow chest, and the farm chest stayed full
-    const LOOT = /rotten_flesh|bone|arrow|string|spider_eye|gunpowder|ender_pearl|glass_bottle|redstone|glowstone|sugar|potato|carrot|iron_ingot|gold_ingot|_helmet|_chestplate|_leggings|_boots|^bow$|_sword|_shovel|emerald|^stick$|poisonous_potato|baked_potato/
-    const loot = () => S.items().some(i => LOOT.test(i.name) && !/stone_sword|^stick$|^baked_potato$/.test(i.name))
-    if (!moved && !(st.mobChestFull && loot())) return 0
+    // so it returned here and never got to the new overflow chest, and the farm chest stayed full. Only what carried() lists is loot now, so it goes
+    // whether or not the farm chest is full again (lab MF2e: loot kept from a run whose overflow chest was out of reach stayed in the bag)
+    const loot = () => Object.entries(carried()).some(([n, k]) => k > 0 && S.count(n) > 0)
+    if (!moved && !loot()) return 0
     let stored = 0
     const dump = async (q) => {
       const ob = S.block(v(...q)); if (!ob || !/chest|barrel/.test(ob.name)) return false
       await S.goto(new goals.GoalNear(q[0], q[1], q[2], 2), { dig: false, ms: 40000, escalate: false })
+      if (!canOpen(S.block(v(...q)))) return false
       let b2; S.closeWindows(); try { b2 = await bot.openContainer(ob) } catch { return false }
-      try { for (const it of S.items().filter(i => (LOOT.test(i.name) || /_shovel$/.test(i.name)) && !/stone_sword|^stick$|^baked_potato$/.test(i.name))) { try { await b2.deposit(it.type, null, it.count); stored += it.count } catch { break } } } catch {} finally { try { b2.close() } catch {} }
+      try {
+        for (const [name, owed] of Object.entries(carried())) {
+          const it = S.items().find(i => i.name === name), n = Math.min(owed, S.count(name))
+          if (!it || n <= 0) { delete carried()[name]; continue }
+          const had = S.count(name)
+          try { await b2.deposit(it.type, null, n) } catch { /* that chest is full */ }
+          const put = had - S.count(name); stored += put
+          if (owed - put > 0 && S.count(name) > 0) { carried()[name] = Math.min(owed - put, S.count(name)); break } else delete carried()[name]
+        }
+      } catch {} finally { try { b2.close() } catch {} }
       return true
     }
     for (const q of c.overflow || []) await dump(q)

@@ -18,6 +18,7 @@ const fs = require('fs')
 const P = require('../lightup/plan')
 const makeWorld = require('../lightup/world')
 const FS = require('./fastscan')
+const los = require('../los')
 
 const DEFAULTS = { r: 48, dy: 40, maxTorches: 20, ms: 8 * 60000, minHealth: 14, abortHealth: 9, spotMs: 30000, passes: 3, minTorches: 3 }
 
@@ -92,6 +93,21 @@ module.exports = function lightup(G, S, M, api, log) {
     return !!r.ok
   }
 
+  // the eye above block F's top face and a clear segment from it to the centre of that face or to a point 0.4 in from its edges (taken just above
+  // the face: nothing in between, so the crosshair lands on the face from above)
+  function topInView(F) {
+    const e = S.eye(), top = F.y + 1
+    if (!(e.y > top + 0.05)) return false
+    const W = los.fastRayWorld(bot) || bot.world
+    for (const [dx, dz] of [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]]) {
+      const d = v(F.x + 0.5 + dx - e.x, top + 0.02 - e.y, F.z + 0.5 + dz - e.z), len = d.norm()
+      let hit
+      try { hit = W.raycast(e, d.scaled(1 / len), len) } catch { continue }
+      if (!hit || (hit.position && hit.position.x === F.x && hit.position.y === F.y && hit.position.z === F.z)) return true
+    }
+    return false
+  }
+
   async function lightSpot(at, o) {
     const T = v(at[0], at[1], at[2]), F = T.offset(0, -1, 0)
     const cell = S.block(T), floor = S.block(F)
@@ -99,7 +115,9 @@ module.exports = function lightup(G, S, M, api, log) {
     if (S.torchCrowded(T)) return { ok: true, why: 'crowded', skipped: true }           // someone lit it meanwhile
     const hz = S.hazardNear(T, 1); if (hz.lava) return { ok: false, why: 'lava-beside' }
     try { await api.safehand.ensureSafeForMove() } catch { /* no safehand: the test rigs */ }
-    const eyeOk = () => S.eye().distanceTo(v(F.x + 0.5, F.y + 1, F.z + 0.5)) <= 4.3 && S.canSee(S.block(F))
+    // the torch goes on the floor block's TOP face: the eye must be above that face and see the face itself. Seeing the block (its side, from the
+    // tunnel under a ledge) is not enough: the click would come from below, through the block (lab L1b: three such clicks, then the spot was dropped)
+    const eyeOk = () => S.eye().distanceTo(v(F.x + 0.5, F.y + 1, F.z + 0.5)) <= 4.3 && topInView(F)
     if (!eyeOk()) {
       let r = await S.goto(new goals.GoalNear(T.x, T.y, T.z, 3), { dig: false, ms: o.spotMs, escalate: false })
       if (!r.ok && S.dist(T.offset(0.5, 0, 0.5)) > 4) return { ok: false, why: 'no-path' }
@@ -140,7 +158,7 @@ module.exports = function lightup(G, S, M, api, log) {
     const runStart = flo(bot.entity.position)
     let safe = cfg && cfg.rest ? cfg.rest : [runStart.x, runStart.y, runStart.z]
     const bad = new Set()                           // spots that failed this run (key)
-    let lastDark = null
+    let lastDark = null, hurt = false
     for (let pass = 1; pass <= o.passes && Date.now() - t0 < o.ms; pass++) {
       S.check()
       const r = await scanPlan(o)
@@ -160,7 +178,8 @@ module.exports = function lightup(G, S, M, api, log) {
         S.check()
         const t = queue.shift(), key = t.at.join(',')
         if (torchCount() < 1) { res.why = 'out of torches'; break }
-        if (bot.health < o.abortHealth) { await retreat(safe, 'health ' + Math.round(bot.health)); res.why = 'hurt (health ' + Math.round(bot.health) + ')'; res.retreats++; break }
+        // the health that sent it back, read before the walk (it eats and heals on the way: the line said 'health 12' for a fall-back at 8)
+        if (bot.health < o.abortHealth) { const hp = Math.round(bot.health); await retreat(safe, 'health ' + hp); res.why = 'hurt (health ' + hp + ')'; res.retreats++; hurt = true; break }
         await waitOutCombat()
         // a creeper by the spot, a crowd around it, or a mob standing on it: this spot waits (once) and the next one goes first; when only
         // such spots are left the bot falls back, gives the mobs a moment to wander off, and then goes in anyway (the combat reflex takes what reaches it)
@@ -173,6 +192,9 @@ module.exports = function lightup(G, S, M, api, log) {
           await S.wait(8000)
           continue
         }
+        // a creeper still by it the second time round: not this run (Walter's rule 2: keep away from creepers). It used to go in anyway, even with no
+        // fall-back and wait first (lab L2a: a torch two blocks from the creeper). The spot is not marked failed: the next run plans it again.
+        if (postponedOnce.has(key) && near(9).some(e => e.name === 'creeper')) { log('LIGHTUP', `${key} left for a later run: a creeper is still by it`); continue }
         const r1 = await lightSpot(t.at, o)
         if (r1.ok && !r1.skipped) {
           res.placed++; progress = true
@@ -186,7 +208,9 @@ module.exports = function lightup(G, S, M, api, log) {
           if (hostile(10).length >= 2 || creepers(8).length) { await retreat(safe, 'mobs gathered'); res.retreats++; await S.wait(5000) }
         }
       }
-      if (!progress) break
+      // hurt: the fall-back ends the run, not just this pass (lab L2b: the next pass went back into the caves as soon as health was over abortHealth,
+      // still under the minHealth the run needs to start)
+      if (hurt || !progress) break
     }
     // done: leave the dark caves behind, then take stock
     if (hostile(12).length || creepers(14).length) { await retreat(safe, 'run over'); res.retreats++ }
@@ -212,11 +236,12 @@ module.exports = function lightup(G, S, M, api, log) {
   const NEEDS_OK = { ok: false, why: 'the light-up scan reads dark cells through rock; it stays off until Walter approves that exception (lightup-approved.json)' }
   const guarded = (fn) => async (...a) => approved() ? fn(...a) : NEEDS_OK
   // a run the scheduler ends halfway (preempted, watchdog kick) used to write no line: the journal showed the step as aborted and nothing about how
-  // long it had run, what it had placed, or why it gave way. It still ends the same way; the line is the only addition.
+  // long it had run, what it had placed, or why it gave way. It still ends the same way; the line is the only addition. An abort that comes through
+  // a walk is S.goto's own AbortError, with no reason on it: the task's context has the reason (lab L2c: 'aborted (no reason)').
   async function runNoted(opts) {
     const t0 = Date.now()
     try { return await run(opts) } catch (e) {
-      if (e && (e.name === 'AbortError' || (S.isAbort && S.isAbort(e)))) note(`light-up: aborted (${e.reason || 'no reason'}) after ${Math.round((Date.now() - t0) / 1000)} s, ${(U().torches || []).filter(x => x.t >= t0).length} torches placed`)
+      if (e && (e.name === 'AbortError' || (S.isAbort && S.isAbort(e)))) note(`light-up: aborted (${e.reason || (S.ctx && S.ctx.reason) || 'no reason'}) after ${Math.round((Date.now() - t0) / 1000)} s, ${(U().torches || []).filter(x => x.t >= t0).length} torches placed`)
       throw e
     }
   }
