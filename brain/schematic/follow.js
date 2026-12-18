@@ -99,6 +99,7 @@ function progress(schem, get, at = schem.origin, opt = {}) {
 
 // ---------------------------------------------------------------------------------------------------------------------------- ordering
 const isTorch = (e) => e && e.role === 'block' && /(^|_)(torch|wall_torch|soul_torch|soul_wall_torch|redstone_torch|redstone_wall_torch|lantern|ladder)$/.test(e.block)
+const looksFirst = (w) => (w.kind !== 'toggle' && w.entry && w.entry.role === 'block' && w.entry.props && w.entry.props.facing && /(_stairs|_trapdoor)$|^(chest|trapped_chest|barrel|furnace|blast_furnace|smoker|dispenser|dropper|observer)$/.test(B.strip(w.entry.block)) ? 1 : 0)
 const rank = (w) => (w.kind === 'fluid' || w.entry.role === 'water' ? 4 : isTorch(w.entry) ? 3 : w.kind === 'toggle' ? 5 : 2)
 
 // work -> { steps: [{ ...cell, phase: 'dig'|'place'|'fluid'|'toggle', ref?, face?, ... }], orphans, unsupported }
@@ -132,7 +133,14 @@ function order(work, get, opt = {}) {
     const b = get(c[0], c[1], c[2]); return !!b && !replaceable(b.name)           // anything that is there and is not air, a fluid or a plant can be clicked
   }
   const placedSolid = new Set()
-  let pending = places.sort((a, b) => rank(a) - rank(b) || a.y - b.y || a.x - b.x || a.z - b.z)
+  // within a layer, a block whose facing is the player's look (stairs, a chest, a trapdoor clicked on its top or bottom) goes first: it is placed from a
+  // cell beside it (recipe `stand`), and that cell is often a wall of the same layer. Placed after the wall, the stand cell is filled, the bot clicks
+  // from wherever it can and the block faces the wrong way (lab SC1: stairs facing east beside the west wall came out facing south, three tries, stuck).
+  // A corner goes before the two walls that meet at it: once both stand, the top face it is placed on is hidden from the room behind their edge (lab SC1:
+  // the last corner of a ring wall was clicked through the wall beside it, then stuck). Corner = a placement with placement neighbours in this layer on both axes.
+  const inLayer = new Set(places.map(p => key([p.x, p.y, p.z])))
+  const corner = (p) => ((inLayer.has(key([p.x + 1, p.y, p.z])) || inLayer.has(key([p.x - 1, p.y, p.z]))) && (inLayer.has(key([p.x, p.y, p.z + 1])) || inLayer.has(key([p.x, p.y, p.z - 1]))) ? 1 : 0)
+  let pending = places.sort((a, b) => rank(a) - rank(b) || a.y - b.y || looksFirst(b) - looksFirst(a) || corner(b) - corner(a) || a.x - b.x || a.z - b.z)
   const outPlaces = [], unsupported = []
   for (let pass = 0; pass < 200 && pending.length; pass++) {
     const next = []
@@ -144,7 +152,84 @@ function order(work, get, opt = {}) {
     if (next.length === pending.length) { unsupported.push(...next); break }
     pending = next
   }
-  return { steps: [...steps, ...outPlaces], digs: steps.length, places: outPlaces.length, orphans, unsupported }
+  return { steps: [...steps, ...lastFromOutside(steps, outPlaces, get)], digs: steps.length, places: outPlaces.length, orphans, unsupported }
+}
+
+// Never wall the bot in (lab SC5: a closed chamber built from inside was finished at 100% with the bot sealed in it; the next escalating walk digs out through
+// the new wall, the job is "building" again, and the step walls it in again). Walking space is a column of two open cells; the outside is any walking space
+// beyond the build's own box (the cavern round it, the tunnel or shaft it is reached by). A placement that cuts walking space off from the outside goes to the very end (after the torches, water and toggles that
+// need the inside) with a stand cell on the outside beside it, so the bot places it from out there. Up to 8 such cells; a box too big to check is left alone.
+const WALK_BLOCKERS = /(_slab|_stairs|_wall|_fence|_pane|chest|hopper|barrel|_bed|cobweb|anvil|cauldron)$/
+function lastFromOutside(digs, places, get) {
+  const all = [...digs, ...places]
+  if (!places.length || !all.length) return places
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+  for (const s of all) { x0 = Math.min(x0, s.x); y0 = Math.min(y0, s.y); z0 = Math.min(z0, s.z); x1 = Math.max(x1, s.x); y1 = Math.max(y1, s.y); z1 = Math.max(z1, s.z) }
+  const bx0 = x0, by0 = y0, bz0 = z0, bx1 = x1, by1 = y1, bz1 = z1, inBuild = (x, y, z) => x >= bx0 && x <= bx1 && y >= by0 && y <= by1 && z >= bz0 && z <= bz1
+  x0 -= 2; y0 -= 2; z0 -= 2; x1 += 2; y1 += 3; z1 += 2
+  const W = x1 - x0 + 1, H = y1 - y0 + 1, D = z1 - z0 + 1, V = W * H * D
+  if (V > 120000) return places
+  const at = (x, y, z) => (x < x0 || y < y0 || z < z0 || x > x1 || y > y1 || z > z1) ? -1 : (x - x0) + W * ((z - z0) + D * (y - y0))
+  const passable = (n) => B.isOpenish(n) && !B.isSolid(n) && !B.isLava(n) && !WALK_BLOCKERS.test(B.strip(n))
+  const open0 = new Uint8Array(V)
+  for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const b = get(x, y, z); open0[at(x, y, z)] = b && passable(b.name) ? 1 : 0 }
+  for (const d of digs) open0[at(d.x, d.y, d.z)] = 1
+  const blocks = (p) => p.phase === 'place' && !(p.entry.role === 'block' && passable(p.entry.block))
+  const H4 = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+  const seed = new Uint8Array(V)
+  for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (!inBuild(x, y, z)) seed[at(x, y, z)] = 1
+  // Walking space: a node is a feet cell with its head cell open; nodes join sideways, one up (with head room for the jump), one down, and straight down.
+  // The placements are taken back in reverse from the finished state (opening a cell only ever joins regions: union-find), so each one is checked in one
+  // step: a placement cuts walking space off from the outside when opening its cell again joins a region the outside did not reach to the outside.
+  // -> Map(placement -> a stand cell on the outside beside it, or null)
+  const cutters = (list) => {
+    const open = open0.slice(), filled = list.filter(p => { const i = at(p.x, p.y, p.z); return blocks(p) && i >= 0 && open[i] })
+    for (const p of filled) open[at(p.x, p.y, p.z)] = 0
+    const OUT = V, parent = new Int32Array(V + 1)
+    for (let i = 0; i <= V; i++) parent[i] = i
+    const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] } return i }
+    const union = (i, j) => { const a = find(i), b = find(j); if (a !== b) parent[a] = b }
+    const isOpen = (x, y, z) => { const i = at(x, y, z); return i >= 0 && open[i] === 1 }
+    const node = (x, y, z) => isOpen(x, y, z) && isOpen(x, y + 1, z)
+    const link = (x, y, z) => {
+      if (!node(x, y, z)) return
+      const i = at(x, y, z)
+      if (seed[i]) union(i, OUT)
+      if (node(x, y - 1, z)) union(i, at(x, y - 1, z))
+      for (const [dx, dz] of H4) {
+        const nx = x + dx, nz = z + dz
+        if (node(nx, y, nz)) union(i, at(nx, y, nz))
+        if (node(nx, y + 1, nz) && isOpen(x, y + 2, z)) union(i, at(nx, y + 1, nz))
+        if (node(nx, y - 1, nz) && isOpen(nx, y + 1, nz)) union(i, at(nx, y - 1, nz))
+      }
+    }
+    for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) link(x, y, z)
+    const cut = new Map()
+    for (let k = filled.length - 1; k >= 0; k--) {
+      const p = filled[k], i = at(p.x, p.y, p.z)
+      const win = []
+      for (let dy = -3; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) win.push([p.x + dx, p.y + dy, p.z + dz])
+      const out0 = find(OUT), roots = new Set()
+      for (const c of win) if (node(...c)) { const r = find(at(...c)); if (r !== out0) roots.add(r) }
+      let stand = null
+      for (const dy of [0, -1]) for (const [dx, dz] of H4) { const c = [p.x + dx, p.y + dy, p.z + dz]; if (!stand && node(...c) && find(at(...c)) === out0 && eyeSees(p, c)) stand = c }
+      open[i] = 1
+      for (const c of win) link(...c)
+      const out1 = find(OUT)
+      for (const r of roots) if (find(r) === out1) { cut.set(p, stand); break }
+    }
+    return cut
+  }
+  // the clicked face turned toward the eye of a player standing in cell c
+  const eyeSees = (p, c) => { if (!p.face || !p.ref) return true; const fp = [p.ref[0] + 0.5 + p.face[0] * 0.5, p.ref[1] + 0.5 + p.face[1] * 0.5, p.ref[2] + 0.5 + p.face[2] * 0.5]; return (c[0] + 0.5 - fp[0]) * p.face[0] + (c[1] + 1.62 - fp[1]) * p.face[1] + (c[2] + 0.5 - fp[2]) * p.face[2] > 0 }
+  let list = places.slice()
+  for (let round = 0; round < 8; round++) {
+    const cut = cutters(list), fresh = [...cut.keys()].filter(p => !p.closes)
+    if (!fresh.length) break
+    const moving = new Set(fresh)
+    list = [...list.filter(p => !moving.has(p)), ...fresh.map(p => ({ ...p, closes: true, ...(cut.get(p) ? { stand: cut.get(p) } : {}) }))]
+  }
+  return list
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- placing
@@ -241,6 +326,8 @@ function findAt(schem, get, near, opt = {}) {
       if (k === 'forbidden' || k === 'drain') { bad = k; break }
       if ((k === 'dig' || k === 'replace') && opt.noDig && opt.noDig(wx, wy, wz)) { bad = 'no-dig'; break }
       if ((k === 'dig' || k === 'replace') && opt.established && opt.established(wx, wy, wz, got)) { bad = 'established'; break }
+      // the hands' own rule (hazard: lava anywhere around a dig, water beside it): a site with such a dig can never be finished (lab SC3b: lava corner to corner)
+      if ((k === 'dig' || k === 'replace') && hazard({ kind: k, x: wx, y: wy, z: wz }, get)) { bad = 'lava'; break }
       if (e.role === 'air' || e.role === 'water') { for (const s of SIX) { const nb = get(wx + s[0], wy + s[1], wz + s[2]); if (nb && B.isLava(nb.name)) { bad = 'lava'; break } } if (bad) break }
       c += cost[k] || 1
       if (best && c >= best.cost) { bad = 'worse'; break }
@@ -251,6 +338,18 @@ function findAt(schem, get, near, opt = {}) {
   return best ? { ok: true, at: best.at, cost: best.cost, tried, reasons } : { ok: false, why: `no fitting place within ${R} blocks of ${near.join(',')} (tried ${tried}; refused for ${Object.entries(reasons).filter(([k]) => k !== 'worse').map(([k, n]) => `${k} x${n}`).join(', ') || 'nothing'})`, tried, reasons }
 }
 
+// Work no bot will do, whoever asks -> the reason, or null: lava wanted (rule 2: the bots never place lava), a liquid where open space is wanted (the
+// hands never dig into one), or a dig with lava anywhere in the 3x3x3 around it or water right beside it (the dig routine, brain/autopilot/mobfarmbuild.js
+// mine(), refuses those). A build whose only work left is of this kind cannot finish without a person (lab SC3: the job said "building" for ever).
+function hazard(w, get) {
+  if (w.kind === 'forbidden') return 'lava wanted (the bots never place lava)'
+  if (w.kind === 'drain') return (B.isLava(w.got) ? 'lava' : 'water') + ' where open space is wanted'
+  if (w.kind !== 'dig' && w.kind !== 'replace') return null
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) { const b = get(w.x + dx, w.y + dy, w.z + dz); if (b && B.isLava(b.name)) return 'lava next to it' }
+  for (const s of SIX) { const b = get(w.x + s[0], w.y + s[1], w.z + s[2]); if (b && B.isWater(b.name)) return 'water beside it' }
+  return null
+}
+
 const summary = (p) => `${p.pct}% of ${p.checked} checked cells are right (${p.off} off${p.unknown ? ', ' + p.unknown + ' not loaded' : ''}${Object.keys(p.counts).length ? ': ' + Object.entries(p.counts).map(([k, n]) => `${n} ${k}`).join(', ') : ''})`
 
-module.exports = { classify, required, progress, order, recipe, needs, findAt, summary, DIR, OPP, FILLER, REPLACEABLE, key }
+module.exports = { classify, required, progress, order, recipe, needs, findAt, hazard, summary, DIR, OPP, FILLER, REPLACEABLE, key }

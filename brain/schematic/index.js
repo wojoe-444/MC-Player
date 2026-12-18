@@ -185,14 +185,25 @@ module.exports = function register(api) {
     if (r.verified && (job.bestOff == null || r.off < job.bestOff)) { job.bestOff = r.off; job.progressAt = t; job.sinceProgressMs = 0 }
     const h = job.history[job.history.length - 1]
     if (r.verified && (!h || h.off !== r.off || t - h.t > 30 * 60000)) { job.history.push({ t, pct: r.pct, off: r.off }); if (job.history.length > 60) job.history.splice(0, job.history.length - 60) }
+    // the only work left is work no bot will do (lava wanted, a liquid in an open cell, digs next to lava or water: FO.hazard; a dig of someone else's block or
+    // in a no-dig area: diggable): stuck now, not after 25 minutes of work that never comes (each visit of the step skips those cells in a moment), and the
+    // lesson says a person has to see to it (lab SC3, SC2c)
+    job.blocked = null
+    if (!r.complete && r.verified && r.work.length && r.work.length === r.off) {
+      const g = liveGet(), notOurs = (w) => (w.kind === 'dig' || w.kind === 'replace') && !diggable(w.x, w.y, w.z, g(w.x, w.y, w.z)) ? 'someone else\'s block or a no-dig area (never ours to dig)' : null
+      const why = r.work.map(w => FO.hazard(w, g) || notOurs(w))
+      if (why.every(Boolean)) { const by = {}; r.work.forEach((w, i) => { (by[why[i]] = by[why[i]] || []).push(`${w.x},${w.y},${w.z}`) }); job.blocked = Object.entries(by).map(([k, cells]) => `${cells.length} ${k} (${cells.slice(0, 3).join(' ')}${cells.length > 3 ? ' ...' : ''})`).join('; ') }
+    }
     if (r.complete) { job.state = 'complete'; job.completedAt = job.completedAt || t }
     else if (job.state === 'complete') job.state = 'building'                  // somebody changed it again: it is not complete any more
+    else if (job.blocked) job.state = 'stuck'
     else if (job.sinceProgressMs >= STUCK_MS) job.state = 'stuck'
     else if (job.state === 'stuck' && job.sinceProgressMs < STUCK_MS) job.state = 'building'
     saveJob()
     if (job.state !== prevState || (lastVerifiedState == null && job.state !== 'building')) {
       const s = loadSchem(job.id, job.variant)
       if (job.state === 'complete') { if (s) registerRoom(s); lesson(`${job.id}: complete, every checked cell matches (${r.checked} cells).`) }
+      else if (job.state === 'stuck' && job.blocked) lesson(`${job.id}: stuck at ${r.pct}%: what is left no bot will do, a person has to see to it: ${job.blocked}`)
       else if (job.state === 'stuck') lesson(`${job.id}: stuck at ${r.pct}% (${FO.summary(r)}); first off: ${job.lastWrong.slice(0, 3).join(' | ')}`)
       else lesson(`${job.id}: ${job.state} at ${r.pct}%.`)
       try { if (bot._journal) bot._journal.add('schematic', { ev: 'state', id: job.id, kindOf: job.kind, state: job.state, pct: r.pct, off: r.off, counts: r.counts, wrong: job.lastWrong.slice(0, 6), foreign: r.attribution ? r.attribution.other + r.attribution.changed : null }, { sal: job.state !== 'building' }) } catch { /* observer */ }
