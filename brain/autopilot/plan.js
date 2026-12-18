@@ -188,6 +188,9 @@ module.exports = function plan(G, S, M, api, log) {
   const farMine = () => { try { const h = home(); return !!(st.mine && st.mine.entry && h && Math.hypot(st.mine.entry[0] - h.x, st.mine.entry[2] - h.z) > 48) } catch { return false } }
   const daylightLeft = () => { const t = bot.time && bot.time.timeOfDay; return typeof t === 'number' && t < 11500 ? 11500 - t : 0 }
   const route = G.ironRoute = require('./expedition').route(G, S, LD, home)
+  // the lit tree farm has grown trees to harvest (natural trees are kept): wood-stock takes its wood from there
+  const bagHasRoom = () => { try { const n = S.freeSlots(); return !(typeof n === 'number' && n < 1) } catch { return true } }
+  const farmGivesWood = () => !!(api.treefarm && api.treefarm.farm.has() && !api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).natural)
   // Give other work a turn after a stalled descent, including in shadow
   // retry mode. A changed checkpoint or actual descent reopens it early.
   let stalledEntry
@@ -503,7 +506,11 @@ module.exports = function plan(G, S, M, api, log) {
       return replaced && tier('pickaxe') >= 1 && !IRONKIT.wants(S) } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
 
     // ---- wood stock: logs feed charcoal -> torches -> the mine. With no logs the whole chain stopped and the bot wandered (and drowned exploring). ----
-    { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && (route.needsWood() || S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4)), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
+    // Not due with a full bag (no free slot) unless the grown tree farm is to be harvested, which unloads into storage itself: with a full bag
+    // the step fired 3 times in 8 min and failed in 0 ms each time (live LAN 62616, Wave 11C: 'no free slot for a log (0 free)'). One free slot
+    // is still too few for S.chopTree; that case stays with run()'s own check, the cooldown and the retry policy (autopilot.retry.wood.test.js
+    // pins it). A bag that cannot be read holds nothing back.
+    { id: 'wood-stock', budget: 300000, need: () => !S.isNight() && (route.needsWood() || S.logs() * 4 + S.planks() < Math.max(48, (st.mine && st.mine.ladder ? 0 : (st.wantLogs || 0)) * 4)) && (bagHasRoom() || (() => { try { return farmGivesWood() } catch { return false } })()), cool: 90000,   // (more only while the laddered shaft is still to be dug: the mine sets wantLogs for that, and nothing clears it after the dig)
       run: async () => {
       // G.stepWhy: why a failed run got no wood (the journal's result line carries it, so the next digest can name the branch)
       const why = []
@@ -514,7 +521,7 @@ module.exports = function plan(G, S, M, api, log) {
       let homeNotReached = false
       if (!S.skyVisible() && home()) { const h0 = home(); const hw = await S.goto(new goals.GoalNear(h0.x, h0.y, h0.z, 3), { dig: false, ms: 120000, escalate: false }); st.badTrees = []; homeNotReached = !(hw && hw.ok); why.push('walked home from the mine: ' + (hw && hw.ok ? 'reached' : 'not reached')) }
       // the lit tree farm gives the wood once it has grown trees (natural trees are kept); S.chopTree refuses natural ones by itself
-      if (api.treefarm && api.treefarm.farm.has() && !api.treefarm.naturalPolicy({ logs: S.logs() + Math.floor(S.planks() / 4) }).natural) {
+      if (farmGivesWood()) {
         let r = { logs: 0 }
         try { r = await api.treefarm.farm.harvest(S.ctx, { logs: 16, count: 6 }) } catch (e) { if (S.isAbort(e) || (e && e.why === undefined)) throw e; note('wood-stock: farm harvest stopped: ' + e.why); why.push('farm harvest stopped: ' + e.why) }
         await S.pickup(10, 4000)
