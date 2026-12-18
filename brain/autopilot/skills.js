@@ -1155,7 +1155,18 @@ module.exports = function makeSkills({ bot, api, log }) {
         if (noTable) continue
         table = await S.ensureTable(tableWalk)
         if (!table) continue
-        if (!reachOk(table)) { await tableWalk(S.lookAtGoal(table.position, 3.5), { ms: 20000 }) }
+        // a table in view but out of reach (at the bottom of a cellar): one plain walk (`escalate: false`; the default go-to escalates and digs
+        // Walter's walls to get there). Still out of reach or sight after it, that table is banned for 10 minutes and the bag's own table is
+        // set down instead of crafting at a table the server will not open
+        if (!reachOk(table)) {
+          await tableWalk(S.lookAtGoal(table.position, 3.5), { dig: false, ms: 20000, escalate: false })
+          if (!reachOk(table) || !S.canSee(table)) {
+            S.ban('t' + key(table.position), S.TABLE_BAN_MS)
+            log('TABLE_BAN', `the table at (${table.position.x}, ${table.position.y}, ${table.position.z}) is out of reach after a plain walk: skipped for 10 min`)
+            table = (S.has('crafting_table') || (await S.craft('crafting_table', 1, { noTable: true }))) ? await S.placeWork('crafting_table') : null
+            if (!table || !reachOk(table)) continue
+          }
+        }
       }
       try {
         const near = table ? null : S.tableNear(4.5)
@@ -1184,7 +1195,8 @@ module.exports = function makeSkills({ bot, api, log }) {
           if (!useTable && /updateSlot/.test(String(e.message)) && !noTable) {
             const tb = await S.ensureTable(tableWalk)
             if (!tb) throw e
-            if (!reachOk(tb)) await tableWalk(S.lookAtGoal(tb.position, 3.5), { ms: 20000 })
+            if (!reachOk(tb)) await tableWalk(S.lookAtGoal(tb.position, 3.5), { dig: false, ms: 20000, escalate: false })   // plain, as above
+            if (!reachOk(tb)) throw e
             await craftBatch(r, times, tb)
           } else throw e
           }
@@ -1252,12 +1264,30 @@ module.exports = function makeSkills({ bot, api, log }) {
   }
 
   // ---------- furnace ----------
-  S.furnaceNear = (r = 4.5) => bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: r }) || null
+  // A furnace a walk could not reach (sealed in Walter's cobblestone smithy) is banned for 10 minutes, as a table is (S.tableBanned): the
+  // escalating walk S.ensureFurnace used to make dug two blocks out of the smithy wall (Waves 15C and 17A). S.furnaceNear (and
+  // FS.furnaceNear, which goals.js and plan.js ask) skips a banned furnace; with no ban it is the one findBlock it always was.
+  S.FURNACE_BAN_MS = 10 * 60000
+  S.furnaceBanned = (p) => S.banned('f' + key(p))
+  S.furnaceNear = (r = 4.5) => {
+    const ids = S.blockIds(['furnace'])
+    const first = bot.findBlock({ matching: ids, maxDistance: r })
+    if (!first || !S.furnaceBanned(first.position)) return first || null
+    for (const p of bot.findBlocks({ matching: ids, maxDistance: r, count: 32 })) if (!S.furnaceBanned(p)) return bot.blockAt(p) || null
+    return null
+  }
   S.ensureFurnace = async () => {
     let f = S.furnaceNear(4)
     if (f && S.canSee(f)) return f
-    f = bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })
-    if (f) { const r = await S.goto(S.lookAtGoal(f.position, 3.5), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff && S.canSee(ff)) return ff }
+    f = S.furnaceNear(40)
+    // one plain walk (`escalate: false`: a furnace walled in is never dug out); a walk that does not end with a furnace in view bans this one
+    // for 10 minutes, and the bag's own furnace is set down instead
+    if (f) {
+      const r = await S.goto(S.lookAtGoal(f.position, 3.5), { ms: 30000, dig: false, escalate: false })
+      const ff = S.furnaceNear(4.5); if (ff && S.canSee(ff)) return ff
+      S.ban('f' + key(f.position), S.FURNACE_BAN_MS)
+      log('FURNACE_BAN', `walked to the furnace at (${f.position.x}, ${f.position.y}, ${f.position.z}) ${!!(r && r.ok)}, not in view: skipped for 10 min`)
+    }
     if (!S.has('furnace')) { if (!(await S.craft('furnace', 1))) return null }
     return await S.placeWork('furnace')
   }
