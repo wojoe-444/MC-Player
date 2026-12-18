@@ -563,8 +563,10 @@ test('F1: the food plot harvests every ripe carrot, replants each spot, banks th
 const PLOT_WALL = [[12, 64, 4], [12, 65, 4]]
 const CHEST_BOX = (() => { const out = []; for (let x = 17; x <= 19; x++) for (let y = 64; y <= 65; y++) for (let z = 1; z <= 3; z++) if (!(x === 18 && y === 64 && z === 2)) out.push([x, y, z]); return out })()
 const intact = (sim, cells) => cells.every(cell => sim.blockName(...cell) === 'cobblestone')
-const UNPLAIN = 'makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })'       // the mutant: the food plot walking with the escalating tryGoto
-const UNPLAIN_TO = 'makeMover({ bot, goals, tryGoto, safehand, stopNav })'
+// After #808 also enforced escalate: false inside brain/routines/move.js (defense-in-depth), dropping foodplot's plainGoto alone still stays
+// plain; the mutant strips both layers so the physics lab proves it catches an escalating walk through Walter's wall.
+const UNPLAIN = 'makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })'
+const UNPLAIN_TO = 'makeMover({ bot, goals, tryGoto: (g, l, ms, o) => tryGoto(g, l, ms, { ...(o || {}), escalate: true }), safehand, stopNav })'
 
 test('F2a: a plot walled off by a player is refused: nothing dug or placed, the run says it could not get to the plot', async context => {
   const p = await plotRig(context, { start: [17.5, 64, 5.5], build: sim => { for (const c of PLOT_WALL) sim.set(...c, 'cobblestone') } })
