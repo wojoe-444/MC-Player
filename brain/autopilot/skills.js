@@ -15,6 +15,10 @@ const { toolFor } = require('../motor/tooltier')
 const PLANK_RE = /_planks$/
 const ORE_RE = /_ore$/
 const CANT_BREAK = /planks|brick|glass|_door|fence|slab|stairs|chest|barrel|furnace|_bed$|crafting_table|_wall$|lantern|banner|sign|bookshelf|rail|obsidian|bedrock|spawner|torch|ladder|scaffolding|sea_lantern|beacon|shulker|anvil|enchanting|brewing|cauldron|campfire|hopper|piston|lever|button|pressure_plate|trapdoor|concrete|terracotta|carpet|wool/
+// blocks a right-click uses (opens, toggles, sleeps in) instead of placing against them, unless the player sneaks (vanilla useItemOn)
+const USES_CLICK = /^(chest|trapped_chest|ender_chest|barrel|furnace|blast_furnace|smoker|crafting_table|crafter|hopper|dispenser|dropper|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|beacon|lectern|loom|cartography_table|grindstone|stonecutter|smithing_table|bell|note_block|jukebox|lever|repeater|comparator|daylight_detector|cake|respawn_anchor|decorated_pot|chiseled_bookshelf|flower_pot|vault|.*_bed|.*shulker_box|.*_button|.*_fence_gate|.*candle_cake|potted_.*|.*_sign|(?!iron_).*_door|(?!iron_).*_trapdoor)$/
+// entities that never stop a block being placed (vanilla Entity.blocksBuilding is false for them); every other entity does, the player included
+const NO_BLOCKS_BUILDING = /^(item|experience_orb|arrow|spectral_arrow|trident|snowball|egg|ender_pearl|fishing_bobber|potion|splash_potion|lingering_potion|experience_bottle|eye_of_ender|firework_rocket|fireball|small_fireball|dragon_fireball|wither_skull|wind_charge|breeze_wind_charge|shulker_bullet|llama_spit|evoker_fangs|area_effect_cloud|marker|lightning_bolt|item_frame|glow_item_frame|painting|leash_knot|interaction|block_display|item_display|text_display|ominous_item_spawner)$/
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 const HORIZ = [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const FOOD_VALUE = { dried_kelp: 1, cooked_beef: 8, cooked_porkchop: 8, cooked_mutton: 6, cooked_chicken: 6, cooked_rabbit: 5, cooked_cod: 5, cooked_salmon: 6, bread: 5, baked_potato: 5, apple: 4, carrot: 3, golden_carrot: 6, melon_slice: 2, sweet_berries: 2, beetroot: 1, cookie: 2, pumpkin_pie: 8, mushroom_stew: 6, rabbit_stew: 10, beef: 3, porkchop: 3, mutton: 2, chicken: 2, rabbit: 3, cod: 2, salmon: 2, potato: 1 }
@@ -35,7 +39,8 @@ module.exports = function makeSkills({ bot, api, log }) {
   { const sep = require('path').sep; for (const name of ['skillcontract', 'skilllearn']) { const tag = `${sep}brain${sep}${name}${sep}`; for (const k of Object.keys(require.cache)) if (k.includes(tag)) delete require.cache[k] } }     // skilllearn (#451) is a library too
   const mcData = require('minecraft-data')(bot.version)
   const { Recipe } = require('prismarine-recipe')(bot.version)
-  const { withPlankVariants } = require('./plankvariants')
+  const { withPlankVariants, recipesForWithPlankVariants } = require('./plankvariants')
+  const recipesFor = (item, min, table) => recipesForWithPlankVariants(bot, item, min, table, mcData, Recipe)   // bot.recipesFor + stripped logs and woods
   const S = { bot, ctx: null, mcData, consts: { LOG_RE, PLANK_RE, ORE_RE, FOOD_VALUE, HOSTILE, PASSIVE_FOOD, RAW_MEAT, SMELT_OF }, blacklist: new Map(), stats: { dug: 0, crafted: 0, killed: 0, goto: 0, gotoFail: 0 } }
   const sleepRaw = (ms) => new Promise(r => setTimeout(r, ms))
   const now = () => Date.now()
@@ -961,6 +966,9 @@ module.exports = function makeSkills({ bot, api, log }) {
     const it = bot.inventory.items().find(i => i.name === itemName)
     if (!it) return false
     if (bot._meleeClose && Date.now() - (bot._meleeCloseAt || 0) < 500) return false   // a mob in reach: no placing while combat holds the sword
+    // a click on a chest, furnace, table, bed or door uses it (opens its window, toggles it) and places nothing: the window left open
+    // then breaks the next craft or chest ("Non-container window used as a container")
+    if (ref && USES_CLICK.test(ref.name || '') && !bot.controlState?.sneak) { log('PLACE_SKIP', `${itemName}: a click on the ${ref.name} at ${ref.position} would use it, not place`); return false }
     markPlacing(bot, 2500)
     await bot.equip(it, 'hand').catch(() => {})
     // only ever place what was asked for: an equip that failed under lag (or a food swap by another layer) left sweet berries in the hand
@@ -973,6 +981,34 @@ module.exports = function makeSkills({ bot, api, log }) {
     // forced look (placeBlock's default turns the head over several ticks)
     try { if (typeof bot._placeBlockWithOptions === 'function') await bot._placeBlockWithOptions(ref, face, { forceLook: true, swingArm: 'right', ...(opts.half ? { half: opts.half } : {}) }); else await bot.placeBlock(ref, face); return true } catch (e) { log('PLACE_FAIL', `${itemName}: ${e.message}`); return false }
   }
+  // The vanilla rules a placement must meet, checked before the click (live LAN 62616: three PLACE_FAIL "the block is still air" for a
+  // furnace and a crafting table set down next to the bot).
+  // S.bodyIn(cell): the entity whose box overlaps the cell, or null. A solid block is refused into any box that blocks building: the bot's
+  // own 0.6 x 1.8 (standing at x = 5.85 its box reaches 6.15, into the next cell), a villager's, a cow's, another player's.
+  S.bodyIn = (cell, pad = 0.01) => {
+    const bodies = [bot.entity, ...Object.values(bot.entities || {}).filter(e => e && e !== bot.entity && e.isValid !== false && !NO_BLOCKS_BUILDING.test(e.name || ''))]
+    for (const e of bodies) {
+      const p = e && e.position
+      if (!p) continue
+      const w = (e.width || 0.6) / 2, h = e.height || 1.8
+      if (p.x - w < cell.x + 1 + pad && p.x + w > cell.x - pad && p.y < cell.y + 1 + pad && p.y + h > cell.y - pad && p.z - w < cell.z + 1 + pad && p.z + w > cell.z - pad) return e
+    }
+    return null
+  }
+  // S.canClickFace(ref, face): the centre of that face is within 4.5 blocks of the eye and the ray to it meets `ref` first: never a click
+  // through a wall, a pillar or the corner of a corridor (Walter's rule 1).
+  S.canClickFace = (ref, face) => {
+    const eye = S.eye(), c = v(ref.position.x + 0.5 + face.x * 0.5, ref.position.y + 0.5 + face.y * 0.5, ref.position.z + 0.5 + face.z * 0.5)
+    const d = c.minus(eye), dist = d.norm()
+    if (dist > 4.5) return false
+    if (dist < 1e-6) return true
+    try { const hit = los.fastRayWorld(bot).raycast(eye, d.scaled(1 / dist), dist + 0.15); return !!hit && !!hit.position && hit.position.equals(ref.position) } catch { return false }
+  }
+  // a cell of a 1-wide passage (open on two opposite sides, shut on the other two): a block there plugs the corridor, or walls the bot
+  // into a dead end
+  const openCell = (p) => S.passable(S.block(p)) && S.passable(S.block(p.offset(0, 1, 0)))
+  const shutCell = (p) => S.solid(S.block(p)) || S.solid(S.block(p.offset(0, 1, 0)))
+  const inPassage = (c) => HORIZ.slice(0, 2).some(([x, z]) => openCell(c.offset(x, 0, z)) && openCell(c.offset(-x, 0, -z)) && shutCell(c.offset(z, 0, x)) && shutCell(c.offset(-z, 0, -x)))
   // Find an open floor cell next to the bot and place `itemName` there. Returns the placed block or null.
   S.placeNear = async (itemName) => {
     const me = flo(bot.entity.position)
@@ -984,10 +1020,16 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (!S.solid(floor) || !S.isAir(here) || !S.passable(above)) continue
       // cells a plan keeps walkable (the shelter's floor and doorway: a table set down inside the door locked the bot out at night, 2026-11-05)
       if (typeof S.keepClear === 'function' && S.keepClear(cell)) continue
+      if (USES_CLICK.test(floor.name) || inPassage(cell)) continue
       spots.push({ cell, floor, d: Math.abs(dx) + Math.abs(dz) + Math.abs(dy) })
     }
     spots.sort((a, b) => a.d - b.d)
-    for (const s of spots.slice(0, 6)) {
+    let tries = 0
+    for (const s of spots) {
+      if (tries >= 6) break
+      // checked at the click: a mob may have walked in meanwhile
+      if (S.bodyIn(s.cell) || !S.canClickFace(s.floor, v(0, 1, 0))) continue
+      tries++
       if (!(await S.placeAgainst(s.floor, v(0, 1, 0), itemName))) continue
       await S.wait(250)
       const placed = S.block(s.cell)
@@ -1005,6 +1047,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (S.hazardNear(cell, 1).lava || S.hazardNear(cell, 1).water) continue
       const head = S.block(cell.offset(0, 1, 0)); if (!head || !S.solid(head)) continue
       const floor = S.block(cell.offset(0, -1, 0)); if (!floor || !S.solid(floor)) continue
+      if (USES_CLICK.test(floor.name)) continue     // a click on a chest or barrel under the niche would open it: no niche dug for nothing
       if (!(await S.digBlock(b))) continue
       await S.pickup(3, 1500)
       if (await S.placeAgainst(floor, v(0, 1, 0), itemName)) { await S.wait(250); const pl = S.block(cell); if (pl && pl.name === itemName) return pl }
@@ -1025,7 +1068,8 @@ module.exports = function makeSkills({ bot, api, log }) {
       const b = S.block(pl.pos)
       if (!b || b.name !== pl.name) continue
       if (S.dist(pl.pos) > 6) { keep.push(pl); continue }
-      if (await S.approach(b, { dig: false, tries: 2 })) { await S.digBlock(b, { force: true }); await S.pickup(4, 2500) } else keep.push(pl)
+      // a block still standing (no pickaxe for a furnace: the dig is refused) stays on the list for the next reclaim
+      if (await S.approach(b, { dig: false, tries: 2 }) && await S.digBlock(b, { force: true })) await S.pickup(4, 2500); else keep.push(pl)
     }
     S.placed = keep
   }
@@ -1034,11 +1078,14 @@ module.exports = function makeSkills({ bot, api, log }) {
   S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
   S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
   const tableReady = t => t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)
+  // a table to craft at must be in view: one in reach behind a wall (even within 3 blocks) is crafted at through the wall (rule 1)
+  const tableInView = t => !!t && S.canSee(t)
   S.ensureTable = async (tableWalk = S.goto) => {
     let t = S.tableNear(4)
-    if (tableReady(t)) return t
+    if (tableInView(t)) return t
     t = S.knownTable(48)
-    if (t) { const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tt) return tt } }
+    // a walk that failed can leave the table in reach behind its wall
+    if (t) { const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tableInView(tt)) return tt } }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
     const placed = await S.placeWork('crafting_table')
     return placed
@@ -1093,10 +1140,14 @@ module.exports = function makeSkills({ bot, api, log }) {
         if (!reachOk(table)) { await tableWalk(S.lookAtGoal(table.position, 3.5), { ms: 20000 }) }
       }
       try {
-        const useTable = table || S.tableNear(4.5) || undefined
-        // the planned recipe may name a different plank/log variant than the bag now holds ("missing ingredient"): re-resolve against the real inventory
-        const live = bot.recipesFor(item.id, null, 1, useTable || null)
-        if (live.length) { const lr = live[0]; const per = lr.result.count || 1; r = lr; times = Math.ceil((count - S.count(name)) / per) }
+        const near = table ? null : S.tableNear(4.5)
+        const useTable = table || (tableInView(near) ? near : undefined)     // a 2x2 craft uses a table only in view
+        // the planned recipe may name a different plank/log variant than the bag now holds ("missing ingredient"): re-resolve against the real
+        // inventory, a recipe the bag covers for the whole count first (one plain log must not win over a stack of stripped wood)
+        const left = count - S.count(name)
+        let live = recipesFor(item, left, useTable || null)
+        if (!live.length) live = recipesFor(item, 1, useTable || null)
+        if (live.length) { const lr = live[0]; const per = lr.result.count || 1; r = lr; times = Math.ceil(left / per) }
         try { await craftBatch(r, times, useTable) } catch (e0) {
           // the inventory view lags a moment after the previous craft ("missing ingredient" with the items in the bag): wait, re-resolve, craft one batch at a time
           let e = e0
@@ -1104,7 +1155,7 @@ module.exports = function makeSkills({ bot, api, log }) {
             let made = 0
             for (let k = 0; k < times; k++) {
               await S.wait(600)
-              const lv = bot.recipesFor(item.id, null, 1, useTable || null)
+              const lv = recipesFor(item, 1, useTable || null)
               if (!lv.length) break
               try { await craftBatch(lv[0], 1, useTable); made++ } catch (e2) { e = e2; break }
             }
@@ -1156,7 +1207,7 @@ module.exports = function makeSkills({ bot, api, log }) {
       if (!item || !material || count - S.count(name) !== (planks ? 4 : 1)) return false
       const table = S.tableNear(4)
       if (!tableReady(table) || !reachOk(table) || (planks && !S.canSee(table))) return false
-      const recipe = bot.recipesFor(item.id, null, 1, table).find(r =>
+      const recipe = recipesFor(item, 1, table).find(r =>
         (!planks || r.result.count === 4) &&
         r.delta.some(d => d.count === (planks ? -1 : -3) && mcData.items[d.id].name === material))
       if (!recipe) return false
@@ -1188,7 +1239,7 @@ module.exports = function makeSkills({ bot, api, log }) {
     let f = S.furnaceNear(4)
     if (f && S.canSee(f)) return f
     f = bot.findBlock({ matching: S.blockIds(['furnace']), maxDistance: 40 })
-    if (f) { const r = await S.goto(S.lookAtGoal(f.position, 3.5), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff) return ff }
+    if (f) { const r = await S.goto(S.lookAtGoal(f.position, 3.5), { ms: 30000 }); const ff = S.furnaceNear(4.5); if (ff && S.canSee(ff)) return ff }
     if (!S.has('furnace')) { if (!(await S.craft('furnace', 1))) return null }
     return await S.placeWork('furnace')
   }
