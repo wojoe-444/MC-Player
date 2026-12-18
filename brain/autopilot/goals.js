@@ -88,6 +88,15 @@ module.exports = function makeGoals(S, M, api, log) {
     return !!(s && p && Date.now() - s.at < STUCK_BELOW_MS && Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z) < 3 && !S.skyVisible())
   }
   G.exploreStuckBelow = stuckBelow
+  // what is overhead, for the journal: skyVisible() counts any full block, so a leaf canopy and a cave roof both read as 'no sky' and the result line must tell them apart
+  const roofAbove = () => {
+    const p = bot.entity.position, x = Math.floor(p.x), z = Math.floor(p.z), y0 = Math.floor(p.y)
+    for (let dy = 2; dy <= 48; dy++) {
+      let b = null; try { b = S.block(v(x, y0 + dy, z)) } catch { return 'unknown' }
+      if (b && b.boundingBox === 'block') return `${b.name} at y${y0 + dy}`
+    }
+    return 'no full block within 48 blocks'
+  }
   async function explore(hop = 32, { walkOnly = false } = {}) {
     walkOnly ||= inField()
     let below = false                                   // still underground after the way up failed: one plain local walk, not eight
@@ -142,7 +151,7 @@ module.exports = function makeGoals(S, M, api, log) {
     if (below && !S.skyVisible()) {
       const p = bot.entity.position
       G.exploreStuck = { at: Date.now(), x: p.x, y: p.y, z: p.z }
-      G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock`
+      G.stepWhy = `still underground after the way up failed; one plain walk from here went nowhere (${why}), the surface headings are not tried from under the rock; overhead: ${roofAbove()}`
       return false
     }
     G.stepWhy = `no heading walked in ${tries} tries, last: ${why}`      // the journal's result line says why the run walked nowhere
