@@ -24,8 +24,12 @@ const FOOD_NEVER = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'p
 const FOOD_EMERGENCY = new Set(['golden_apple', 'golden_carrot'])
 // Farm stock / replanting material: eaten last.
 const FOOD_SPARE = new Set(['carrot', 'potato', 'beetroot', 'sweet_berries', 'glow_berries', 'wheat', 'melon_slice'])
+// Still in FOOD_NEVER: the normal choice (chooseFood) never picks these. health.lastResortFood may, and only when the bot is hurt, food < 18 (natural
+// regen is off) and there is no other food at all, never while a Hunger effect is on (live LAN 62616, 2026-12-17: hp 5, food 13, only 2 rotten flesh,
+// the bot stood still waiting for a regen that could not happen). Rotten flesh: +4 food, 80% chance of 30 s Hunger (about -1 food).
+const FOOD_LAST_RESORT = new Set(['rotten_flesh'])
 
-module.exports = { P, PROFILES, SWORDS, FOOD_NEVER, FOOD_EMERGENCY, FOOD_SPARE }
+module.exports = { P, PROFILES, SWORDS, FOOD_NEVER, FOOD_EMERGENCY, FOOD_SPARE, FOOD_LAST_RESORT }
 
 // Mobs that fly or hover: a walking path says nothing about whether they can reach us.
 const FLYING = new Set(['phantom', 'vex', 'ghast', 'blaze', 'bee', 'allay'])
