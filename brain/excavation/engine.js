@@ -93,6 +93,15 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (key !== undefined) { const k = `${why}|${key}`; if (skipSeen.has(k)) return; skipSeen.add(k) }
     state.skipped[why] = (state.skipped[why] || 0) + 1
   }
+  // A block skipped for a passing reason (not in view from where the bot stood, out of reach, a failed dig) and dug later after all (a sweep, another
+  // standing spot) was not skipped: take it off the tally, or "Excavation finished ... Skipped: 4 no-line-of-sight" names blocks that are gone (lab E3).
+  const PASSING = ['no-line-of-sight', 'out-of-reach', 'dig-error']
+  const unskip = (key) => {
+    for (const why of PASSING) {
+      if (!skipSeen.delete(`${why}|${key}`)) continue
+      if ((state.skipped[why] = (state.skipped[why] || 0) - 1) <= 0) delete state.skipped[why]
+    }
+  }
   const doneSet = () => new Set(state.done)
 
   // ---------- world questions ----------
@@ -124,12 +133,25 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     throw new Pause('park', 'My inventory is nearly full and I could not empty it (the input chests are full or out of reach, or it is full of things other than cobblestone). I will not leave items on the ground; tell me where to put things.')
   }
 
+  // A drop right after a dig is still in the air (it spawns in the block's cell and falls 0.4 a tick): walking to where it hangs is a goal no walk
+  // can reach (the real-physics lab saw 8 failed path searches per section, and with an escalating walk a pillar built up to it). Let it land first.
+  // "In the air" = nothing to rest on for two blocks under it (a drop lying on the floor or on a block is not).
+  const openAt = (x, y, z) => { const b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))); return !!b && b.boundingBox === 'empty' && !plan.isLiquid(b) }
+  const airborne = (p) => openAt(p.x, p.y - 0.3, p.z) && openAt(p.x, p.y - 1.3, p.z) && openAt(p.x, p.y - 2, p.z)
+  // A drop that came to rest on a block the job leaves standing (Walter's block, one next to lava) high above the floor: no walk gets there and
+  // the pickup box does not reach it from the floor. It is not chased (each try is a failed path search); the end of the job reports it (lab E3).
+  const onLedge = (p) => !airborne(p) && p.y >= geo.floorY + 1.6
+  const ledgeDrops = () => Object.values(bot.entities || {}).filter(e => isItem(e) && geo.inBox(Math.floor(e.position.x), Math.floor(e.position.z)) && e.position.y < geo.digTo + 2 && onLedge(e.position))
+  // drops seen in the air (id -> y when seen) and drops that stayed put in the air (not falling): kept for the whole job, reset in job()
+  let fallY = new Map(), hung = new Set()
   async function collectDrops(ctx) {
     for (let i = 0; i < 8; i++) {
       ctx.checkpoint()
       if (bot.inventory.emptySlotCount() < 2) return
-      const item = bot.nearestEntity(e => isItem(e) && e.position.distanceTo(bot.entity.position) < 10 && e.position.y > geo.floorY - 2)
+      const item = bot.nearestEntity(e => isItem(e) && e.position.distanceTo(bot.entity.position) < 10 && e.position.y > geo.floorY - 2 && !onLedge(e.position) && !hung.has(e.id))
       if (!item) return
+      // a drop that did not move while we waited is held in the air by something (a cobweb, a scaffold): no walk reaches it, skip it this round
+      if (airborne(item.position)) { const y0 = fallY.get(item.id); if (y0 !== undefined && Math.abs(y0 - item.position.y) < 0.05) hung.add(item.id); else { fallY.set(item.id, item.position.y); await ctx.sleep(250) } continue }
       await mover.goto(ctx, new goals.GoalNear(item.position.x, item.position.y, item.position.z, 0.8), 'a drop', 4000)
     }
   }
@@ -173,6 +195,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     try { await tools.dig(b, { why: noMove ? 'from the pillar' : '' }) }
     catch (e) { ctx.checkpoint(); skip('dig-error', key); log(`dig error ${x},${y},${z}: ${e.message}`); return false }
     state.dug++
+    unskip(key)
     return true
   }
 
@@ -352,8 +375,12 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   // ---------- the job ----------
   async function job(ctx) {
     skipSeen = new Set()
+    fallY = new Map(); hung = new Set()
     if (util.dimOf(bot) !== 'overworld') return { status: 'retry', afterMs: 120000 }
     await safehand.stow()
+    // a pillar left by a crash or restart comes down BEFORE the room is scanned: its column is not open while it stands, so a scan taken first
+    // left that column out of the plan for the whole first pass (the blocks above it and behind it were skipped as not in view; lab E4b)
+    if (state.pillar) { note('removing a pillar left from an earlier run'); await pillar.dismantle(ctx) }
     const first0 = await loadedScan(ctx)
     const all = first0.groups
     state.total = all.length
@@ -366,7 +393,6 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       } else say(`Resuming the excavation (${geo.digTo - geo.floorY + 1} blocks tall): ${all.filter(sectionComplete).length}/${all.length} sections done.`)
     }
     state.active = true; state.pauseReason = null; state.finished = false; save()
-    if (state.pillar) { note('removing a pillar left from an earlier run'); await pillar.dismantle(ctx) }
     const total = all.length
     let queue = all.filter(g => !sectionComplete(g)), pass = 0, sinceReport = 0
     let doneCount = all.length - queue.length
@@ -424,7 +450,9 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     } else {
       state.unreachable = []; state.leftCells = 0
       state.finished = true; state.finishedAt = new Date(now()).toISOString()
-      say(`Excavation finished: ${state.dug} blocks dug. ${skippedText() ? 'Skipped: ' + skippedText() + '.' : 'Nothing skipped.'}`.slice(0, 230))
+      const ledge = ledgeDrops(), at0 = ledge[0] && ledge[0].position.floored()
+      const ledgeText = ledge.length ? ` ${ledge.length} drop(s) lie on blocks I left standing, out of my reach (e.g. ${at0.x},${at0.y},${at0.z}).` : ''
+      say(`Excavation finished: ${state.dug} blocks dug. ${skippedText() ? 'Skipped: ' + skippedText() + '.' : 'Nothing skipped.'}${ledgeText}`.slice(0, 230))
     }
     note(`DONE dug=${state.dug} skipped=${JSON.stringify(state.skipped)} unreachable=${state.unreachable.length} left=${leftCells.length}`)
     save()

@@ -79,6 +79,10 @@ module.exports = function makePillar({ bot, canSee, state, save, col, baseY, max
       const target = blockAt(x, y, z)
       if (!target || target.name !== 'cobblestone') continue
       if (equipBest) { try { await equipBest(target) } catch (e) { log(`pillar equip: ${e.message}`) } }
+      // land first: breaking a block while airborne takes 5x as long (vanilla), and landMs is shorter than a one block fall. Without this every dig after
+      // the first started mid-fall (75 ticks instead of 15 for cobblestone with a stone pickaxe): 34 s down from 10 blocks, past the scheduler's 15 s
+      // abort window (real-physics lab B1/B3b; brain/excavation/tools.js waitGrounded is the same rule)
+      for (let i = 0; i < 40 && bot.entity.onGround === false; i++) await sleep(25)
       try { await bot.dig(target, true); removed++ } catch (e) { log(`pillar dig ${key(x, y, z)}: ${e.message}`); stuck++; if (stuck > 6) break; await sleep(100) }
       await sleep(onTop ? landMs : stepMs)                       // fall one block
     }

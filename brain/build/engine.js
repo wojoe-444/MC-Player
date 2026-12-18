@@ -110,10 +110,14 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   }
 
   // ---------- movement (abortable; hand made safe first) ----------
+  // Every walk is a PLAIN walk (escalate: false): the navigator's production default escalates a go-to the plain planner cannot solve (it digs,
+  // bridges and pillars, brain/nav/reach.js), and this job may only place blueprint pieces and dig its own recorded pillar. A walled-off site was
+  // reached by tunnelling through the rock beside Walter's wall in the real-physics lab (test/excavation-build.physics.test.js B2).
+  const PLAIN_WALK = { escalate: false }
   async function goto(ctx, goal, label, ms = 30000) {
     ctx && ctx.checkpoint()
     await safehand.ensureSafeForMove()
-    const work = Promise.resolve(tryGoto(goal, label, ms))
+    const work = Promise.resolve(tryGoto(goal, label, ms, PLAIN_WALK))
     let res
     if (ctx) {
       let dispose
@@ -132,6 +136,9 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   async function moveTo(ctx, p, label) {
     if (at(p)) return true
     let res = await goto(ctx, new goals.GoalBlock(p.x, p.y, p.z), label, 30000)
+    // the pathfinder calls a GoalBlock reached as soon as the feet are IN the cell, also while still dropping into it (off the ladder onto the floor
+    // plank: 0.9 above it, falling): let the bot land before judging, or the stand counts as missed and a placement pass is wasted (lab B1)
+    for (let i = 0; i < 20 && bot.entity.onGround === false; i++) await ctx.sleep(50)
     if (at(p, 0.9)) return true
     const o = origin()
     if (p.x === o.ox + 1 && p.z === o.oz + 1 && p.y > bot.entity.position.y + 0.3 && Math.abs(bot.entity.position.x - (p.x + 0.5)) < 0.9) {
@@ -245,7 +252,13 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
     if (Math.floor(p.x) === c.x && Math.floor(p.z) === c.z && Math.abs(p.y - o.oy) < 0.3) return
     const r = await goto(ctx, new goals.GoalBlock(c.x, o.oy, c.z), 'the tower site', 60000)
     const q = bot.entity.position
-    if (!(Math.floor(q.x) === c.x && Math.floor(q.z) === c.z && Math.abs(q.y - o.oy) < 0.5)) throw new Pause('retry', null, 30000)
+    if (!(Math.floor(q.x) === c.x && Math.floor(q.z) === c.z && Math.abs(q.y - o.oy) < 0.5)) {
+      // a site the plain walk cannot get to (walled off, fenced in): a few retries, then tell Walter instead of retrying every 30 s for ever (lab B2)
+      ctx.state.siteTries = (ctx.state.siteTries || 0) + 1
+      if (ctx.state.siteTries > L.surveyRetries) throw new Pause('park', `Tower: I cannot walk to the site at ${o.ox}, ${o.oy}, ${o.oz} (${(r && r.err) || 'no path'}). I will not dig or build my way in.`)
+      throw new Pause('retry', null, 30000)
+    }
+    ctx.state.siteTries = 0
     if (r && r.ok === false) log(`tower site: ${r.err}`)
   }
   async function raiseTo(ctx, targetFeet) {
@@ -278,7 +291,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
       if (bot.entity.position.y > o.oy + 0.7 && !(state.pillar && state.pillar.cells.length)) {
         const c = centre()
         await safehand.ensureSafeForMove()
-        await Promise.race([Promise.resolve(tryGoto(new goals.GoalNear(c.x, o.oy, c.z, 2), 'down from the tower', 15000)).catch(() => {}), sleep(16000)])
+        await Promise.race([Promise.resolve(tryGoto(new goals.GoalNear(c.x, o.oy, c.z, 2), 'down from the tower', 15000, PLAIN_WALK)).catch(() => {}), sleep(16000)])
       }
     } catch (e) { log(`stand down: ${e.message}`) }
   }

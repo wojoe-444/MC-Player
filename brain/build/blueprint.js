@@ -133,8 +133,10 @@ function tower(origin, opts = {}) {
 
   // ---- after the pillar is gone: ladder bottom-up (each rung placed from the rung below), centre fills, furnishing, door ----
   for (let y = 0; y <= 9; y++) add({ at: [1, y, 1], block: 'ladder', face: [1, 0, 0], refKind: 'side', ref: [0, y, 1], course: y, phase: 'ladder', stage: 'ladder', stand: [1, Math.max(0, y - 1), 1] })
-  add({ at: [2, DECK, 2], block: 'spruce_planks', face: [1, 0, 0], refKind: 'side', ref: [1, DECK, 2], course: DECK, phase: 'fill', stage: 'fill-deck', stand: [1, DECK + 1, 2] })
-  add({ at: [2, 4, 2], block: 'spruce_planks', face: [1, 0, 0], refKind: 'side', ref: [1, 4, 2], course: 4, phase: 'fill', stage: 'fill-floor', stand: [1, 5, 2] })
+  // the centre fills click the face ACROSS the hole (the west face of the plank at x 3), the one face the eye can see from the stand at x 1: the east face
+  // of the plank under the bot's own feet (the old reference) points away from its eye, a click no crosshair can make (real-physics lab, B1)
+  add({ at: [2, DECK, 2], block: 'spruce_planks', face: [-1, 0, 0], refKind: 'side', ref: [3, DECK, 2], course: DECK, phase: 'fill', stage: 'fill-deck', stand: [1, DECK + 1, 2] })
+  add({ at: [2, 4, 2], block: 'spruce_planks', face: [-1, 0, 0], refKind: 'side', ref: [3, 4, 2], course: 4, phase: 'fill', stage: 'fill-floor', stand: [1, 5, 2] })
   // furnishing: only what is in the bag (the engine skips the rest silently); the bed's head lies north of its foot
   add({ at: [3, 0, 2], block: 'bed', face: UP, refKind: 'ground', ref: [3, -1, 2], course: 0, phase: 'furnish', stage: 'furnish', stand: [3, 0, 3], optional: true, extra: [[3, 0, 1]] })
   add({ at: [1, 0, 3], block: 'crafting_table', face: UP, refKind: 'ground', ref: [1, -1, 3], course: 0, phase: 'furnish', stage: 'furnish', stand: [2, 0, 3], optional: true })

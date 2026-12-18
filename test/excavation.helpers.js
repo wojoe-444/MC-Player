@@ -132,6 +132,8 @@ function extend(bot) {
   const settleAfterGoto = () => {
     const p = bot.entity.position, x = Math.floor(p.x), z = Math.floor(p.z)
     let y = Math.floor(p.y + 0.01)
+    // feet hovering just above a block top (a walk to a drop lying at y+0.25 ends at the drop's height): the bot stands on that block, as real physics has it
+    if (p.y - y > 0.01 && p.y - y < 0.5 && solidAt(x, y - 1, z)) { p.y = y; return }
     if (solidAt(x, y, z)) return                                  // inside a solid block (the mock teleports onto chest cells): leave it
     let d = 0
     while (d < 8 && !solidAt(x, y - 1 - d, z)) d++
