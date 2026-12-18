@@ -19,7 +19,19 @@ module.exports = function createFinder({ api, chests, config, outFile }) {
   const clip = (t) => String(t).slice(0, 230)
 
   // which item and block names does the text stand for? (null when it stands for nothing)
+  // resolve() is pure over the two registry name sets, which this closure built and never changes, so the answer per query text is
+  // kept (bounded, oldest out first) and handed out as fresh arrays: a repeated "find diamond_ore" skips both resolves.
+  const NAME_MEMO_MAX = 64, nameMemo = new Map()
+  const copyNames = (r) => r && { rank: r.rank, items: r.items.slice(), blocks: r.blocks.slice(), wideItems: r.wideItems.slice(), wideBlocks: r.wideBlocks.slice() }
   function names(what) {
+    if (typeof what !== 'string') return resolveNames(what)
+    if (nameMemo.has(what)) return copyNames(nameMemo.get(what))
+    const r = resolveNames(what)
+    nameMemo.set(what, copyNames(r))
+    if (nameMemo.size > NAME_MEMO_MAX) nameMemo.delete(nameMemo.keys().next().value)
+    return r
+  }
+  function resolveNames(what) {
     const it = resolve(itemNames, what), bl = resolve(blockNames, what)
     const rank = Math.min(it.rank == null ? 9 : it.rank, bl.rank == null ? 9 : bl.rank)
     if (rank === 9) return null
@@ -33,7 +45,7 @@ module.exports = function createFinder({ api, chests, config, outFile }) {
     const nm = names(what)
     if (!nm) return null
     const me = bot.entity.position
-    const run = (itemList, blockList) => {
+    const run = (itemList, blockList, scanned) => {
       const bag = new Map()
       for (const i of bot.inventory.items()) if (itemList.includes(i.name)) bag.set(i.name, (bag.get(i.name) || 0) + i.count)
       const hits = []
@@ -49,10 +61,10 @@ module.exports = function createFinder({ api, chests, config, outFile }) {
       }
       const blockHits = []
       let blocksTotal = 0, capped = false
-      const ids = blockList.map(n => reg.blocksByName[n] && reg.blocksByName[n].id).filter(x => x != null)
+      const ids = blockIdsOf(blockList)          // kept per list: only stock code sees the kept array, any other findBlocks gets a copy
       if (ids.length) {
         const cap = config.findBlockCount || 600
-        const pts = FS.findBlocks(bot, { matching: ids, maxDistance: config.findRadius || 128, count: cap }) || []
+        const pts = scanned || FS.findBlocks(bot, { matching: FS.canFastScan(bot) ? ids : ids.slice(), maxDistance: config.findRadius || 128, count: cap }) || []
         capped = pts.length >= cap
         blocksTotal = pts.length
         pts.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
@@ -67,11 +79,70 @@ module.exports = function createFinder({ api, chests, config, outFile }) {
       hits.sort((a, b) => a.dist - b.dist)
       return { bag, hits, chestHits, blockHits, blocksTotal, capped }
     }
-    let r = run(nm.items, nm.blocks), widened = false
+    const split = scanBoth(nm.blocks, nm.wideBlocks)
+    let r = run(nm.items, nm.blocks, split && split.exact), widened = false
     if (!r.bag.size && !r.hits.length && (nm.wideItems.length || nm.wideBlocks.length)) {
-      r = run(nm.wideItems, nm.wideBlocks); widened = !!(r.bag.size || r.hits.length)
+      r = run(nm.wideItems, nm.wideBlocks, split && split.wide); widened = !!(r.bag.size || r.hits.length)
     }
     return { what, nm, widened, ...r }
+  }
+
+  // One block scan for the exact and the widened names instead of two (a miss used to walk the whole radius twice), split by block id.
+  // Only on a stock world with stock bot readers (FS.canFastScan, checked on every call), and only where the split is provably what
+  // each separate FS.findBlocks call returns:
+  //   * fewer points than the cap: neither scan stopped early, both visit the same cells in the same order and sort stably by
+  //     distance, so each list is exactly the union's points of its own ids, in the union's order;
+  //   * the cap was reached but every point is an exact-name block: the exact scan held the very same points at every step, so it
+  //     stopped at the same layer with the same list (and the widened scan is never asked for: the exact search has hits).
+  // Anything else (a capped union holding widened blocks, a cell in neither list, lists whose states overlap, no widened names, a
+  // scan that throws) returns null and the two plain scans run exactly as before.
+  function scanBoth(blockList, wideList) {
+    if (!blockList.length || !wideList.length || !FS.canFastScan(bot)) return null
+    // each list's state ranges, read from the same registry fields FS.findBlocks builds its matcher from; overlapping lists: no split
+    const exactR = stateRanges(blockIdsOf(blockList)), wideR = stateRanges(blockIdsOf(wideList))
+    if (!exactR || !wideR) return null
+    for (let i = 0; i < wideR.length; i += 2) for (let j = 0; j < exactR.length; j += 2) if (wideR[i] <= exactR[j + 1] && exactR[j] <= wideR[i + 1]) return null
+    const cap = config.findBlockCount || 600
+    let pts
+    try { pts = FS.findBlocks(bot, { matching: blockIdsOf(blockList.concat(wideList)), maxDistance: config.findRadius || 128, count: cap }) || [] } catch { return null }
+    const capped = pts.length >= cap, exact = [], wide = []
+    for (const p of pts) {
+      let sid; try { sid = bot.world.getBlockStateId(p) } catch { return null }
+      if (inRanges(exactR, sid)) exact.push(p)
+      else if (!capped && inRanges(wideR, sid)) wide.push(p)
+      else return null                // a capped union holding a widened block (the exact scan has to run on its own), or a cell that matches neither
+    }
+    return { exact, wide }
+  }
+  // [min0, max0, min1, max1 ...] state ids of these block ids (null when one is unknown or there are none)
+  function stateRanges(ids) {
+    if (!ids.length) return null
+    const out = []
+    for (const id of ids) {
+      const b = reg.blocks && reg.blocks[id]
+      if (!b || typeof b.minStateId !== 'number' || typeof b.maxStateId !== 'number') return null
+      out.push(b.minStateId, b.maxStateId)
+    }
+    return out
+  }
+  function inRanges(r, sid) {
+    if (typeof sid !== 'number') return false
+    for (let i = 0; i < r.length; i += 2) if (sid >= r[i] && sid <= r[i + 1]) return true
+    return false
+  }
+
+  // block ids for a list of block names, as the same array object for the same list: FS.findBlocks keeps its state matcher per
+  // array (and checks the ids it holds), so a repeated search does not rebuild a matcher table over every state of every name
+  const idMemo = new Map()
+  function blockIdsOf(list) {
+    const key = list.join(',')
+    let ids = idMemo.get(key)
+    if (!ids) {
+      ids = list.map(n => reg.blocksByName[n] && reg.blocksByName[n].id).filter(x => x != null)
+      idMemo.set(key, ids)
+      if (idMemo.size > 3 * NAME_MEMO_MAX) idMemo.delete(idMemo.keys().next().value)
+    }
+    return ids
   }
 
   function bounds(pts) {
