@@ -14,6 +14,17 @@ const sameItems = (a, b, kaLen, kbLen) => {
   return true
 }
 
+const RACY_MS = 50, RACY_COARSE_MS = 2500
+const sameStat = (a, b) => a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.size === b.size && a.ino === b.ino && a.dev === b.dev
+// Timestamp granularity to wait out: NTFS stamps with the system clock tick (<= 15.6 ms), ext4 with the kernel's coarse clock (one
+// jiffy, <= 10 ms), exFAT in 10 ms steps, APFS in ns; 50 ms is three ticks of the worst of them. A file whose stamps are whole
+// seconds may sit on FAT (2 s) or HFS+ (1 s), so it gets 2.5 s.
+function settled(st, readAt) {
+  const touched = st.mtimeNs > st.ctimeNs ? st.mtimeNs : st.ctimeNs
+  const coarse = st.mtimeNs % 1000000000n === 0n && st.ctimeNs % 1000000000n === 0n
+  return readAt - Number(touched / 1000000n) > (coarse ? RACY_COARSE_MS : RACY_MS)
+}
+
 function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfig = {}, rules = {}, now = Date.now, log = () => {} }) {
   const never = new Set(rules.neverTakeItems || ['lava_bucket'])
   const roleRules = rules.furnaceChestRules || {}
@@ -59,18 +70,51 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
   let overlay = overlayFile ? readJson(overlayFile, {}) : {}
   const saveOverlay = () => { if (!overlayFile) return; try { const tmp = overlayFile + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(overlay)); fs.renameSync(tmp, overlayFile) } catch (e) { log('overlay save failed: ' + e.message) } }
 
-  // [{ key, pos, items:{name:n}, at }], overlay entries win when they are newer than the index entry; double-chest halves with
-  // identical contents are counted once.
-  function entries() {
-    const idx = readJson(path.join(dir, indexFile), {})
-    const out = new Map()
+  // chest-index.json, parsed once per version of the file. The parsed rows stay private (every entries() call builds new objects),
+  // and they are reused only while a stat of the file gives the very same mtime, ctime, size, inode and device (nanosecond
+  // bigint stat). A rewrite inside one timestamp tick could keep all of those, so a read is trusted later only when the file had
+  // been untouched for longer than the timestamp granularity at the moment it was read (git's "racily clean" rule): any later write
+  // then gets a newer mtime. Reading right after a write, or a file that is missing, simply reads the file again on the next call.
+  const indexPath = path.join(dir, indexFile)
+  let indexCache = null   // { st, rows }
+  function indexRows() {
+    let st = null
+    try { st = fs.statSync(indexPath, { bigint: true }) } catch { st = null }
+    if (st && indexCache && sameStat(st, indexCache.st)) return indexCache.rows
+    const readAt = Date.now()
+    const idx = readJson(indexPath, {})
+    const rows = []
+    let flat = true
     for (const key in idx) {
       if (!Object.prototype.hasOwnProperty.call(idx, key)) continue
       const v = idx[key]
       const pos = parseKey(key)
       if (!pos || !v || v.error || !v.items) continue
-      out.set(key, { key, pos, items: { ...v.items }, at: v.at || 0 })
+      const r = makeRow(key, pos.x, pos.y, pos.z, { ...v.items }, v.at || 0)
+      if (flat) for (const k in r.items) { const n = r.items[k]; if (n !== null && typeof n === 'object') { flat = false; break } }
+      rows.push(r)
     }
+    // nested item values would be shared between calls (a shallow copy keeps them), so such a file is never kept
+    indexCache = flat && st && st.isFile() && settled(st, readAt) ? { st, rows } : null
+    return rows
+  }
+
+  // A chest as private data: `items` is the shallow copy entries() would make (never handed out: callers get a copy of it),
+  // with its key count and the coordinate strings of the chest and of its four same-level neighbours (double-chest halves).
+  function makeRow(key, x, y, z, items, at) {
+    return {
+      key, x, y, z, items, at, len: Object.keys(items).length,
+      ck: `${x},${y},${z}`,
+      n0: `${x + 1},${y},${z}`, n1: `${x - 1},${y},${z}`, n2: `${x},${y},${z + 1}`, n3: `${x},${y},${z - 1}`
+    }
+  }
+
+  // [{ key, pos, items:{name:n}, at }], overlay entries win when they are newer than the index entry; double-chest halves with
+  // identical contents are counted once. The merge and the twin test run on the private rows; only the kept chests become objects.
+  function entries() {
+    const rows = indexRows()
+    const out = new Map()
+    for (let i = 0; i < rows.length; i++) out.set(rows[i].key, rows[i])
     for (const key in overlay) {
       if (!Object.prototype.hasOwnProperty.call(overlay, key)) continue
       const v = overlay[key]
@@ -78,21 +122,19 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
       if (!pos) continue
       const cur = out.get(key)
       if (v.gone) { out.delete(key); continue }
-      if (!cur || (v.at || 0) >= cur.at) out.set(key, { key, pos, items: { ...v.items }, at: v.at || 0 })
+      if (!cur || (v.at || 0) >= cur.at) out.set(key, makeRow(key, pos.x, pos.y, pos.z, { ...v.items }, v.at || 0))
     }
     const keep = []
     const byCoord = new Map()
-    for (const e of out.values()) {
-      const len = Object.keys(e.items).length
-      const { x, y, z } = e.pos
-      const matches = (nx, nz) => {
-        const neighbor = byCoord.get(`${nx},${y},${nz}`)
-        return neighbor && sameItems(neighbor.items, e.items, neighbor.len, len)
-      }
-      const twin = len && (matches(x + 1, z) || matches(x - 1, z) || matches(x, z + 1) || matches(x, z - 1))
+    const matches = (k, r) => {
+      const neighbor = byCoord.get(k)
+      return neighbor && sameItems(neighbor.items, r.items, neighbor.len, r.len)
+    }
+    for (const r of out.values()) {
+      const twin = r.len && (matches(r.n0, r) || matches(r.n1, r) || matches(r.n2, r) || matches(r.n3, r))
       if (!twin) {
-        keep.push(e)
-        byCoord.set(`${x},${y},${z}`, { items: e.items, len })
+        keep.push({ key: r.key, pos: new Vec3(r.x, r.y, r.z), items: { ...r.items }, at: r.at })
+        byCoord.set(r.ck, r)
       }
     }
     return keep
@@ -136,6 +178,9 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
     }
     if (!leftPos) return []
     const reserved = getReserved()
+    // Only the wanted names matter to a chest's cover and take, and a chest without any wanted item (count > 0) can never be
+    // picked, so the pool keeps just those: same picks, same order, same ties.
+    const wanted = [...left.keys()]
     const pool = []
     for (let i = 0; i < list.length; i++) {
       const e = list[i]
@@ -145,13 +190,16 @@ function create({ dir, overlayFile, indexFile = 'chest-index.json', furnaceConfi
       const role = stationRoles.get(coordKey) || null
       if (role && roleRules[role] === 'all') continue
       const blocked = role ? blockedItems(role) : null
-      const items = new Map()
+      let items = null
       const raw = e.items
-      for (const name in raw) {
-        if (!Object.prototype.hasOwnProperty.call(raw, name)) continue
-        if (!never.has(name) && !(blocked && blocked.includes(name))) items.set(name, raw[name])
+      if (raw == null) continue
+      for (let w = 0; w < wanted.length; w++) {
+        const name = wanted[w]
+        // own enumerable, exactly what the for-in + hasOwnProperty walk saw
+        if (!Object.prototype.propertyIsEnumerable.call(raw, name) || !(raw[name] > 0)) continue
+        if (!never.has(name) && !(blocked && blocked.includes(name))) (items || (items = new Map())).set(name, raw[name])
       }
-      pool.push({ e, items, d: from.distanceTo(e.pos), used: false })
+      if (items) pool.push({ e, items, d: from.distanceTo(e.pos), used: false })
     }
     const picked = []
     while (leftPos > 0) {

@@ -20,7 +20,7 @@ const LOG_SUFFIX = /_(log|stem)$/
  * @returns {{ ok: boolean, unknown?: boolean, missing: Array<{name:string,count:number}>, needsTable: boolean, noRecipe?: boolean, nodes: number }}
  *   missing = what the bag lacks, as the raw things at the bottom of the tree (the most promising attempt), never an intermediate that the bag could make
  */
-function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, allowTable = true }) {
+function planCraftRaw({ item, count = 1, have = {}, recipesOf, tableOk = false, allowTable = true }) {
   let nodes = 0, over = false
   const topRecipes = recipesOf(item) || []
   if (!topRecipes.length) return { ok: false, missing: [{ name: item, count }], needsTable: false, noRecipe: true, nodes: 0 }
@@ -151,6 +151,125 @@ function planCraft({ item, count = 1, have = {}, recipesOf, tableOk = false, all
     return { ok: false, missing: Object.entries(merged).map(([name, c]) => ({ name, count: c })), needsTable, nodes }
   }
   return { ok: true, unknown: over || undefined, missing: [], needsTable, nodes }
+}
+
+// ---------- cross-call result cache ----------
+// The same "can I make this from my bag?" question is asked again and again (every tick of a skill contract, every retry). A
+// cached answer is used only when every input it was computed from is unchanged, checked on each call:
+//   - the very same recipesOf function (WeakMap key: a different callback never shares an entry),
+//   - item, count, and the truthiness of tableOk / allowTable,
+//   - the bag: its own enumerable keys and values, in order, primitives only (a plain object or a null-prototype one),
+//   - every recipesOf(name) answer the search read: recipesOf is called again for each of them, in the order the search first
+//     asked, and must match a fingerprint of everything the search reads from a recipe (result count as used, requiresTable,
+//     every ingredient name and count). A list that was swapped, grown, shrunk or edited in place is a miss.
+// A recipesOf that answers the same name with two different arrays inside one search, or odd data, is never cached.
+// Every hit returns a new result object with new missing entries.
+const RESULT_CACHE = new WeakMap()   // recipesOf -> Map(key -> entry[])
+const CACHE_KEYS = 256, CACHE_PER_KEY = 4
+const isPrim = (v) => v === undefined || (v !== null && typeof v !== 'object' && typeof v !== 'function')
+
+function pushFingerprint(fp, r) {
+  if (!r) { fp.push(-1); return true }                     // `recipesOf(name) || []`: every falsy answer means "none"
+  if (!Array.isArray(r)) return false
+  fp.push(r.length)
+  for (let i = 0; i < r.length; i++) {
+    const rec = r[i]
+    if (!rec || typeof rec !== 'object' || !Array.isArray(rec.ingredients)) return false
+    const per = Math.max(1, rec.result && rec.result.count || 1)
+    const ings = rec.ingredients
+    fp.push(per, !!rec.requiresTable, ings.length)
+    for (let j = 0; j < ings.length; j++) {
+      const ing = ings[j]
+      if (!ing || !isPrim(ing.name) || !isPrim(ing.count)) return false
+      fp.push(ing.name, ing.count)
+    }
+  }
+  return true
+}
+function matchFingerprint(r, fp, p) {
+  if (!r) return fp[p] === -1 ? p + 1 : -1
+  if (!Array.isArray(r) || fp[p++] !== r.length) return -1
+  for (let i = 0; i < r.length; i++) {
+    const rec = r[i]
+    if (!rec || typeof rec !== 'object' || !Array.isArray(rec.ingredients)) return -1
+    const ings = rec.ingredients
+    if (fp[p] !== Math.max(1, rec.result && rec.result.count || 1) || fp[p + 1] !== !!rec.requiresTable || fp[p + 2] !== ings.length) return -1
+    p += 3
+    for (let j = 0; j < ings.length; j++) {
+      const ing = ings[j]
+      if (!ing || fp[p] !== ing.name || fp[p + 1] !== ing.count) return -1
+      p += 2
+    }
+  }
+  return p
+}
+
+function snapBag(have) {
+  if (have === null || typeof have !== 'object' || Array.isArray(have)) return null
+  const proto = Object.getPrototypeOf(have)
+  if (proto !== Object.prototype && proto !== null) return null
+  if (Object.getOwnPropertySymbols(have).length) return null
+  const keys = Object.keys(have), out = new Array(keys.length * 2)
+  for (let i = 0; i < keys.length; i++) {
+    const v = have[keys[i]]
+    if (!isPrim(v)) return null
+    out[2 * i] = keys[i]; out[2 * i + 1] = v
+  }
+  return out
+}
+function sameArr(a, b) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+const copyResult = (r) => {
+  const out = { ...r }
+  out.missing = r.missing.map(m => ({ ...m }))
+  return out
+}
+
+function planCraft(o) {
+  const { item, count = 1, have = {}, recipesOf, tableOk = false, allowTable = true } = o
+  if (typeof recipesOf !== 'function' || typeof item !== 'string' || typeof count !== 'number') return planCraftRaw(o)
+  const bag = snapBag(have)
+  if (!bag) return planCraftRaw(o)
+  let slot = RESULT_CACHE.get(recipesOf)
+  if (!slot) RESULT_CACHE.set(recipesOf, (slot = new Map()))
+  const key = item + '|' + count + '|' + (tableOk ? 1 : 0) + (allowTable ? 1 : 0)
+  let list = slot.get(key)
+  if (list) {
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i]
+      if (!sameArr(e.bag, bag)) continue
+      const names = e.names, fp = e.fp
+      let p = 0
+      for (let j = 0; j < names.length && p >= 0; j++) p = matchFingerprint(recipesOf(names[j]), fp, p)
+      if (p === fp.length) return copyResult(e.res)
+      list.splice(i, 1)          // its recipes changed: it can never match again
+      break
+    }
+  }
+  // record every recipesOf answer the search reads
+  const names = [], fp = [], seen = new Map()
+  let stable = true
+  const tracked = (name) => {
+    const r = recipesOf(name)
+    if (!stable) return r
+    if (seen.has(name)) { if (seen.get(name) !== r) stable = false; return r }
+    if (!isPrim(name) || !pushFingerprint(fp, r)) { stable = false; return r }
+    seen.set(name, r); names.push(name)
+    return r
+  }
+  const res = planCraftRaw({ item, count, have, recipesOf: tracked, tableOk, allowTable })
+  if (stable) {
+    if (!list) {
+      if (slot.size >= CACHE_KEYS) slot.delete(slot.keys().next().value)
+      slot.set(key, (list = []))
+    }
+    if (list.length >= CACHE_PER_KEY) list.shift()
+    list.push({ bag, names, fp, res: copyResult(res) })
+  }
+  return res
 }
 
 module.exports = { planCraft, MAX_DEPTH, MAX_NODES }
