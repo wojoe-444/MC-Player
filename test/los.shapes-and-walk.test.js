@@ -322,6 +322,18 @@ test('mock worlds: blocks with no shapes property, shapes: [], a throwing blockA
   assert.equal(los.blockVisibleFrom({ world: { raycast: () => null, getBlock: () => chest } }, new Vec3(4.5, 64.95, 0.5), pos), true)
 })
 
+test('the target shape never comes from bot.blockAt (the bot\'s perception: reading an unseen block there is x-ray), on either path', () => {
+  const { world, bot } = walled('stone_slab', { type: 'bottom', waterlogged: false })
+  let reads = 0
+  const at = bot.blockAt
+  bot.blockAt = (p) => { reads++; return at(p) }
+  const eyes = [new Vec3(2.5, 66, 0.5), new Vec3(7.5, 65.62, 0.5), new Vec3(2.5, 65.62, 0.5)]
+  const { fast, slow } = onBothPaths(bot, () => eyes.map(e => los.blockVisibleFrom(bot, e, T)))
+  assert.deepEqual(fast, [false, true, false])
+  assert.deepEqual(slow, fast)
+  assert.equal(reads, 0)
+})
+
 test('stock fast path: a column memo shared over a pass, a live block change and a { world: view } caller all give the right verdict', () => {
   const { world, bot } = walled('stone_slab', { type: 'bottom', waterlogged: false })
   const eye = new Vec3(2.5, 66, 0.5), open = new Vec3(7.5, 65.62, 0.5)

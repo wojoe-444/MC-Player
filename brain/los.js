@@ -363,8 +363,10 @@ function shapeAims(shapes) {
 
 // Collision shapes of the block at integer (x, y, z), or null (air, unloaded, unknown). Stock fast view: one state id read
 // through the pass's column memo and the per-state shapes table (world.getBlock only for a state not seen yet). Anything else:
-// bot.blockAt (or the view's getBlock when the caller passed a bare { world } view).
-function targetShapes(bot, world, memo, x, y, z) {
+// the getBlock of the same world whose raycast answers the rays (a real prismarine world always has one), never bot.blockAt:
+// that is the bot's perception, and modules count a read of a block it cannot see yet as x-ray (test/board.feedback.test.js).
+// A test world with a raycast but no getBlock keeps the old clear-segment rule for every target.
+function targetShapes(world, memo, x, y, z) {
   if (world instanceof FastRayView && world.live()) {
     const w = world.world
     const col = memo && memo.world === w ? memo.at(Math.floor(x / 16), Math.floor(z / 16), x, y, z) : (w.getColumnAt(new Vec3(x, y, z)) || null)
@@ -380,11 +382,9 @@ function targetShapes(bot, world, memo, x, y, z) {
     if (ok && Array.isArray(s)) meta.shapes[sid] = s
     return s
   }
+  if (!world || typeof world.getBlock !== 'function') return null
   let b = null
-  try {
-    if (bot && typeof bot.blockAt === 'function') b = bot.blockAt(new Vec3(x, y, z))
-    else if (world && typeof world.getBlock === 'function') b = world.getBlock(new Vec3(x, y, z))
-  } catch { b = null }
+  try { b = world.getBlock(new Vec3(x, y, z)) } catch { b = null }
   return b ? b.shapes : null
 }
 
@@ -401,7 +401,7 @@ function blockVisibleFrom(bot, eye, pos, memo = null) {
   let aims
   const lookup = () => (Math.floor(eye.x) === px && Math.floor(eye.y) === py && Math.floor(eye.z) === pz)
     ? null                                   // the eye is in that very cell: nothing can stand between
-    : shapeAims(targetShapes(bot, world, memo, px, py, pz))
+    : shapeAims(targetShapes(world, memo, px, py, pz))
   for (let i = 0; i < FACE_OFFSETS.length; i++) {
     const off = FACE_OFFSETS[i]
     const dx = cx + off[0] - eye.x, dy = cy + off[1] - eye.y, dz = cz + off[2] - eye.z
