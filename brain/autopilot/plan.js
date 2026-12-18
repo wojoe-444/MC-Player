@@ -466,6 +466,9 @@ module.exports = function plan(G, S, M, api, log) {
         return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
       }
       return (tier('pickaxe') < 1 && (kitCobble ? kitStone() : S.logs() + S.planks() >= 3 && kitUnits >= kitTable + 3 + kitSticks)) || (!S.has('crafting_table') && S.logs() + S.planks() >= 2 && kitUnits >= 4) || (kitCobble && !route.trip()?.cargo && usablePicks() < 2 && kitStone()) || (IRONKIT.wants(S) && kitIron()) }, cool: 60000, run: async () => {
+      // why a failed run failed (G.stepWhy, the journal's result line): the bag's wood, the table and the picks as they stand then. The journal had only "fail" (work order step-tool-kit)
+      // a telemetry error must not break the step: a bag or world that cannot be read gives the plain line
+      const kitWhy = () => { try { return `tool-kit not done: ${usablePicks()} usable picks, table in bag ${S.has('crafting_table')}, table remembered ${rememberedTable()}, table known within 48 ${!!knownTable(48)}; bag ${S.logs()} logs, ${S.planks()} planks, ${S.count('stick')} sticks, ${cnt(cobbleRe)} cobblestone` } catch { return 'tool-kit not done (the bag or the world could not be read for the reason)' } }
       const tbl = S.tableNear(4.5)
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
@@ -503,12 +506,12 @@ module.exports = function plan(G, S, M, api, log) {
             S.check()
             return deadline === S.stepDeadline && (!deadline || Date.now() < deadline)
           }
-          if (!checkpoint() || !ok) return false
+          if (!checkpoint() || !ok) { G.stepWhy = kitWhy(); return false }
           const material = () => usablePicks() === 1 && spareMaterial(cobble, slate)
           if (material() && S.tableNear(4)) {
             make++
             const made = await S.craft('stone_pickaxe', cnt('stone_pickaxe') + 1, { nearbyOnce: () => checkpoint() && material() })
-            if (!checkpoint() || !made) return false
+            if (!checkpoint() || !made) { G.stepWhy = kitWhy(); return false }
           }
         }
       } else if (!batches && tier('pickaxe') < 1) await S.craft('wooden_pickaxe', 1)
@@ -517,7 +520,9 @@ module.exports = function plan(G, S, M, api, log) {
       // the iron pickaxe and the ladders: the bag held the ingots and sticks for 14 h and no step made them (brain/autopilot/ironkit.js)
       if (IRONKIT.wants(S)) { if (!tbl && S.has('crafting_table') === false) await S.craft('crafting_table', 1); await IRONKIT.make(S, note) }
       note(`tool-kit: pickaxes ${S.count(/_pickaxe$/)}, table in bag ${S.has('crafting_table')}`)
-      return replaced && tier('pickaxe') >= 1 && !IRONKIT.wants(S) } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
+      const done = replaced && tier('pickaxe') >= 1 && !IRONKIT.wants(S)
+      if (!done) G.stepWhy = kitWhy()
+      return done } },   // the kit still missing something it was asked for is a failed run, so the picker backs off instead of re-arming at once
 
     // ---- wood stock: logs feed charcoal -> torches -> the mine. With no logs the whole chain stopped and the bot wandered (and drowned exploring). ----
     // Not due with a full bag (no free slot) unless the grown tree farm is to be harvested, which unloads into storage itself: with a full bag
