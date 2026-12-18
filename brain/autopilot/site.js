@@ -38,12 +38,15 @@ module.exports = function site(G, S, M, api, log) {
   async function enter(cfg) {
     if (inside(cfg)) return true
     const g = v(...cfg.gate)
-    const gb = S.block(g); if (gb && /fence_gate/.test(gb.name) && gb.getProperties && !gb.getProperties().open) { try { await S.goto(new goals.GoalNear(g.x, g.y, g.z, 2), { dig: false, ms: 40000 }); await bot.activateBlock(gb) } catch {} }
-    await S.goto(new goals.GoalNear(g.x, g.y, g.z, 0), { dig: false, ms: 60000 })
+    // every walk in is plain (escalate: false): with the gate walled off by Walter's cobblestone the escalating go-to pillared over
+    // his wall (and left the block there) and came in from the top (lab ST2a); the way in is the gate, or the site is not worked
+    // the gate is clicked in reach and in view only: from behind that wall the click went through it (lab ST2a; Walter's rule 1)
+    const gb = S.block(g); if (gb && /fence_gate/.test(gb.name) && gb.getProperties && !gb.getProperties().open) { try { await S.goto(new goals.GoalNear(g.x, g.y, g.z, 2), { dig: false, ms: 40000, escalate: false }); const gn = S.block(g); if (gn && eyeDist(g) <= 4.4 && S.canSee(gn)) await bot.activateBlock(gn) } catch {} }
+    await S.goto(new goals.GoalNear(g.x, g.y, g.z, 0), { dig: false, ms: 60000, escalate: false })
     // our own crafting table in the lane between the gate and the farm blocks the way in (142,69,418, 06:07-06:18): take it back first
     for (let z = Math.min(g.z, cfg.box.z0) + 1; z <= Math.max(g.z, cfg.box.z0); z++) { const tb = S.block(v(g.x, g.y, z)); if (tb && tb.name === 'crafting_table') { try { await S.digBlock(tb, { force: true }); await S.pickup(3, 2000) } catch {} } }
     const inner = v(g.x, g.y, cfg.box.z0 + 1)
-    await S.goto(new goals.GoalNear(inner.x, inner.y, inner.z, 1), { dig: false, ms: 30000 })
+    await S.goto(new goals.GoalNear(inner.x, inner.y, inner.z, 1), { dig: false, ms: 30000, escalate: false })
     return inside(cfg)
   }
   async function leave(cfg) {
@@ -69,9 +72,15 @@ module.exports = function site(G, S, M, api, log) {
     }
     return false
   }
+  // a block the bag's tools can harvest: cobblestone needs a pickaxe, and with none in the bag S.digBlock refuses to take it back
+  const takeable = (name) => { const b = bot.registry.blocksByName[name]; return !!b && (!b.harvestTools || S.items().some(i => b.harvestTools[i.type])) }
   // stand one block higher in the stump's (now empty) cell, on a block of our own
+  // the block is one the bot can take back down: with site.json's cobblestone and no pickaxe the pillar stayed in the stump cell and the
+  // spot was never replanted (lab ST1c); planks of the farm's own wood or dirt come first then, cobblestone only when nothing else is there
   async function pillar(cfg, at) {
-    const item = S.items().find(i => i.name === cfg.pillar) || S.items().find(i => /^(cobblestone|dirt)$/.test(i.name)); if (!item) return null
+    const names = [...new Set([cfg.pillar || 'cobblestone', (cfg.log || 'oak_log').replace(/_log$/, '_planks'), 'dirt', 'cobblestone'])]
+    const bag = names.map(n => S.items().find(i => i.name === n)).filter(Boolean)
+    const item = bag.find(i => takeable(i.name)) || bag[0]; if (!item) return null
     await S.goto(new goals.GoalBlock(at.x, at.y, at.z), { dig: false, ms: 15000 })
     const me = S.flo(bot.entity.position); if (me.x !== at.x || me.z !== at.z) return null
     const ref = S.block(me.offset(0, -1, 0)); if (!ref || ref.boundingBox !== 'block') return null
@@ -79,7 +88,14 @@ module.exports = function site(G, S, M, api, log) {
     const eq = await motor.equip(bot, item); if (!eq.ok) return null
     const r = await motor.jumpPlaceUnder(bot, { ref, feetY: me.y, held: eq.value, reequip: () => motor.equip(bot, item) })
     await wait(300)
-    return r.ok ? me : null
+    return r.ok ? { at: me, name: item.name } : null
+  }
+
+  async function breakByHand(b) {
+    if (!b || S.isAir(b) || eyeDist(b.position) > 4.4 || !S.canSee(b)) return false
+    if (bot.heldItem && /_(axe|pickaxe|sword|shovel|hoe)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
+    try { await bot.lookAt(b.position.offset(0.5, 0.5, 0.5), true); await bot.dig(b, true) } catch { return false }
+    return S.isAir(S.block(b.position))
   }
 
   async function fell(cfg, trunk) {
@@ -109,7 +125,9 @@ module.exports = function site(G, S, M, api, log) {
     }
     // down again: the pillar block goes, and the stump cell is soil again for the sapling
     // (forced: its own block just set down; planks count as a built block, and the plain dig refused it at 05:03 and left the pillar)
-    if (stand) { const pb = S.block(stand); if (pb && pb.name === (cfg.pillar || 'cobblestone')) { bot.setControlState('sneak', false); if (!(await dig(pb))) await S.digBlock(pb, { force: true }) } await wait(500) }
+    // a block the bag cannot harvest (cobblestone, no pickaxe: S.digBlock refuses it) is broken by hand anyway, in reach and in view: the
+    // block is lost, the stump cell is soil again (lab ST1b: the pillar stood there and the spot stayed bare)
+    if (stand) { const pb = S.block(stand.at); if (pb && pb.name === stand.name) { bot.setControlState('sneak', false); if (!(await dig(pb)) && !(await S.digBlock(pb, { force: true }))) await breakByHand(S.block(stand.at)) } await wait(500) }
     return { logs, leaves, left: column().length }
   }
 
@@ -126,6 +144,23 @@ module.exports = function site(G, S, M, api, log) {
     return S.placeAgainst(soil, v(0, 1, 0), cfg.sapling)
   }
 
+  // a chest is opened from where a player could: its centre within reach, a clear view of it, its lid free (vanilla: a chest under a full
+  // opaque block does not open). Otherwise the click never got a window and the routine waited forever: a chest Walter boxed in with
+  // cobblestone (lab ST2b), a block on its lid (lab ST2c), the farm chest seen from the gate past his wall (lab ST2a). The walk there is
+  // plain: the escalating go-to dug through the walls of the hut the chest stands in (lab ST2d).
+  const lidShut = (cb) => { if (!/chest$/.test(cb.name)) return false; const a = S.block(cb.position.offset(0, 1, 0)); return !!a && !a.transparent && !!a.shapes && a.shapes.length === 1 && a.shapes[0].join() === '0,0,0,1,1,1' }
+  const usable = (cb) => eyeDist(cb.position) <= 4.4 && S.canSee(cb)
+  async function openChest(cfg, c) {
+    let cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) return null
+    if (lidShut(cb)) { quiet(`${cfg.name}: the chest at ${c} cannot open, a block sits on its lid`); return null }
+    if (eyeDist(cb.position) > 4.2 || !S.canSee(cb)) await S.goto(new goals.GoalNear(c[0], c[1], c[2], 2), { dig: false, ms: 40000, escalate: false })
+    cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) return null
+    if (!usable(cb)) { quiet(`${cfg.name}: the chest at ${c} is out of reach or out of view (walled in?)`); return null }
+    S.closeWindows(); try { return await bot.openContainer(cb) } catch { return null }
+  }
+  // the same note at most every ten minutes
+  const quiet = (m) => { st._siteQuiet = st._siteQuiet || {}; if (Date.now() - (st._siteQuiet[m] || 0) > 600000) { st._siteQuiet[m] = Date.now(); note(m) } }
+
   // the chests by the farm; a new one next to them when they are full
   async function deposit(cfg) {
     // keep what the job itself needs: saplings, the pillar block, and a few logs for sticks and planks (a new axe, a chest)
@@ -134,9 +169,7 @@ module.exports = function site(G, S, M, api, log) {
     let moved = 0
     for (const c of cfg.chests || []) {
       if (!S.items().some(wanted)) break
-      const cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) continue
-      if (eyeDist(cb.position) > 4.2) await S.goto(new goals.GoalNear(c[0], c[1], c[2], 2), { dig: false, ms: 40000 })
-      let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { continue }
+      const box = await openChest(cfg, c); if (!box) continue
       try {
         for (const it of S.items().filter(wanted)) {
           const keep = KEEP[it.name] || 0, have = S.count(it.name), n = Math.min(it.count, have - keep); if (n <= 0) continue
@@ -178,9 +211,7 @@ module.exports = function site(G, S, M, api, log) {
   async function cobble(cfg, want) {
     for (const c of cfg.stores || cfg.chests || []) {
       if (S.count('cobblestone') >= want) break
-      const cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) continue
-      if (eyeDist(cb.position) > 4.2) await S.goto(new goals.GoalNear(c[0], c[1], c[2], 2), { dig: false, ms: 40000 })
-      let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { continue }
+      const box = await openChest(cfg, c); if (!box) continue
       try { const cob = box.containerItems().find(i => i.name === 'cobblestone'); if (cob) await box.withdraw(cob.type, null, Math.min(cob.count, want - S.count('cobblestone'))) } catch {} finally { try { box.close() } catch {} }
     }
   }
@@ -190,9 +221,7 @@ module.exports = function site(G, S, M, api, log) {
     if (S.foodPoints() >= 8) return
     for (const c of cfg.stores || cfg.chests || []) {
       if (S.foodPoints() >= 16) break
-      const cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) continue
-      if (eyeDist(cb.position) > 4.2) await S.goto(new goals.GoalNear(c[0], c[1], c[2], 2), { dig: false, ms: 40000 })
-      let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { continue }
+      const box = await openChest(cfg, c); if (!box) continue
       try { for (const it of box.containerItems().filter(i => /^(bread|baked_potato|carrot|potato|sweet_berries|apple|beetroot)$/.test(i.name))) { await box.withdraw(it.type, null, Math.min(it.count, 16)); if (S.foodPoints() >= 16) break } } catch {} finally { try { box.close() } catch {} }
     }
   }
@@ -249,9 +278,7 @@ module.exports = function site(G, S, M, api, log) {
   async function saplings(cfg, want) {
     for (const c of cfg.chests || []) {
       if (S.count(cfg.sapling) >= want) break
-      const cb = S.block(v(...c)); if (!cb || !/chest|barrel/.test(cb.name)) continue
-      if (eyeDist(cb.position) > 4.2) await S.goto(new goals.GoalNear(c[0], c[1], c[2], 2), { dig: false, ms: 40000 })
-      let box; S.closeWindows(); try { box = await bot.openContainer(cb) } catch { continue }
+      const box = await openChest(cfg, c); if (!box) continue
       try { const sp = box.containerItems().find(i => i.name === cfg.sapling); if (sp) await box.withdraw(sp.type, null, Math.min(sp.count, want - S.count(cfg.sapling))) } catch {} finally { try { box.close() } catch {} }
     }
   }
