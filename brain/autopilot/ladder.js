@@ -30,13 +30,19 @@ module.exports = function ladder(bot, S, goals, v, log) {
   const solid = (p) => { const b = S.block(p); return !!b && b.boundingBox === 'block' && !S.isLiquid(b) && !/leaves|glass|ice|slab|stairs|fence|wall$|_log$|_wood$/.test(b.name) }
   const liquidNear = (p) => { for (const [dx, dy, dz] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0]]) { const b = S.block(p.offset(dx, dy, dz)); if (b && (S.isLiquid(b) || S.isWaterish(b) || /lava/.test(b.name))) return true } return false }
   const ladders = () => S.count('ladder')
-  // fill the missing wall cell `wb` from a solid neighbour: the cell below it (placing on its top face), else the cell above it (placing on its bottom face). The old code
-  // took whichever block object existed (an air block is an object too) and always used the top face (docs/BUG-HUNT-2026-11-10.md, finding 16).
-  const wallFill = async (wb, name) => {
-    const below = S.block(wb.offset(0, -1, 0)), above = S.block(wb.offset(0, 1, 0))
-    const ref = below && below.boundingBox === 'block' ? { b: below, face: v(0, 1, 0) } : above && above.boundingBox === 'block' ? { b: above, face: v(0, -1, 0) } : null
-    if (!ref) return false
-    return await S.placeAgainst(ref.b, ref.face, name).catch(() => false)
+  // fill the missing wall cell `wb` from a solid neighbour: the cell below it (placing on its top face), then the one above, then the sides. An
+  // older version took whichever block object existed (an air block is an object too) and always used the top face (docs/BUG-HUNT-2026-11-10.md,
+  // finding 16). Only a face the eye can reach and see is clicked (Walter's rule 1): a gap sealed in the rock beside the next shaft cell has no such face
+  // until that cell is dug, and the old click on the top face of the block below it went through the rock (physics lab 2026-12-18, LD1).
+  const FILL_SIDES = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+  const fillRefs = (wb) => FILL_SIDES.map(([dx, dy, dz]) => ({ b: S.block(wb.offset(dx, dy, dz)), face: v(-dx, -dy, -dz) })).filter(r => r.b && r.b.boundingBox === 'block' && !S.isLiquid(r.b))
+  const clickable = (ref) => !S.canClickFace || S.canClickFace(ref.b, ref.face)
+  const wallFill = async (wb, name, onError = () => false) => {
+    for (const ref of fillRefs(wb)) {
+      if (!clickable(ref)) continue
+      if (await S.placeAgainst(ref.b, ref.face, name).catch(onError)) return true
+    }
+    return false
   }
   const passable = (c) => { const b = S.block(c); return !!b && b.boundingBox === 'empty' && !S.isLiquid(b) }
   // 7 sticks -> 3 ladders; sticks from planks from logs (S.craft fills in the intermediates)
@@ -93,6 +99,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
       guard?.checkpoint()
       await awayFromWall(c, w0, guard)
       guard?.checkpoint()
+      // at home too, only a face in reach and view (rule 1; a trip checks the block's sight above): from a branch beside the column, or from
+      // the rung above (its plate hides the wall below it), the old click went through the rock (physics lab 2026-12-18, LD6)
+      if (!expedition && !clickable({ b: w, face: v(-w0[0], 0, -w0[1]) })) continue
       if (await S.placeAgainst(w, v(-w0[0], 0, -w0[1]), 'ladder').catch(rethrowCancellation)) return true
     }
     return false
@@ -150,10 +159,12 @@ module.exports = function ladder(bot, S, goals, v, log) {
       if (!solid(wb)) {
         // each block type the bag holds, not only the first one found: a fill that does not take must not stop the repair at that type (the ladder at 8,53,3 stayed
         // missing for 270 s while the bag held both dirt and cobblestone; run iron-shaft-round-trip-20261212-032913, the cause of the failed fill is not in its artifacts)
-        const g = S.block(wb.offset(0, -1, 0))
-        if (g && g.boundingBox === 'block' && (!sh.expedition || S.canSee(g))) for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
+        // from a face in reach and view only (rule 1): from below the gap the top face under it is turned away, and from higher up the rung
+        // above it hides it (physics lab 2026-12-18, LD2, LD6). Nothing in view: the rung hangs on another solid side (hang; mining guards a
+        // rung's backing on any side) and the wall waits for a later repair
+        if (fillRefs(wb).some(clickable)) for (const f of S.items().filter((i, k, a) => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name) && a.findIndex(j => j.name === i.name) === k)) {
           guard?.checkpoint()
-          await S.placeAgainst(g, v(0, 1, 0), f.name).catch(rethrowCancellation)
+          await wallFill(wb, f.name, rethrowCancellation)
           guard?.checkpoint()
           if (solid(wb)) break
           log('LADDER', 'repair: wall cell ' + wb + ' still open after ' + f.name)
@@ -362,7 +373,7 @@ module.exports = function ladder(bot, S, goals, v, log) {
     const ctx = movementContext()
     if (expedition && !freeToMove(ctx)) return false
     if (L.inColumn(sh)) return true
-    const exits = L.exits(sh), ex = exits[0], far = !expedition && S.dist(v(...sh.entry)) > 6
+    const exits = L.exits(sh), ex = exits[0]
     if (expedition && ex && (ex.y !== sh.entry[1] || !safeLanding(ex) ||
         [-1, 0, 1].some(y => entryHazard(S.block(ex.offset(0, y, 0)))))) return false
     // From the opposite lip, walking to the backing first crosses the opening
@@ -377,7 +388,9 @@ module.exports = function ladder(bot, S, goals, v, log) {
     }
     const goal = landing ? new goals.GoalBlock(landing.x, landing.y, landing.z) : new goals.GoalNear(...sh.entry, 1)
     const guard = !expedition && movementGuard()
-    const walk = S.goto(goal, { dig: false, ms: 90000, escalate: far })
+    // a plain walk, also from afar: an escalated one dug through Walter's wall round the shaft top and clicked for a pillar to climb it
+    // (physics lab 2026-12-18, LD4; rule 3). No path is an honest false.
+    const walk = S.goto(goal, { dig: false, ms: 90000, escalate: false })
     if (expedition) {
       const r = await walk
       S.check()
@@ -546,6 +559,14 @@ module.exports = function ladder(bot, S, goals, v, log) {
                   checkpoint()
                   if (Date.now() - t0 >= ms) break
                 }
+                // hopping under a missing rung that was out of reach when the ride began: hang it from here (the bag has ladders), instead
+                // of hopping 5 s more and ending the ride (physics lab 2026-12-18, LD2: 'climb stopped' at y58 under a gap in the rungs)
+                if (ladders() > 0) {
+                  bot.clearControlStates()
+                  await L.repair(sh, guard).catch(rethrowCancellation)
+                  checkpoint()
+                  if (!L.inColumn(sh) || Date.now() - t0 >= ms) break
+                }
                 await bot.lookAt(v(sh.entry[0] + 0.5 + w[0], at() + 1.6, sh.entry[2] + 0.5 + w[1]), true)
                 checkpoint()
                 if (Date.now() - t0 >= ms) break
@@ -561,7 +582,21 @@ module.exports = function ladder(bot, S, goals, v, log) {
         }
       } else if (at() > y + 0.2) {
         bot.clearControlStates()
-        while (Date.now() - t0 < ms && at() > y + 0.1) { await sleep(50); checkpoint() }
+        let best = at(), since = Date.now()
+        while (Date.now() - t0 < ms && at() > y + 0.1) {
+          await sleep(50)
+          checkpoint()
+          if (best - at() >= 0.2) { best = at(); since = Date.now() }
+          else if (Date.now() - since >= 500 && L.inColumn(sh)) {
+            // not sliding: the box rests on the top rung's plate (a centre within 0.2 still reaches over it) or on a ledge. One step toward
+            // the side away from the wall, as a trip's slide does (physics lab 2026-12-18, LD2: enterTop then rideTo down sat on the plate 40 s)
+            await bot.lookAt(v(sh.entry[0] + 0.5 - w[0] * 0.1, at() + 1.6, sh.entry[2] + 0.5 - w[1] * 0.1), true)
+            checkpoint()
+            await pulse(false)
+            checkpoint()
+            since = Date.now()
+          }
+        }
       }
       bot.clearControlStates(); bot.setControlState('sneak', true); await sleep(300)
       checkpoint()
@@ -661,7 +696,14 @@ module.exports = function ladder(bot, S, goals, v, log) {
       const b2 = S.block(below2); if (!b2 || (b2.boundingBox === 'empty' && !solid(below2.offset(0, -1, 0)))) { why = 'open below'; break }
       if (expedition && (b2.boundingBox !== 'block' || b2.name === 'magma_block')) { why = 'unsafe landing'; break }
       // the ladder wall must be solid at the next level; if not, set a block there (its own cobblestone)
-      const wb = below.offset(wall[0], 0, wall[1]); if (!solid(wb)) { const f = S.items().find(i => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name)); if (!f || !(await wallFill(wb, f.name))) { why = 'no ladder wall'; break } }
+      const wb = below.offset(wall[0], 0, wall[1])
+      let fillLater = null
+      if (!solid(wb)) {
+        const f = S.items().find(i => /^(cobblestone|cobbled_deepslate|dirt|stone)$/.test(i.name))
+        if (!f) { why = 'no ladder wall'; break }
+        // a gap sealed in the rock (nothing of it in view from up here): filled from inside the next cell once it is dug and the bot is in it
+        if (!(await wallFill(wb, f.name))) fillLater = f.name
+      }
       // dig the block under the feet, drop one block into it, then hang the ladder in that cell on the wall (the top cell is the
       // surface the bot stands on: no wall there, the ladders start one below)
       const bb = S.block(below)
@@ -686,10 +728,22 @@ module.exports = function ladder(bot, S, goals, v, log) {
       }
       if (expedition) await slide(sh, y - 1, 3000, true)
       else {
-        const t0 = Date.now(); while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) await sleep(100)
+        const t0 = Date.now()
+        let nudged = false
+        while (Date.now() - t0 < 3000 && Math.floor(bot.entity.position.y) > y - 1) {
+          await sleep(100)
+          // still up after 0.6 s: the box hangs over the floor of a side pocket (the step away from the wall for the last rung put it there),
+          // so step toward the middle of the open cell as a trip does (physics lab 2026-12-18, LD1: 'did not drop' beside a cave pocket)
+          if (!nudged && Date.now() - t0 >= 600 && Math.floor(bot.entity.position.y) > y - 1 && L.inColumn(sh)) { nudged = true; await slide(sh, y - 1, 2400, true) }
+        }
       }
       if (Math.floor(bot.entity.position.y) > y - 1) { why = 'did not drop'; break }
       y -= 1
+      if (fillLater && !solid(wb)) {
+        // from inside the cell beside the gap, stepped away from the wall: the rung above no longer hides the face under the gap
+        await awayFromWall(below, wall)
+        if (!(await wallFill(wb, fillLater))) { why = 'no ladder wall at y' + y; break }
+      }
       if (!(expedition ? await secureRung(sh, below) : await hang(below, wall))) { why = 'ladder would not hang at y' + y; break }
       if (expedition) {
         const rung = S.block(v(entry.x, y, entry.z))
