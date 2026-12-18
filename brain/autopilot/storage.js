@@ -56,20 +56,54 @@ module.exports = function storage(G, S, M, api, log) {
     return nudge(c)
   }
 
+  // the floor under a cell the bot is about to step onto: a hole is filled first (the bot walked onto the room's middle line over a cave
+  // hole, fell in, and the digging walk out broke the room's floor round it, physics lab 2026-12-17)
+  const floored = async (c) => { const g = S.block(c.offset(0, -1, 0)); if (g && g.boundingBox === 'block' && !S.isLiquid(g)) return true; return !!(await M.fill(c.offset(0, -1, 0)).catch(() => false)) }
+  const stopAt = (P, c, k) => { note('storage: could not clear ' + c + ' (' + lastWhy + '), the room stops at ' + (k - 3) + ' long'); if (/water|lava/.test(lastWhy)) P.liquid = true; return k - 3 >= 3 }
   async function digRoom(sh, P) {
-    // down the ladder to the room's level (the shaft cell at that height has a ladder in it)
+    // down the ladder to the room's level (the shaft cell at that height has a ladder in it). The walk down ends on a rung and lets go: the
+    // bot slid to the shaft's foot and dug the corridor from there, falling (physics lab 2026-12-17). It rides to the level and holds on
     await LD().down({ ...sh, bottom: [sh.entry[0], P.y, sh.entry[2]] })
+    if (LD().inColumn(sh)) await LD().rideTo(sh, P.y).catch(e => { if (S.isAbort?.(e)) throw e })
     if (Math.abs(bot.entity.position.y - P.y) > 1.5) { note('storage: could not get down the ladder to y' + P.y); return false }
-    // corridor, then the room cell by cell: the middle line first (walked along), each slice across and up
-    for (const c of P.corridor) { if (!(await clear(c)) || !(await clear(c.offset(0, 1, 0)))) { note('storage: corridor blocked at ' + c + ' (' + lastWhy + ')'); if (/water|lava/.test(lastWhy)) P.liquid = true; return false }; await walk(c) }
+    const blocked = (c) => { note('storage: corridor blocked at ' + c + ' (' + lastWhy + ')'); if (/water|lava/.test(lastWhy)) P.liquid = true; return false }
+    // the first corridor cell from the rung, sneaking so the bot stays at the level (digs from a ladder are slow, as for any player), then
+    // into it by keys from the column (as goRoom does)
+    if (LD().inColumn(sh)) {
+      const c = P.corridor[0]
+      bot.setControlState('sneak', true)
+      let ok = false
+      try { ok = (await clear(c)) && (await clear(c.offset(0, 1, 0))) && (await floored(c)); if (ok) await nudge(c, 4000) } finally { bot.setControlState('sneak', false) }
+      if (!ok) return blocked(c)
+    }
+    // corridor, then the room cell by cell: each slice's middle line from behind, then the bot steps in and opens the slice across and up
+    // from inside it (from the corridor the first slice's corners are in view only through the corridor's own walls, and the approach dug
+    // those walls out, physics lab 2026-12-17)
+    for (const c of P.corridor) { if (!(await clear(c)) || !(await clear(c.offset(0, 1, 0)))) return blocked(c); if (!(await floored(c))) return blocked(c); await walk(c) }
     await walk(P.corridor[1])
     for (let k = 3; k < 3 + LEN; k++) {
       S.check()
-      for (const j of [0, -1, 1, -2, 2]) for (let h = 0; h < H; h++) { const c = P.at(k, j, h); if (!air(c) && !(await clear(c))) { note('storage: could not clear ' + c + ' (' + lastWhy + '), the room stops at ' + (k - 3) + ' long'); if (/water|lava/.test(lastWhy)) P.liquid = true; return k - 3 >= 3 } }
-      await walk(P.at(k, 0))
+      const mid = P.at(k, 0)
+      // the floor at once after the feet cell (a hole under it is in view only now): what is dug above it after the patch lands on it
+      for (let h = 0; h < H; h++) {
+        const c = P.at(k, 0, h); if (!air(c) && !(await clear(c))) return stopAt(P, c, k)
+        if (h === 0 && !(await floored(mid))) { note('storage: no floor to stand on at ' + mid + ', the room stops at ' + (k - 3) + ' long'); return k - 3 >= 3 }
+      }
+      if (!(await walk(mid))) { note('storage: could not step into ' + mid + ', the room stops at ' + (k - 3) + ' long'); return k - 3 >= 3 }
+      for (const j of [-1, 1, -2, 2]) for (let h = 0; h < H; h++) { const c = P.at(k, j, h); if (!air(c) && !(await clear(c))) return stopAt(P, c, k) }
+      // the slice's drops: those by the side walls lie two cells off the middle line, out of a player's pickup reach from it (rule 4, no
+      // item piles: 23 cobblestone were left in the room's corners, physics lab 2026-12-17)
+      await S.pickup(4, 4000)
+      await walk(mid, 6000)
     }
     return true
   }
+  // open floor cells of the room and corridor to stand on while a cell in its shell is sealed, nearest first; never one whose box would
+  // take in the cell itself
+  const standsFor = (P, q) => [...P.corridor, ...P.cells.filter(c => c.y === P.y)]
+    .filter(c => air(c) && air(c.offset(0, 1, 0)) && !(q.x === c.x && q.z === c.z && (q.y === c.y || q.y === c.y + 1)))
+    .filter(c => { const g = S.block(c.offset(0, -1, 0)); return g && g.boundingBox === 'block' && !S.isLiquid(g) })
+    .sort((a, b) => a.offset(0.5, 1.62, 0.5).distanceTo(q.offset(0.5, 0.5, 0.5)) - b.offset(0.5, 1.62, 0.5).distanceTo(q.offset(0.5, 0.5, 0.5)))
   // walls, floor and ceiling: any opening outside the room's shell gets a block (caves, holes), so nothing walks in
   async function seal(P) {
     let n = 0
@@ -79,8 +113,14 @@ module.exports = function storage(G, S, M, api, log) {
     for (const q of shell.values()) {
       const b = S.block(q); if (!b || b.boundingBox === 'block') continue
       if (/torch|ladder/.test(b.name)) continue
-      if (S.dist(q) > 4.5) await S.goto(new goals.GoalNear(q.x, q.y, q.z, 3), { dig: false, ms: 10000, escalate: false })
-      if (await M.fill(q).catch(() => false)) n++
+      // from here when a face next to it is in reach and in view (M.fill checks), else from the room's floor nearest it. The old walk was by
+      // the feet's distance (over 4.5), so the bot clicked faces out of reach and out of view from where it stood and the cave pocket in the
+      // wall stayed open (physics lab 2026-12-17)
+      if (await M.fill(q).catch(() => false)) { n++; continue }
+      for (const c of standsFor(P, q).slice(0, 3)) {
+        if (!(await walk(c, 8000).catch(() => false))) continue
+        if (await M.fill(q).catch(() => false)) { n++; break }
+      }
     }
     return n
   }
@@ -164,8 +204,11 @@ module.exports = function storage(G, S, M, api, log) {
     let ok = 0
     for (const c of pair) {
       if (!usable(c)) continue
-      // too far and no path: the room's middle line at the spot's slice (the floor face is in sight from there)
-      if (S.dist(c) > 3.5) { const r = await S.goto(new goals.GoalNear(c.x, c.y, c.z, 2), { dig: false, ms: 15000, escalate: false }); if (!r.ok) await walk(P.at(Math.round((c.x - P.s.x) * P.d[0] + (c.z - P.s.z) * P.d[1]), 0)).catch(() => false) }
+      // square in front of the spot, one cell in from the wall: a chest faces the player who sets it down, and two chests join into a double
+      // only when they face the same way. Both set down from one spot on the diagonal faced west, south and east, and no double chest
+      // formed; the far one's floor face was out of view behind the first (physics lab 2026-12-17)
+      { const j = Math.round((c.x - P.s.x) * P.p[0] + (c.z - P.s.z) * P.p[1]), s = Math.sign(j), front = c.offset(-P.p[0] * s, 0, -P.p[1] * s)
+        if (!bot.entity.position.floored().equals(front) && !(await walk(front, 8000).catch(() => false))) await walk(P.at(sliceOf(P, c), 0)).catch(() => false) }
       const g = S.block(c.offset(0, -1, 0))
       await G.storageClearAbove(c).catch(() => false)
       if (await S.placeAgainst(g, v(0, 1, 0), 'chest').catch(() => false)) { ok++; room.chests = (room.chests || []).concat([[c.x, c.y, c.z]]) }

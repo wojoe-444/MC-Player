@@ -1,6 +1,7 @@
 // brain/autopilot/mining.js: staircase descents and strip-mining tunnels. Survival-legit: only ores in plain view are mined, lava/water are never opened.
 const { Vec3 } = require('vec3')
 const { SIX, HORIZ, ORE_RE } = require('./skills').consts
+const los = require('../los')
 
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const IRON_TIER = /^(deepslate_)?(diamond|gold|redstone|emerald)_ore$/   // ores a stone pickaxe cannot harvest
@@ -31,24 +32,64 @@ module.exports = function makeMining(S, api, log) {
     if (!facing) return true
     return facing === (dx === 1 ? 'east' : dx === -1 ? 'west' : dz === 1 ? 'south' : 'north')
   }
+  // never a block hanging a rung: the registered ladder wall, or a rung repaired onto another face
+  const guarded = p => supportsLadder(p) || backsRung(p)
   const floorOk = (p) => { const b = S.block(p.offset(0, -1, 0)); return !!b && S.solid(b) && b.name !== 'magma_block' }
   const cellOk = (p) => { const b = S.block(p); if (!b) return false; const h = S.hazardNear(p, 1); return !h.lava && !h.water }
 
+  // A placement clicks a face a player could click (physics lab, autopilot mining 2026-12-17): within reach of the eye, turned to it, and
+  // the first thing a ray to its centre (where S.placeAgainst aims) meets. Plugging a floor pit from the block the bot stood on clicked
+  // that block's far face; the server's answer to such a click is a ghost block at best. No world to cast in (unit stubs): no check.
+  const fullCube = b => !!b && Array.isArray(b.shapes) && b.shapes.length === 1 && b.shapes[0].join() === '0,0,0,1,1,1'
+  const faceInView = (ref, f) => {
+    try {
+      if (!bot.entity || typeof S.eye !== 'function') return true
+      const eye = S.eye(), c = ref.position.offset(0.5 + f.x * 0.5, 0.5 + f.y * 0.5, 0.5 + f.z * 0.5)
+      if (eye.distanceTo(c) > 4.5 || eye.minus(c).dot(f) <= 0.05) return false
+      const world = los.fastRayWorld(bot)
+      if (!world) return true
+      // a ray to the face centre, on a little past it (inside a full block; a ray past a partial block, a slab or a ladder, may miss it:
+      // then no click, the safe side)
+      const d = c.minus(eye), len = d.norm()
+      const hit = world.raycast(eye, d.scaled(1 / len), len + 0.25)
+      return !!hit && hit.position.equals(ref.position)
+    } catch { return true }
+  }
+
   // Place a block (cobble/dirt/...) at cell p from a neighbour; used to patch holes in a tunnel floor. Returns true if p is solid afterwards.
+  // The block above is a reference too (a roof opening into a flat cave has nothing else: the tunnel left it open), and only a face in
+  // reach and in view is clicked.
   M.fill = async (p) => {
     if (S.solid(S.block(p))) return true
     const mat = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'stone', 'andesite', 'diorite', 'granite', 'tuff'].find(n => S.has(n))
     if (!mat) return false
-    for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
       const ref = S.block(p.offset(dx, dy, dz))
       if (!ref || !S.solid(ref)) continue
-      if (await S.placeAgainst(ref, v(-dx, -dy, -dz), mat)) { await S.wait(150); if (S.solid(S.block(p))) return true }
+      const face = v(-dx, -dy, -dz)
+      if (!faceInView(ref, face)) continue
+      if (await S.placeAgainst(ref, face, mat)) { await S.wait(150); if (S.solid(S.block(p))) return true }
     }
     return false
+  }
+  // centred in its own cell (within 0.15 each way): off centre by 0.2 or more the bot's box reaches into the next cell, and a seal block
+  // there is refused (M.defend walled itself in at x -9.26: five refused clicks, the back of the corridor left open)
+  const centreIn = async (cell, ms = 1500) => {
+    const off = () => { const q = bot.entity.position; return Math.max(Math.abs(q.x - cell.x - 0.5), Math.abs(q.z - cell.z - 0.5)) }
+    if (off() <= 0.15) return
+    const t0 = Date.now()
+    try {
+      while (Date.now() - t0 < ms && off() > 0.15) {
+        await bot.lookAt(v(cell.x + 0.5, bot.entity.position.y + 1.6, cell.z + 0.5), true)
+        bot.setControlState('forward', off() > 0.1); await S.wait(50)
+      }
+    } catch {} finally { bot.setControlState('forward', false) }
+    await S.wait(100)
   }
 
   // Seal the corridor around the bot with filler blocks (feet + head cell on every open side).
   M.seal = async () => {
+    await centreIn(S.flo(bot.entity.position))
     const me = S.flo(bot.entity.position); let n = 0
     for (const [dx, dz] of HORIZ) for (const dy of [0, 1]) {
       const c = me.offset(dx, dy, dz), b = S.block(c)
@@ -77,7 +118,7 @@ module.exports = function makeMining(S, api, log) {
   }
 
   // Torch every few blocks when it is dark and we have some.
-  M.torch = async () => {
+  M.torch = async ({ ahead = null } = {}) => {
     if (!S.has('torch')) return false
     const me = S.flo(bot.entity.position)
     const light = (S.block(me) || {}).light
@@ -88,7 +129,36 @@ module.exports = function makeMining(S, api, log) {
       const c = here.offset(dx, 0, dz), fl = S.block(c.offset(0, -1, 0)), cell = S.block(c)
       if (fl && S.solid(fl) && cell && S.isAir(cell)) { if (await S.placeAgainst(fl, v(0, 1, 0), 'torch')) return true }
     }
+    // no open floor beside us (every stair of a 1-wide staircase: the cells round it are rock, so the descent's torch never went down and
+    // the stairs stayed dark, physics lab 2026-12-17): a wall torch at head height in our own head cell, on a side wall in view. A torch has
+    // no collision box, so it may stand where the player is
+    const head = here.offset(0, 1, 0), hb = S.block(head)
+    if (hb && S.isAir(hb)) {
+      for (const [dx, dz] of HORIZ) {
+        if (ahead && dx === ahead[0] && dz === ahead[1]) continue      // the next stair digs that block out and the torch falls
+        const wall = S.block(head.offset(dx, 0, dz)), face = v(-dx, 0, -dz)
+        if (!wall || !S.solid(wall) || (wall.shapes && !fullCube(wall)) || guarded(wall.position) || !faceInView(wall, face)) continue
+        if (await S.placeAgainst(wall, face, 'torch')) return true
+      }
+    }
     return false
+  }
+
+  // An ore is mined only where its drop can be picked up. The drop rests in the ore's own cell when a block holds it up (else it falls, and
+  // S.pickup follows it), and a player picks it up standing within a block of it, the drop no more than two above the feet. The second ore
+  // of a vein behind a 1-high opening dropped its coal where no stand reached it, and the tunnel's plug then walled it in (physics lab
+  // 2026-12-17): such an ore stays in the wall.
+  const dropReachable = (p) => {
+    try {
+      const below = S.block(p.offset(0, -1, 0))
+      if (!below || !S.solid(below)) return true
+      const open = (c) => c.equals(p) || S.passable(S.block(c))
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let dy = -2; dy <= 0; dy++) {
+        const q = p.offset(dx, dy, dz)
+        if (open(q) && open(q.offset(0, 1, 0)) && S.solid(S.block(q.offset(0, -1, 0)))) return true
+      }
+      return false
+    } catch { return true }
   }
 
   // Staircase down to targetY. Returns {ok, y, reason}.
@@ -117,6 +187,9 @@ module.exports = function makeMining(S, api, log) {
         if (!nb || !c0b || !c1b) { why.push('unloaded'); continue }
         if (S.hazardNear(n, 1).lava || S.hazardNear(c0, 1).lava || S.isLiquid(nb) || S.isLiquid(c0b) || S.isLiquid(c1b)) { why.push('lava/liquid'); continue }
         if (S.hazardNear(n, 1).water || S.hazardNear(c0, 1).water) { why.push('water near'); continue }
+        // a new level from the foot of a laddered shaft (plan.js) heading into the ladder wall dug the blocks the bottom rungs hang on: two
+        // rungs fell (physics lab 2026-12-17). Another heading instead
+        if ([c1, c0, n].some(guarded)) { why.push('ladder support'); continue }
         let ok = true
         for (const c of [c1, c0, n]) {
           const r = await S.clearCell(c)
@@ -129,7 +202,9 @@ module.exports = function makeMining(S, api, log) {
         let r = { ok: false }
         try {
           await bot.lookAt(v(n.x + 0.5, n.y + 1.6, n.z + 0.5), true); bot.setControlState('forward', true)
-          const t0 = Date.now(); while (Date.now() - t0 < 1500) { await S.wait(100); const q = bot.entity.position; if (Math.hypot(q.x - (n.x + 0.5), q.z - (n.z + 0.5)) < 0.45 && Math.floor(q.y) === n.y) { r = { ok: true }; break } }
+          // landed means on the ground: the feet enter the stair's cell while still dropping onto it, and the next dig started then ran at
+          // the airborne rate (5x slower: 57 ticks a stone block instead of 12, every stair, physics lab 2026-12-17)
+          const t0 = Date.now(); while (Date.now() - t0 < 1500) { await S.wait(100); const q = bot.entity.position; if (Math.hypot(q.x - (n.x + 0.5), q.z - (n.z + 0.5)) < 0.45 && Math.floor(q.y) === n.y && bot.entity.onGround) { r = { ok: true }; break } }
         } catch {} finally { bot.setControlState('forward', false) }
         // (the old escalating go-to stays the fallback: without it every shaft since #89 stopped at y62-70 with 'step did not land')
         if (!r.ok) r = await S.goto(new goals.GoalBlock(n.x, n.y, n.z), { dig: false, ms: 12000 })
@@ -140,7 +215,7 @@ module.exports = function makeMining(S, api, log) {
       if (!moved) return { ok: false, y: Math.floor(bot.entity.position.y), reason: 'blocked', why: why.join('; ') }
       steps++
       if (steps % 6 === 0) await S.pickup(5, 2500)
-      if (steps % 10 === 0) await M.torch()
+      if (steps % 10 === 0) await M.torch({ ahead: DIRS[dirIdx % 4] })
     }
     if (!stop?.()) await S.pickup(6, 3000)
     return { ok: Math.floor(bot.entity.position.y) <= targetY, y: Math.floor(bot.entity.position.y), steps }
@@ -151,7 +226,8 @@ module.exports = function makeMining(S, api, log) {
   // for injuries mid-cell, when even chasing loose drops must stop.
   M.tunnel = async (dirIdx, len, { targets = ORE_RE, stop = null, retreat = null, torchEvery = 7, oreFilter = null, onPickup = null, veinDone = null, onView = null, floor = null, minY = -999 } = {}) => {
     const [dx, dz] = DIRS[dirIdx % 4]
-    const protectedWall = p => supportsLadder(p) || (onPickup && backsRung(p))
+    // every tunnel, not only an expedition's: a goals.js strip tunnel from the shaft foot mined the coal a repaired rung hung on (physics lab)
+    const protectedWall = guarded
     let done = 0, mined = 0, reason = 'length', plugged = 0, resyncs = 0
     const discontinuity = () => {
       S.stopMoving()
@@ -276,7 +352,7 @@ module.exports = function makeMining(S, api, log) {
         if (onPickup && (S.freeSlots() <= 4 || bot.food <= 8 || bot.health < 12 || (S.stepDeadline && S.stepDeadline - Date.now() < 120000))) break
         const o = S.seen(targets, { radius: 7, needSight: true })
         if (onView) for (const ore of o) onView(ore, true)
-        const c = o.find(b => !protectedWall(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava)
+        const c = o.find(b => !protectedWall(b.position) && (!oreFilter || oreFilter(b)) && !S.hazardNear(b.position, 1).lava && dropReachable(b.position))
         if (!c) break
         // ores that need an iron pickaxe: the only time one is made (Walter 2026-11-06), here and now, from ingots carried; without one
         // the ore stays in the wall (a stone pickaxe would break it for nothing)
