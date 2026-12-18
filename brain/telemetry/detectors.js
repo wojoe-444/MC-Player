@@ -179,9 +179,12 @@ function leftoverFlags(events, now, cfg) {
   if (sc.length) {
     const blocks = sc.reduce((s, e) => s + (e.n || 0), 0), tall = sc.filter(e => (e.h || 0) >= c.highPillarH), old = sc.filter(e => (e.standingMin || 0) >= c.highStandingMin)
     const worst = sc.slice().sort((a, b) => (b.h - a.h) || (b.n - a.n))[0]
+    // the observer's fact (brain/leftovers: fromHome is null without a home): the tidy step runs only from a home (autopilot/plan.js, its need()), so the
+    // scaffold stands until the bot has one. Said here because the digest carries the flag, not the telemetry event.
+    const noHome = sc.some(e => e.fromHome === null)
     out.push({ kind: 'leftover_scaffold', sev: tall.length || sc.length >= c.highScaffold || old.length ? 'high' : 'med', t0, t1: now,
-      msg: `${sc.length} scaffolding leftover(s) (${blocks} blocks) the bot placed and never took down: ${sc.filter(e => e.kind !== 'stray').length} pillar/tower, tallest ${worst.h} high at ${at(worst)}; oldest standing ${Math.max(...sc.map(e => e.standingMin || 0))} min`,
-      data: { clusters: sc.length, blocks, tall: tall.length, items: sc.slice(0, 5).map(e => [e.kind, e.h, e.n, e.x, e.y, e.z]) } })
+      msg: `${sc.length} scaffolding leftover(s) (${blocks} blocks) the bot placed and never took down: ${sc.filter(e => e.kind !== 'stray').length} pillar/tower, tallest ${worst.h} high at ${at(worst)}; oldest standing ${Math.max(...sc.map(e => e.standingMin || 0))} min${noHome ? '; no home (no bed known), so the tidy step does not run' : ''}`,
+      data: { clusters: sc.length, blocks, tall: tall.length, noHome, items: sc.slice(0, 5).map(e => [e.kind, e.h, e.n, e.x, e.y, e.z]) } })
   }
   if (tr.length) {
     const leaves = tr.reduce((s, e) => s + (e.leaves || 0), 0), logs = tr.reduce((s, e) => s + (e.n || 0), 0)
