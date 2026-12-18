@@ -9,7 +9,7 @@
 //   storage   : a chest at home takes the surplus so the bag never blocks work
 // Loaded by autopilot/index.js (plan(G, S, M, api, log)); hot-reloads with ap.reload().
 const fs = require('fs')
-const { LOG_RE } = require('./timber')
+const { LOG_RE, burnsToCharcoal } = require('./timber')
 const FS = require('./fastscan')
 const { rankOf } = require('../motor/tooltier')
 
@@ -95,7 +95,9 @@ module.exports = function plan(G, S, M, api, log) {
     const required = cnt('stick') >= 3 ? 2 : 4
     return fuel?.have >= required && /_planks$/.test(fuel.name) && !/^(crimson|warped)_/.test(fuel.name)
   }
-  const logName = () => { const t = {}; for (const i of S.items()) if (LOG_RE.test(i.name)) t[i.name]   // (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09)
+  // the charcoal input: the most plentiful wood that smelts (wood blocks too: the Earth map's trees are oak_wood, acacia_wood..., and torches failed x5 with 19 of them in the bag, 2026-11-09).
+  // burnsToCharcoal is the same list SMELT_OF reads, so the pick always passes the smelt contract; a nether stem (in LOG_RE) never smelts.
+  const logName = () => { const t = {}; for (const i of S.items()) if (burnsToCharcoal(i.name)) t[i.name]
     = (t[i.name] || 0) + i.count; return Object.entries(t).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || null }
   // never go underground with a single pickaxe and no way to make another: that stranded the bot at y-22 with no tool and no wood (2026-11-03)
   const spareTools = () => S.count(/^(stone|iron|diamond)_pickaxe$/) >= 2 || (cnt(cobbleRe) >= 3 && (S.count('stick') >= 2 || S.logs() >= 1 || S.items().some(i => /_planks$/.test(i.name) && i.count >= 2)))
@@ -302,7 +304,8 @@ module.exports = function plan(G, S, M, api, log) {
       }
       return true } },
 
-    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || ((S.logs() >= 12 || hasPreparedFuel()) && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
+    // logName() in need too: S.logs() counts nether stems, which run() can never smelt, so a bag of crimson_stem alone failed the step every minute
+    { id: 'torches', need: () => cnt('torch') < 24 && (torchFuel() > 0 || ((S.logs() >= 12 || hasPreparedFuel()) && !!logName() && (S.has('furnace') || cnt(cobbleRe) >= 8 || furnaceNear(32)))), cool: 60000, run: async () => {
       if (!torchFuel()) {
         const ln = logName(); if (!ln) return false
         if (S.logs() < 12 && !hasPreparedFuel()) return false
