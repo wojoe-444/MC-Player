@@ -91,6 +91,14 @@ async function goHome(io, cfg, st, trip) {
   const resumed = trip.phase === 'collect'
   trip.phase = 'home'
   io.checkpoint()
+  // A stop lands inside an act: a shell picked up while gain() still waited was in the bag but never booked, so "shulker home" said "I
+  // brought no shell home" and the shell stayed in the bag as the bot's own (physics lab, S4b). In the End a shell can only come from this
+  // trip's drops: whatever the bag holds beyond what the bot owned at the start and what is booked is booked now.
+  const unbooked = io.dimension() === END ? io.count(SHELL) - trip.own[SHELL] - trip.earned : 0
+  if (unbooked > 0) {
+    trip.earned += unbooked; trip.picked += unbooked
+    trip.notes.push(`${unbooked} shells came into the bag while an act was stopped: booked on the way home`)
+  }
   // a stop in the middle of the fights can leave a drop on the ground: pick up what is in sight before leaving
   if (resumed && io.dimension() === END && !trip.dragonSeen) {
     for (const shell of io.scan(cfg.scanRadius).shells) {
@@ -229,6 +237,9 @@ async function deliver(io, cfg, st, trip) {
     const crafted = await io.craft(BOX, bagBefore + boxes)
     trip.made = Math.max(0, io.count(BOX) - bagBefore)
     if (!crafted && !trip.made) trip.notes.push('the craft did not come through (a chest or the table is missing)')
+    // the table can stand out of the chest's reach (7 blocks away at home): io.store and io.readChest only act in reach and never walk, so
+    // the boxes stayed in the bag and the read after storing failed (physics lab, S2c). Back to the chest after crafting.
+    await io.goto(cfg.chest)
   }
   const carriedBoxes = Math.max(0, Math.min(trip.made, io.count(BOX) - trip.own[BOX]))
   const spareShells = Math.max(0, Math.min(trip.earned - trip.made * SHELLS_PER_BOX, io.count(SHELL) - trip.own[SHELL]))
@@ -317,14 +328,26 @@ async function runTrip(io, config, st, { mode = 'trip', owner, save = () => {}, 
     trip.ended = ended
     save()
   }
+  // Back in the overworld with earned shells and the chest out of reach (a wall, a door shut): closing the trip left the shells in the bag
+  // with no record, and the next trip counted them as the bot's own (physics lab, S2c). The trip stays open in phase 'home' instead, so
+  // "shulker home" delivers them once the way is open.
+  const holdOpen = (status, why) => {
+    trip.phase = 'home'
+    trip.held = { status, why, at: io.now() }
+    save()
+    log(`trip ${trip.n} ${status} with ${trip.earned} shells in the bag: kept open for "shulker home"`)
+    return { status, why, record: trip, open: true }
+  }
   const home = await goHome(io, cfg, st, trip)
   save()
-  if (!home.ok) return finish(home.status, home.why)
+  if (!home.ok) return home.status === 'unreachable' && trip.earned > 0 ? holdOpen(home.status, home.why) : finish(home.status, home.why)
   if (trip.dragonSeen) {
     const result = trip.earned ? await deliver(io, cfg, st, trip) : null
+    if (result && result.status === 'unreachable') return holdOpen(result.status, result.why)
     return finish('dragon-seen', `a dragon was seen in the End and the confirmation is withdrawn${result ? `; ${result.why}` : ''}`)
   }
   const result = await deliver(io, cfg, st, trip)
+  if (result.status === 'unreachable' && trip.earned > 0) return holdOpen(result.status, result.why)
   if (result.status === 'no-shells' && trip.ended) return finish(trip.city ? 'no-shulkers' : 'no-city', trip.ended)
   return finish(result.status, trip.ended && result.status !== 'filled' ? `${result.why} (the search ended: ${trip.ended})` : result.why)
 }
