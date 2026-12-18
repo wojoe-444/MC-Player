@@ -21,6 +21,13 @@ const LIQUID = /^(water|lava|flowing_water|flowing_lava|bubble_column|kelp|seagr
 const NO_ITEM = /(^|_)(lava|fire|tnt|bucket|spawn_egg|flint_and_steel|fire_charge|end_crystal|minecart|boat|potion|trident|crossbow|bow)(_|$)/
 const CONTAINER = /^(chest|trapped_chest|barrel)$/
 const DESTS = new Set(['hand', 'off-hand', 'head', 'torso', 'legs', 'feet'])
+// a right click on one of these opens, uses or toggles it (vanilla) instead of placing the held block against it
+const INTERACTABLE = /(^|_)(chest|barrel|furnace|smoker|crafting_table|note_block|lever|button|door|trapdoor|fence_gate|bed|anvil|hopper|dispenser|dropper|lectern|enchanting_table|brewing_stand|beacon|repeater|comparator|jukebox|shulker_box|loom|stonecutter|grindstone|smithing_table|cartography_table|fletching_table|bell|composter|cake|crafter|respawn_anchor|daylight_detector)$/
+// entities whose box does not stop a block being placed (vanilla: only living entities and the like block placement)
+const NOT_BLOCKING = /^(item|experience_orb|arrow|spectral_arrow|trident|snowball|egg|ender_pearl|fishing_bobber|area_effect_cloud|marker)$/
+const AIRLIKE = /^(air|cave_air|void_air)$/
+// does the box of an entity standing at `pos` (width x height) reach into the cell `c`?
+const boxInCell = (c, pos, w, h) => pos.x - w / 2 < c.x + 1 && pos.x + w / 2 > c.x && pos.y < c.y + 1 && pos.y + h > c.y && pos.z - w / 2 < c.z + 1 && pos.z + w / 2 > c.z
 
 const SYSTEM = [
   'You are the hands of OzoGo444, a Minecraft survival player (not a creative-mode bot). Walter gave you ONE one-off goal. You drive the bot one step at a time.',
@@ -123,6 +130,24 @@ function createManual({ api, talker, cfg = {}, now = Date.now, logFile }) {
   const liquidNear = (p) => [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => { const b = blockAt(p.x + dx, p.y + dy, p.z + dz); return b && LIQUID.test(b.name) })
   const protectedHit = (p) => inProtected(p) ? fail('protected area: nothing is dug or placed in the base', 'choose a spot outside the base') : null
 
+  // bot.openContainer waits for the window forever (a block on the chest lid, an open the server ignores): wait at most `ms`, and stop waiting at
+  // once when the goal is stopped. -> the window, or null. A window that arrives after the wait was given up is closed at once, never left open.
+  function openWithin(block, ms) {
+    const st = run, t0 = now()
+    let settled = false, abandoned = false, timer = null
+    const opening = Promise.resolve().then(() => bot.openContainer(block))
+    opening.then(w => { if (abandoned && w) { try { w.close() } catch { /* closing only */ } } }, () => {})
+    return new Promise((resolve, reject) => {
+      const finish = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); fn(v) }
+      const poll = () => {
+        if ((st && st.aborted) || now() - t0 >= ms) { abandoned = true; return finish(resolve, null) }
+        timer = setTimeout(poll, 100)
+      }
+      opening.then(w => finish(resolve, w), e => finish(reject, e))
+      poll()
+    })
+  }
+
   async function bestToolFor(block) {
     const best = require('../motor/tooltier').minimumTool(block, itemsOf().filter(i => !NO_ITEM.test(i.name)))      // the lowest tier that does the job
     if (best && (!bot.heldItem || bot.heldItem.type !== best.type)) { try { await bot.equip(best, 'hand') } catch { /* dig with what is held */ } }
@@ -137,9 +162,14 @@ function createManual({ api, talker, cfg = {}, now = Date.now, logFile }) {
       if (me.distanceTo(p) > 100) return fail('too far for one goto (max 100 blocks)', 'go in legs')
       const range = Math.min(8, Math.max(1, num(a.range) || 2))     // range 1 is close enough to pick up a dropped item
       if (api.safehand) await api.safehand.ensureSafeForMove()
-      const r = await api.tryGoto(new api.goals.GoalNear(p.x, p.y, p.z, range), 'manual', 30000)
-      const now2 = bot.entity.position
-      return { ok: !!(r && r.ok) || now2.distanceTo(p) <= range + 1, now_at: [Math.floor(now2.x), Math.floor(now2.y), Math.floor(now2.z)], ...(r && r.err ? { note: String(r.err).slice(0, 80) } : {}) }
+      // a plain walk, as promised: api.tryGoto is nav.goto, which by default ESCALATES a go-to the planner cannot solve (digs through walls,
+      // bridges, pillars) and finishes ladders by hand; the model digs and places only through the dig / place primitives and their checks
+      const r = await api.tryGoto(new api.goals.GoalNear(p.x, p.y, p.z, range), 'manual', 30000, { escalate: false, noLadders: true })
+      const now2 = bot.entity.position, at = now2.floored()
+      // arrived = the walk says so, or the bot stands where GoalNear itself would count as arrived; no slack beyond it (a spot just outside
+      // the range is often the wrong side of a wall, and "ok" there tells the model it got in)
+      const there = (at.x - p.x) ** 2 + (at.y - p.y) ** 2 + (at.z - p.z) ** 2 <= range * range
+      return { ok: !!(r && r.ok) || there, now_at: [Math.floor(now2.x), Math.floor(now2.y), Math.floor(now2.z)], ...(r && r.err ? { note: String(r.err).slice(0, 80) } : {}) }
     },
     async look(a) { const p = need3(a); if (!p) return fail('look needs x, y, z'); await bot.lookAt(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5), true); return { ok: true } },
     async dig(a) {
@@ -164,14 +194,25 @@ function createManual({ api, talker, cfg = {}, now = Date.now, logFile }) {
       if (!held || NO_ITEM.test(held.name) || !bot.registry.blocksByName[held.name]) return fail('hold a placeable block first (equip)', 'lava, fire, TNT and buckets are never placed')
       const rb = blockAt(ref.x, ref.y, ref.z)
       if (!rb || rb.boundingBox === 'empty') return fail('the block to place against does not exist or is not solid')
+      if (INTERACTABLE.test(rb.name)) return fail(`clicking the ${rb.name} opens or uses it instead of placing against it`, 'place against a plain block next to the spot')
       const dest = ref.offset(f[0], f[1], f[2])
       const prot = protectedHit(dest); if (prot) return prot
       const there = blockAt(dest.x, dest.y, dest.z)
-      if (there && there.name !== 'air') return fail(LIQUID.test(there.name) ? 'that spot has liquid' : `${there.name} is already there`)
+      if (there && !AIRLIKE.test(there.name)) return fail(LIQUID.test(there.name) ? 'that spot has liquid' : `${there.name} is already there`)
       if (liquidNear(dest)) return fail('liquid next to that spot')
       const me = bot.entity.position
-      if (Math.floor(me.x) === dest.x && Math.floor(me.z) === dest.z && (dest.y === Math.floor(me.y) || dest.y === Math.floor(me.y) + 1)) return fail('you are standing there')
+      const solid = (bot.registry.blocksByName[held.name] || {}).boundingBox === 'block'
+      if (solid && boxInCell(dest, me, 0.6, 1.8)) return fail('you are standing there: the block would go into your own body', 'step aside first')
+      if (solid) {
+        for (const en of Object.values(bot.entities || {})) {
+          if (!en || en === bot.entity || !en.position || NOT_BLOCKING.test(en.name || '')) continue
+          if (boxInCell(dest, en.position, en.width || 0.6, en.height || 1.8)) return fail(`${en.username || en.displayName || en.name || 'someone'} is in the way there`, 'wait until the spot is clear or pick another')
+        }
+      }
       if (!reachOk(ref)) return fail('too far (reach is 4.5 blocks)', 'goto closer first')
+      // the click lands on the face centre: a face whose outside the eye is not on (the far side, a top face above the eye) cannot be clicked
+      const e = eye(), fc = new Vec3(ref.x + 0.5 + f[0] * 0.5, ref.y + 0.5 + f[1] * 0.5, ref.z + 0.5 + f[2] * 0.5)
+      if ((e.x - fc.x) * f[0] + (e.y - fc.y) * f[1] + (e.z - fc.z) * f[2] <= 0.05) return fail('that face is turned away from you (you can only click a face on your side of the block)', 'pick a face you can see, or goto the other side')
       if (!los.canSee(bot, rb)) return fail('no line of sight to that block', 'goto a spot where you can see it')
       await bot.placeBlock(rb, new Vec3(f[0], f[1], f[2]))
       return { ok: true, placed: held.name, at: [dest.x, dest.y, dest.z] }
@@ -194,7 +235,10 @@ function createManual({ api, talker, cfg = {}, now = Date.now, logFile }) {
       const bag = bot.registry.itemsByName[item]
       if (!bag) return fail('unknown item name')
       const goalLow = goal.toLowerCase()
-      const named = item.split('_').filter(w => w.length > 2 && !/^(ingot|block|raw|ore|nugget|item)$/.test(w)).some(w => goalLow.includes(w.replace(/s$/, '')))
+      // every telling word of the item, as a whole word of the goal ("iron ingots" names iron_ingot, not iron_sword; "cobblestone" does not name stone)
+      const said = (w) => new RegExp(`(^|[^a-z])${w.replace(/s$/, '')}(s|es)?([^a-z]|$)`).test(goalLow)
+      const words = item.split('_').filter(w => w.length > 2 && !/^(ingot|block|raw|ore|nugget|item)$/.test(w))
+      const named = words.length > 0 && words.every(said)
       if (!named) return fail('the goal does not name that item, so it is not moved', 'only items Walter named may move')
       const act = a.do === 'put' ? 'put' : a.do === 'take' ? 'take' : null
       if (!act) return fail('do must be "take" or "put"')
@@ -203,7 +247,8 @@ function createManual({ api, talker, cfg = {}, now = Date.now, logFile }) {
       const count = Math.max(1, Math.min(2304, num(a.count) || 1))
       let cont
       try {
-        cont = await bot.openContainer(b)
+        cont = await openWithin(b, c.chestOpenMs || 10000)
+        if (!cont) return fail(run && run.aborted ? 'stopped' : 'the chest did not open (a block on its lid, or the server did not answer)', 'check the lid is clear, or use another chest')
         if (act === 'take') { const have = cont.containerCount(bag.id, null); const n = Math.min(have, count); if (n > 0) await cont.withdraw(bag.id, null, n); return { ok: n > 0, moved: n, of: have } }
         const mine = bot.inventory.count(bag.id, null); const n = Math.min(mine, count)
         if (n > 0) await cont.deposit(bag.id, null, n)

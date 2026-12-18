@@ -578,7 +578,9 @@ test('manual: fair-play refusals are enforced in the primitives', async () => {
   assert.match((await P.place({ x: 2, y: 65, z: 0, face: [0, 1, 0] })).error, /hold a placeable block/)
   await P.equip({ item: 'cobblestone' })
   r.bot.setBlock(1, 65, 0, 'air'); r.bot.setBlock(1, 66, 0, 'air')
-  const pl = await P.place({ x: 2, y: 65, z: 0, face: [0, 1, 0] }); assert.strictEqual(pl.ok, true, JSON.stringify(pl))
+  // the west face of the head-high stone (turned to the eye); its top face (y 66) is above the eye (65.62), unclickable, and refused
+  assert.match((await P.place({ x: 2, y: 65, z: 0, face: [0, 1, 0] })).error, /turned away/)
+  const pl = await P.place({ x: 2, y: 65, z: 0, face: [-1, 0, 0] }); assert.strictEqual(pl.ok, true, JSON.stringify(pl))
   assert.match((await P.place({ x: 2, y: 65, z: 0, face: [2, 0, 0] })).error, /face must be/)
   assert.deepStrictEqual(r.bot.actions.filter(a => a[0] === 'dig'), [])
   assert.match((await P.goto({ x: 500, y: 64, z: 0 })).error, /too far/)
