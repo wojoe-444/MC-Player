@@ -53,6 +53,10 @@ function assess(bot, tracks, P) {
     // walling in deal with it (hitting it cost OzoGo444 7.4 hp a swing). Marks expire after 5 minutes.
     { const tm = bot._thornsMobs && bot._thornsMobs.get(e.id); if (tm && Date.now() - tm < 5 * 60000) continue }
     if (e.health !== undefined && e.health <= 0) continue
+    // a dead mob stays in bot.entities for its 20-tick death animation (mineflayer drops it only on the destroy packet) and mineflayer
+    // never sets e.health for mobs: only the health metadata (index 9) says it is dead. Counted as a threat, the corpse drew a swing or a
+    // full bow draw and kept engaged() on for a second (C1, C4a in test/combat-reflex.physics.test.js)
+    if (e.metadata && typeof e.metadata[9] === 'number' && e.metadata[9] <= 0) continue
     const reach = boxDist(eye, e)
     const los = visible(bot, eye, e, P.glassBlocksLos)
     const t = tracks.get(e.id); const vel = (t && t.vel) || { x: 0, y: 0, z: 0 }
