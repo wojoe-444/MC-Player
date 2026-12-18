@@ -116,12 +116,17 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
 
   // anything within one block of the bot's own cell is always in sight (a wall beside the ladder, the block ahead): no ray needed
   const adjacentToBot = (b) => { const c = floorVec(bot.entity.position), p = b.position; return Math.abs(p.x - c.x) <= 1 && Math.abs(p.z - c.z) <= 1 && p.y >= c.y - 1 && p.y <= c.y + 2 }
+  // on a ladder with no solid floor right under it: the bot is never on the ground there
+  const hanging = () => { const c = floorVec(bot.entity.position); return sight.isLadder(sight.block(c)) && !sight.isSolid(sight.block(c.offset(0, -1, 0))) }
   const inSight = (b) => sight.see(b) || adjacentToBot(b) || !!(torches && torches.seeThroughLadders && torches.seeThroughLadders(b))
   // ---------- digging ----------
   async function digBlock(ctx, b) {
     if (!inSight(b)) return { ok: false, why: 'no-line-of-sight' }              // fail closed: no ray, no dig (a neighbouring block is always in sight)
     if (!canReach(b)) return { ok: false, why: 'out-of-reach' }
     if (!(await tools.equipFor(b))) return { ok: false, why: 'no-tool' }
+    // A swing started in the air takes 5x as long (vanilla; mineflayer fixes the dig time when the swing starts): land first. Real-physics lab M5: the coal in
+    // a stair wall was dug while the bot still dropped onto the new step, 113 ticks instead of 23. Not when hanging on a ladder (no ground there).
+    for (let i = 0; i < 12 && !bot.entity.onGround && !hanging(); i++) await ctx.sleep(50)
     ctx.checkpoint()
     const fresh = sight.block(b.position)
     if (!fresh || fresh.name !== b.name) return { ok: false, why: 'changed' }
@@ -151,15 +156,54 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     return { stop: 'refilling' }
   }
 
-  // Anything in view that says "get out": lava within 5 / water within 3 / liquid within 2 of the cell, or standing in liquid.
+  // Liquids once seen are remembered (state.liquidsSeen, kept across a stop or a restart), like a player remembers the lava pocket an ore dig opened:
+  // out of view again after walking away it is still there. Real-physics lab M3: the lava a coal dig showed in branch 3:L was forgotten as soon as
+  // the bot backed off to the junction, and the trunk and the next junction's hallways were then dug 2 blocks from it. A remembered liquid is
+  // dropped only when its cell is in view again and no longer liquid. Nothing here reads a block that was never seen.
+  const MEMORY = 48
+  function known(lk) {
+    const mem = (state.liquidsSeen = state.liquidsSeen || [])
+    let changed = false
+    for (const l of lk.liquids) {
+      const k = k3(l.pos)
+      if (!mem.some(m => m.k === k)) { mem.unshift({ k, p: [l.pos.x, l.pos.y, l.pos.z], lava: !!l.lava }); changed = true }
+    }
+    if (mem.length > MEMORY) mem.length = MEMORY
+    const out = lk.liquids.slice(), me = bot.entity.position
+    for (let i = mem.length - 1; i >= 0; i--) {
+      const m = mem[i]
+      if (out.some(l => k3(l.pos) === m.k)) continue
+      const pos = new Vec3(m.p[0], m.p[1], m.p[2])
+      if (pos.distanceTo(me) > 16) continue
+      const b = sight.block(pos)
+      if (b && !sight.isLiquid(b) && sight.see(b)) { mem.splice(i, 1); changed = true; continue }       // in view again, and dry now
+      out.push({ block: b, pos, d: pos.distanceTo(me), lava: m.lava, remembered: true })
+    }
+    if (changed) save()
+    return out
+  }
+  // Anything seen that says "get out": lava within 5 / water within 3 / liquid within 2 of the cell, or standing in liquid.
   function hazardAt(cell, lk = null) {
     const l = lk || sight.look()
     const here = sight.block(floorVec(bot.entity.position))
     if (here && sight.isLiquid(here)) return 'liquid'
-    return sight.liquidNear(l.liquids, cell) ? 'liquid' : null
+    return sight.liquidNear(known(l), cell) ? 'liquid' : null
   }
 
   // ---------- ore in view ----------
+  // A cell of the current strip that is already dug: the bot stepped into it, so its floor was seen then (from far down another hallway it is
+  // out of view now). Real-physics lab M1: no cell beside the trunk's floor ore passed standOk from the far end of the last branch ("floor-not-in-view"),
+  // so the floor pass dug it from 3 cells away and its drop lay in the pit, out of view, when the job said "finished".
+  function walkedCell(f) {
+    const m = curMine()
+    if (!m || f.y !== m.y) return false
+    for (let t = 0; t <= m.trunk; t++) { const c = G.trunkCell(m, t); if (c.x === f.x && c.z === f.z) return true }
+    for (const [k, r] of Object.entries(m.branches || {})) {
+      const [t, side] = k.split(':')
+      for (let i = 1; i <= (r.len || 0); i++) { const c = G.branchCell(m, +t, side, i); if (c.x === f.x && c.z === f.z) return true }
+    }
+    return false
+  }
   async function approach(ctx, b) {
     for (const f of los.viewpoints(bot, b.position, { reach: 4.2, max: 8 })) {
       ctx.checkpoint()
@@ -196,7 +240,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       const o = lk.ores.find(x => !tried.has(k3(x.block.position)))
       if (!o) break
       tried.add(k3(o.block.position))
-      if (isFloor(o.block.position)) { floors.set(k3(o.block.position), o.block.position.clone()); continue }     // digging it would open a hole in a walkable floor: later, from the side
+      if (isFloor(o.block.position)) { floors.set(k3(o.block.position), o.block.position.clone()); keepFloors(); continue }     // digging it would open a hole in a walkable floor: later, from the side
       const r = await mineOre(ctx, o.block, lk, { checkHazard: false })
       if (r.ok) {
         tried.delete(k3(o.block.position))
@@ -211,7 +255,10 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
   // Ore that is the floor of a walkable cell: taking it out would leave a pit in the hallway we still walk (and means digging down), so
   // it is only taken once the hallway is finished with, standing beside it (never above it).
-  const floors = new Map()
+  // Kept in the state file too (state.floors): a stop or a restart between seeing one and the floor pass at the end of the strip forgot it (real-physics
+  // lab M4c: a restart after the last branch finished the strip with the trunk's floor coal in place, "4 coal of 5").
+  const floors = new Map((state.floors || []).map(k => [k, new Vec3(...k.split(',').map(Number))]))
+  const keepFloors = () => { state.floors = [...floors.keys()]; save() }
   function isFloor(p) {
     const a = sight.block(p.offset(0, 1, 0)), b = sight.block(p.offset(0, 2, 0))
     return !!a && !!b && sight.isOpen(a) && sight.isOpen(b)
@@ -223,16 +270,35 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     for (const p of todo) {
       ctx.checkpoint()
       if (goalMet()) break
-      floors.delete(k3(p))
       const b = sight.block(p)
-      if (!b || !oreSet().has(b.name)) continue
+      if (!b || !oreSet().has(b.name)) { floors.delete(k3(p)); keepFloors(); continue }
+      // stand right beside the hole first: its drop falls into the 1-deep pit, which is out of view from any farther viewpoint (real-physics lab M1:
+      // the trunk's floor coal dug from 3 cells away lay in its pit when the job said "finished")
+      const me = floorVec(bot.entity.position)
+      const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => p.offset(dx, 1, dz))
+        .filter(c => { const st = sight.standOk(c); return st.ok || (st.why === 'floor-not-in-view' && walkedCell(c)) })
+        .sort((a, c) => a.distanceTo(me) - c.distanceTo(me))
+      if (sides.length && !sides.some(c => c.equals(me))) await moveTo(ctx, sides[0])
       const lk = sight.look({ ores: state.job ? oreSet() : null })       // no job (leaving the mine): liquids only
       const r = await mineOre(ctx, b, lk)
+      floors.delete(k3(p)); keepFloors()          // only now: a stop or a crash on the way to it keeps it for the next run (lab M4c)
       if (r.hazard) break
     }
     await collectDrops(ctx)
   }
+  // A fresh drop is picked up only 10 ticks after it spawned (vanilla), however close it lies: wait (at most 0.6 s) while one is within the pickup box
+  // (the player's box grown by 1 sideways, 0.5 up and down). Real-physics lab M3: the coal from the wall of the last cell before Walter's bricks lay
+  // within reach, the branch ended in the same tick and the bot walked off before it was picked up.
+  const inPickupBox = (e, p) => Math.abs(e.position.x - p.x) <= 1.425 && Math.abs(e.position.z - p.z) <= 1.425 && e.position.y >= p.y - 1.5 && e.position.y <= p.y + 2.3      // (still landing: a bit lower too)
+  async function awaitPickups(ctx) {
+    for (let w = 0; w < 12; w++) {
+      const me = bot.entity.position
+      if (!Object.values(bot.entities || {}).some(e => isItem(e) && inPickupBox(e, me))) return
+      await ctx.sleep(50)
+    }
+  }
   async function collectDrops(ctx) {
+    await awaitPickups(ctx)
     for (let i = 0; i < 8; i++) {
       ctx.checkpoint()
       if (bot.inventory.emptySlotCount() < 2) return
@@ -244,6 +310,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       const cell = floorVec(item.position)
       if (!sight.see(item) || !sight.standOk(cell).ok) continue          // only what can be seen and stood on safely; never into the dark
       await mover.goto(ctx, new goals.GoalBlock(cell.x, cell.y, cell.z), 'a drop', 6000)
+      await awaitPickups(ctx)          // on it: stay until it is in the bag (10-tick pickup delay), or the count and "Done" miss it (real-physics lab M1: "4 coal of 5")
     }
     if (skipItems.size > 300) skipItems.clear()
   }
@@ -502,7 +569,9 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
         const to = feet.offset(d[0], 0, d[1])
         const here = floorVec(bot.entity.position)
         if (here.x !== feet.x || here.z !== feet.z || here.y !== feet.y) await ensureAt(ctx, feet)
-        if (sight.isLadder(sight.block(feet))) { try { bot.setControlState('sneak', true) } catch {} }      // hold the rung while digging from it
+        // hold the rung while digging from it, but only when hanging: over a solid floor the sneak keeps the bot 0.2 above it, never on the ground, and every swing
+        // from there took 5x as long (real-physics lab M6: the trunk's first cell off the bottom rung, 57 ticks a block instead of 12)
+        if (hanging()) { try { bot.setControlState('sneak', true) } catch {} } else { try { bot.setControlState('sneak', false) } catch {} }
         const a0 = sight.block(to), b0 = sight.block(to.offset(0, 1, 0))
         const names = `y${feet.y} ${d[0]},${d[1]}: ${a0 ? a0.name : 'unloaded'} / ${b0 ? b0.name : 'unloaded'}`
         const r = await extendOne(ctx, feet, to)
@@ -600,7 +669,17 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   async function travel(ctx, target, { name, exact = false } = {}) {
     const j = state.job
     // a mine's depth matters: 112 blocks down a shaft is not "near" the entrance; relaxed = the exact cell could not be reached, close enough
-    const near = (relaxed = false) => { const p = bot.entity.position; return Math.hypot(p.x - target.x, p.z - target.z) < (exact ? 1.5 : 6) && (target.y == null || Math.abs(p.y - target.y) < (relaxed ? 8 : 0.9)) }
+    // "near" on the same level also needs the spot in view (or under the feet): 4.5 blocks away behind Walter's wall is not there (real-physics lab M2a:
+    // the bot "arrived" at his "mine coal" waypoint through his cobblestone wall and started a strip on the wrong side of it). A depth difference (relaxed,
+    // a ladder shaft) keeps the old rule.
+    const spotInView = () => sight.see(new Vec3(Math.floor(target.x), Math.floor(target.y == null ? bot.entity.position.y : target.y), Math.floor(target.z)))
+    const near = (relaxed = false) => {
+      const p = bot.entity.position, h = Math.hypot(p.x - target.x, p.z - target.z)
+      if (h >= (exact ? 1.5 : 6)) return false
+      const level = target.y == null || Math.abs(p.y - target.y) < 0.9
+      if (level) return exact || h < 1.5 || spotInView()
+      return relaxed && Math.abs(p.y - target.y) < 8
+    }
     if (near()) return true
     const p = bot.entity.position, d = Math.hypot(p.x - target.x, p.z - target.z)
     if (d > L.walkMax && dispatch && name) {
@@ -727,6 +806,9 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const j = state.job, q = Math.floor(4 * j.gained / j.amount)
     if (j.amount >= 8 && q > j.said && j.gained < j.amount) { j.said = q; say(`Mining ${j.ore}: ${j.gained}/${j.amount}.`) }
   }
+  // The bot cannot walk to the cell a hallway goes on from (a player's wall in the way, a hole): park with the plan intact. Writing the hallway off as
+  // finished (as before) lost the rest of the strip for good: real-physics lab M2c, a resume behind Walter's wall set trunkLen to 0 ("This strip is finished: 2 of 5").
+  const cutOff = (cell) => new Pause('park', `I cannot walk back into my mine (to ${k3(cell)}); the way is blocked and I will not dig round it. Open the way or walk me there.`)
   const rec = (m, t, side) => (m.branches[G.keyOf(t, side)] = m.branches[G.keyOf(t, side)] || { len: 0, done: false })
 
   async function runSegment(ctx, seg) {
@@ -738,6 +820,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
         const to = G.trunkCell(mine, t)
         const r = await extendOne(ctx, prev, to)
         if (!r.ok) {
+          if (r.stop === 'unreachable') throw cutOff(prev)                     // the way in is blocked, the hallway is not finished
           mine.trunkLen = mine.trunk; mine.endedWhy = r.stop; save()
           note(`trunk ends at ${mine.trunk}: ${r.stop}`)
           if (r.stop === 'liquid') await retreat(ctx, G.trunkCell(mine, Math.max(0, mine.trunk - 3)))
@@ -754,7 +837,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const r0 = rec(mine, seg.t, seg.side)
     const j = G.trunkCell(mine, seg.t)
     let prev = r0.len ? G.branchCell(mine, seg.t, seg.side, r0.len) : j
-    if (!(await ensureAt(ctx, prev))) { r0.done = true; r0.why = 'unreachable'; save(); return }
+    if (!(await ensureAt(ctx, prev))) throw cutOff(prev)
     for (let k = r0.len + 1; k <= mine.branchLen; k++) {
       const to = G.branchCell(mine, seg.t, seg.side, k)
       const r = await extendOne(ctx, prev, to)

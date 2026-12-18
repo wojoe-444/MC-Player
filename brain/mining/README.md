@@ -130,6 +130,41 @@ real crafting module). Covers parsing, geometry (3-apart, 2 solid between), sigh
 never touched, `findBlocks` banned), floor ore, lava/water/gap/gravel/obstacle stops, base protection, stairs (one down, floor seen, turns at a hidden shaft), tools/crafting, deposit/full
 chests, waypoints (existing, Xaero, nav trip, recording), preempt/resume, stop/resume, state.
 
+## Real-physics lab (`test/mining.physics.test.js`, 2026-12)
+
+`NODE_PATH=... node --test --test-concurrency=1 test/*mining*.test.js` (124 tests: the 111 above plus 13 here). The production module runs through `register(api)`, chat
+commands and its scheduler task on the lab of `test/nav.helpers.js`: real prismarine blocks, real Mineflayer pathfinder and `prismarine-physics`, the real Navigator at
+its production default `escalate: true` (mining's own mover is `brain/excavation/move.js`, `escalate: false`), virtual 50 ms ticks. Hands: reach 4.5 and a clear ray
+for every dig, place and chest open; vanilla dig time from prismarine-block, 5x when the swing starts in the air; item drops that fall and are picked up only after the
+vanilla 10 ticks. Added here: gravel and sand that fall, block light from torches, a chest window. Every scenario ends in `playedFairly()` (0 unauthorized digs or
+places, 0 refused actions, the physics step bounded). The strip pattern is shortened by config (trunk 6, branches 4) so a run takes about 1,400 ticks.
+
+| Scenario | What it proves | Metrics (last run) |
+| --- | --- | --- |
+| M1 strip | the whole strip dug, every cell once, the lowest right tool, feet on the ground (0 airborne ticks), wall/ceiling/trunk ore mined, the floor ore from the side at the end, hidden ore never touched, torches on floors in view, every drop picked up, "Done: 5 coal" | 1,346 ticks, 64 digs, 2 torches, max physics step 0.281 |
+| M2a/M2b | Walter's wall in front of a "mine" waypoint / the work-site chest: parks, 0 digs, the chest never opened; mutation control: the mover without `escalate: false` digs through (4 and 2 blocks) | 11 and 14 ticks |
+| M2c/M2c2 | "resume mining" with the wall between the bot and its half-dug strip (trunk next / a branch next): parks with the plan intact; wall gone: finishes, 5 of 5 | resume 1,001 and 1,151 ticks |
+| M3 | lava behind an ore, water over a gravel ceiling, Walter's bricks, a chest: from the first tick the eye sees a liquid (the test's own ray), no hallway cell within 2 of it (lava 5, water 3 from its centre) and no ore beside it is dug, also after walking away and back; the liquids are never dug; the bricks and chest stay, the chest is never opened; the gravel ceiling falls and shows the water; the coal whose dig opened the lava is left lying on purpose | 609 ticks, 29 digs |
+| M4a/M4b/M4c | "stop mining" mid-swing, a crash mid-branch, a crash before the floor pass: no cell dug twice, nothing counted twice or lost, 5 of 5 | resume 922 / 761 / 71 ticks |
+| M5 | stairs from y64 to y58 (never straight down), strip at y58 | 592 ticks, 33 digs, 0 airborne |
+| M6 | down an existing ladder shaft, strip off its bottom, back up; every ladder and its wall intact | 606 ticks, 19 digs |
+
+Bugs found and fixed in `engine.js` (each fix is cited in a code comment; for each, reverting only that change fails the named tests, checked one by one):
+
+1. **Floor ore drop left in its pit** (M1: "4 coal of 5"). The floor pass dug the trunk's floor coal from 3 cells away; its drop fell into the 1-deep pit, out of view. Now it stands beside the hole first; an already dug cell of the strip counts as a place to stand even when its floor is out of view (`walkedCell`). Two mutations: M1, M2c, M2c2, M4a/b/c fail.
+2. **Drops not waited for** (M1). A drop can be picked up only 10 ticks after it spawns: the bot walked onto it and left at once. `awaitPickups` waits (at most 0.6 s) while one is in the pickup box, after walking onto a drop; the box reaches 1.5 below the feet (a drop still landing). Two mutations: M1 and the resumes fail.
+3. **"Near" a waypoint through a wall** (M2a). 4.5 blocks away on the wrong side of Walter's wall counted as arrived, and a strip started there. On the same level "near" now also needs the spot in view (or within 1.5). Mutation: M2a fails.
+4. **A blocked way in wrote the rest of the strip off** (M2c: "This strip is finished: 2 of 5"). The trunk set `trunkLen` to the current length, a branch was marked done. Now both park with the plan intact ("I cannot walk back into my mine ..."). Two mutations: M2c and M2c2 fail.
+5. **Lava forgotten once out of view** (M3: 15 breaches). The lava a coal dig showed was forgotten as soon as the bot backed off, and the trunk was dug on 2 blocks from it. Liquids once seen are kept in `state.liquidsSeen` (48, within 16 blocks, dropped when seen dry) and count in `hazardAt`. Mutation: M3 fails.
+6. **The last drop before a branch end left behind** (M3). `collectDrops` now first waits out the pickup delay. Mutation: M3 fails.
+7. **Deferred floor ore lost on a restart** (M4c: "4 coal of 5"). The list lived only in memory and an entry was deleted before the dig. Now `state.floors`, deleted only once dug or no longer ore. Two mutations: M4c fails.
+8. **Digging in the air, 5x slower** (M5: a stair-wall coal took 113 ticks instead of 23). `digBlock` now waits (at most 0.6 s) to land, unless hanging on a ladder. Mutation: M5 and M6 fail.
+9. **Sneaking on the bottom rung kept the bot off the ground** (M6: 57 ticks a stone block instead of 12). Sneak only when hanging (a ladder with no solid block under it); the land-first wait treats a ladder over a floor as ground to land on. Two mutations: M6 fails.
+
+Tried and reverted to main's code (their mutation survived every test, so not proven needed): an `approach()` viewpoint on a dug cell whose floor is out of view; collecting drops after each floor ore (it does the same job as fix 2: either one alone passes, both removed fails, so only fix 2 is kept); the liquid memory at the hallway-cell check and at the ore-beside-liquid check (only `hazardAt` is proven).
+
+Limits (not proven here): no mobs, no lava or water flow, light without occlusion, no server desync, chunk loading or tool wear; the shaft run used existing ladders (no ladder placing or shaft extension); the pattern is shortened; the 48 by 16 production strip is not run in physics. prismarine-block (and so real Mineflayer) gives `iron_ore` the material `incorrect_for_wooden_tool`, so a stone pickaxe takes 91 ticks on it, not vanilla's 23: a data quirk, not changed here.
+
 ## Phrases tested
 
 mine diamonds 5 | mine 10 diamonds | go mine for iron | mine me 5 iron | start mining diamonds | mine a stack of coal | mine redstone x20 | mine lapis lazuli 10 | strip mine iron 12 |
