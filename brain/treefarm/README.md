@@ -110,10 +110,63 @@ A player builds an underground chamber with a chest of starter supplies in it. T
 
 **Status of the evidence.** Proven offline only, with the mock bench in `test/treefarm.chamber.test.js` (6 tests, about 25 s). The tests cover marking and refusals: a sky opening, a low ceiling, a missing chest. They cover the build (stocked only from the chamber chest, dirt lifted, the reserve kept, every square lit, furniture left untouched, state saved). They cover a full cycle: harvest, birch replanted, only net new logs deposited, expansion into a second block that does not overlap the first, a torch in a corner against two walls, and the base state unchanged. They cover expansion refusals, cancelling mid-harvest and resuming, and that the routine is off by default with chat routed to it. **Not proven**: anything on a real server. That includes real growth under torch light underground (the lab proved it at the surface only), pillar timing under a ceiling, and the 30-minute unattended certification the issue asks for.
 
+## Real-physics evidence (`test/bricks-and-treefarm-physics.test.js`, offline, serial, virtual time)
+
+These runs use the production module through `api.commands` ("chop trees", "stop chopping") and its engine. Underneath are the real
+mineflayer-pathfinder, prismarine-physics and the real Navigator at its production default (`escalate: true`, so any walk without
+`escalate: false` would dig, bridge or pillar).
+
+The world is a grass field with a player's tree plot inside it. A cobblestone wall rings the plot, with one doorway in the east side.
+Inside are:
+- two natural oaks (5 logs each, with a vanilla-like crown);
+- a stone pillar;
+- a player's log post topped with persistent leaves;
+- a log cabin corner.
+
+The wood chest stands in the yard outside.
+
+The lab models these rules:
+- Chests refuse to open, and hang, beyond 4.5 blocks from the eye to the block centre or without a clear ray.
+- Digging needs reach and a clear ray to a face (`brain/los.js`), takes hardness and tool time, and logs drop as items.
+- Items fall and are picked up with the vanilla pickup box after 10 ticks.
+- Leaf `distance` is recomputed after every change.
+- Every tick moves under 0.35 blocks, apart from pathfinder recentring.
+
+| scenario | result |
+|---|---|
+| treefarm 1: "chop trees" in the walled plot | both oaks felled through the doorway, 10 logs picked up, both bases replanted, the doomed crowns cleared by hand (0 leaves left), 6 logs to the wood chest and `keepLogs` 4 kept, no item left lying. 493 ticks, 141 digs (all logs, leaves and the bot's own pillar dirt), 3 places (the pillar). The pillar, post, post leaves, cabin, wall and chest are untouched |
+| treefarm 2: the plot walled off by a player | the trees are seen, nothing is dug or placed (71 ticks). Mutation check: an engine without its plain-walk default digs the wall at 14 64 8 and 14 65 8 |
+| treefarm 2b: the wood chest boxed in | the harvest goes on, nothing is dug to the chest, no log is dropped; the bot says the chest is out of reach (not "full") |
+| treefarm 2c: the chest in reach and in view but the open is never answered (a desync) | the run ends in 651 ticks instead of hanging, keeps the logs and says so |
+| treefarm 3: "stop chopping" halfway up the first tree | the stop is clean (off the pillar, no dirt left). The next "chop trees" finishes that tree's floating logs first, replants its base and picks up its logs |
+
+**Bugs the real-physics lab found** (each fix reverted alone fails its scenario):
+1. The engine's walks (`goto`, `near` and the fallback `util.gotoNear`) passed no options, so the Navigator escalated: it dug through a
+   player's wall to reach the trees. Every engine walk is now plain unless a caller asks otherwise (treefarm 2).
+2. `openChest` opened from wherever `near` stopped, 4.86 blocks from the chest centre, which is out of reach. It now steps closer
+   (`GoalNear` 2) and checks reach before opening (treefarm 1).
+3. There was no timeout on a chest open, so an open the server never answered hung the task forever. Opens are now bounded to 8 s
+   (treefarm 2c).
+4. A chest the bot could not get to was reported as "The wood chests are full." Now `storageFull` is set only when a chest was opened,
+   and the summary says "I could not get into the wood chest at X Y Z: N logs stay in my bag." (treefarm 2b).
+5. A stop mid-tree left 3 logs floating with the canopy alive and the trunk base unreplanted, and no later run knew about it. The tree is now
+   booked as `S.felling` while it is chopped, and the next run finishes it (`resumeFelling`, at most 3 tries) before anything else
+   (treefarm 3).
+
+**Not proven by the lab** (model limits):
+- leaf decay and leaf drops (saplings, sticks, apples), growth, mobs, hunger, chunk loading;
+- server latency and inventory desync, apart from the one hung open;
+- `keepLogs` counts every log in the bag, so logs the bot carried in are not told apart from harvested ones at that step;
+- long walks to far sites are now plain too, so a site behind a real obstacle is reported unreachable instead of being dug to.
+
+**Not proven on a live server**: none of this has run against the real server yet.
+
 ## Tests
 
 `node --test test/treefarm.test.js test/treefarm.clear.test.js test/treefarm.canopy.test.js test/treefarm.schedule.test.js` (61 tests, ~85 s, helpers in `test/treefarm.helpers.js`: mock bot with jump/fall physics, trees, items that fall, the real `brain/los.js`). Covers tree recognition (houses, stripped, small, persistent leaves), short and 16-tall trees, 2x2 dark oak, no dirt / dirt from a chest, line of sight, replant (timeouts, no sapling, from chest), deposit rules and full chests, danger, abort and crash on the pillar, only-own-blocks descent, lava in hand, idle site rules/quiet/night/due, grove, work-site chest (far, near, recovery), chat phrases, and loading through the real `brain/index.js`.
 
+Real physics: `node --test --test-concurrency=1 test/bricks-and-treefarm-physics.test.js` (11 tests: 5 bricks and 6 treefarm, about 30 s, serial; see the section above).
+
 ## Not proven live
 
-The jump-and-place timing (`pillarUp`: polls the position every 25 ms and places when the feet are 1.0 above the start), real item pickup, `bot.dig` on chests/logs and leaf-blocked line of sight are mineflayer/server behaviour the mock only imitates: watch the first tall tree. Leaves are never broken, so a log hidden behind leaves is left (counted as "out of reach").
+The jump-and-place timing (`pillarUp`: polls the position every 25 ms and places when the feet are 1.0 above the start), real item pickup, `bot.dig` on chests/logs and leaf-blocked line of sight are mineflayer/server behaviour the mock only imitates (the physics lab ran `pillarUp` on prismarine-physics offline, not on a server): watch the first tall tree. Only the tree's own natural leaves are ever broken (one leaf hiding a log, then the doomed canopy); a log hidden behind anything else is left (counted as "out of reach").

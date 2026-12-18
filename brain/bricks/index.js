@@ -30,7 +30,8 @@ function makeIo({ bot, S, ctx }) {
     return d <= 4.5 && S.canSee(b) ? b : null
   }
   const walk = async (pos) => { try { await S.goto(S.lookAtGoal(vec(pos), 3.5), { dig: false, escalate: false, ms: 60000 }) } catch (e) { if (S.isAbort(e)) throw e } }
-  const openBox = async (b) => { let t; try { return await Promise.race([bot.openContainer(b), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+  const timed = async (opening) => { let t; try { return await Promise.race([opening, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+  const openBox = (b) => timed(bot.openContainer(b))
   return {
     checkpoint: () => ctx.checkpoint(),
     count: (name) => S.count(name),
@@ -59,6 +60,22 @@ function makeIo({ bot, S, ctx }) {
     smelt: (name, n, opts) => S.smelt(name, n, opts),
     // 4 stone -> 4 stone bricks fits the bag's 2x2 grid: noTable means no table is ever placed; onHandOnly means no ingredient is crafted
     craft: (name, sets) => S.craft(name, S.count(name) + sets * 4, { noTable: true, onHandOnly: true }),
+    // an earlier load the order left in the job furnace (a stop while it cooked): take its stone, its unsmelted cobblestone and the fuel left
+    // in it back into the bag. The caller credits only up to the load it booked; nothing else is taken out of the furnace.
+    collectFurnace: async (pos) => {
+      const b = near(pos)
+      if (!b) return { error: 'not in reach or not in view' }
+      if (b.name !== 'furnace') return { error: `expected a furnace, found ${b.name}` }
+      S.closeWindows()
+      let f
+      try {
+        f = await timed(bot.openFurnace(b))
+        const out = f.outputItem(); if (out && out.name === 'stone') await f.takeOutput()
+        const inp = f.inputItem(); if (inp && inp.name === 'cobblestone') await f.takeInput()
+        const fuel = f.fuelItem(); if (fuel && (fuel.name === 'coal' || fuel.name === 'charcoal')) await f.takeFuel()
+        return { ok: true }
+      } catch (e) { if (S.isAbort(e)) throw e; return { error: e.message } } finally { try { f && f.close() } catch {} }
+    },
     atFurnace: async (pos) => {
       if (!S.inZone(vec(pos))) return false
       await walk(pos)
@@ -79,6 +96,19 @@ module.exports = function register(api) {
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); st = { ...st, ...saved, config: { ...st.config, ...(saved.config || {}) } } } catch {}
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
 
+  // what of the order is not where it belongs when a run stops or the order closes: said with the stop, so Walter knows (real-physics lab,
+  // bricks 3: a corridor shut while the bot carried 16 fresh bricks and the line said only "Order closed.")
+  function carrying() {
+    const r = st.run || {}, parts = []
+    const inBag = (name) => { try { return bot.inventory.items().filter(i => i.name === name).reduce((a, i) => a + i.count, 0) } catch { return Infinity } }     // no bag yet (not spawned): the booked figures
+    const owed = Math.min(r.owed || 0, inBag('stone_bricks'))
+    if (owed > 0) parts.push(`${owed} stone bricks made for the order are in my bag; "bricks order" stores them first`)
+    for (const name of ['stone', 'cobblestone']) { const n = Math.min((r.held || {})[name] || 0, inBag(name)); if (n > 0) parts.push(`${n} ${name} of the order ${n === 1 ? 'is' : 'are'} in my bag`) }
+    const load = r.furnace && r.furnace.cobblestone
+    if (load > 0) parts.push(`${load} cobblestone of the order went into the furnace at ${(st.config.furnace || []).join(' ')} and wait there; "bricks order" collects them`)
+    return parts.length ? ' ' + parts.join('; ') + '.' : ''
+  }
+
   async function run(ctx, { quiet = false } = {}) {
     const S = bot._ap && bot._ap.S
     if (!S) { st.active = false; save(); say('Bricks: my body skills are not loaded, so I cannot run the order.'); return { status: 'done' } }
@@ -96,7 +126,7 @@ module.exports = function register(api) {
     save()
     if (silent({ quiet, cycles: r.cycles, status: r.status, last: last0, open: st.open })) return { status: 'done' }
     const t = st.run.totals || {}
-    say(`Bricks ${r.status}: ${r.why}. ${r.cycles} cycles this run, ${t.deposited || 0} stored in all.${st.open ? '' : ' Order closed.'}`)
+    say(`Bricks ${r.status}: ${r.why}. ${r.cycles} cycles this run, ${t.deposited || 0} stored in all.${st.open ? '' : ' Order closed.'}${carrying()}`)
     return { status: 'done' }
   }
   function submit(opts = {}) {
@@ -130,7 +160,7 @@ module.exports = function register(api) {
         const pm = POSRE.exec(text)
         if (pm) { const k = pm[1].toLowerCase(); st.config[k] = [Number(pm[2]), Number(pm[3]), Number(pm[4])]; save(); return say(`Bricks ${k} set to ${st.config[k].join(' ')}.`) }
         if (STATUSRE.test(text)) return say(status())
-        if (STOPRE.test(text)) { st.open = false; st.active = false; save(); try { scheduler.cancel('bricks', 'cancelled') } catch {} return say('Brick order closed. Say "bricks order N" to open one.') }
+        if (STOPRE.test(text)) { st.open = false; st.active = false; save(); try { scheduler.cancel('bricks', 'cancelled') } catch {} return say(`Brick order closed. Say "bricks order N" to open one.${carrying()}`) }
         const om = ORDERRE.exec(text)
         if (om) {
           if (om[1]) st.config.target = Number(om[1])

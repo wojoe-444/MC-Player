@@ -58,10 +58,13 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   const guard = () => { const d = danger(); if (d) throw new Danger(d) }
 
   // ---------- movement (abortable; the hand is made safe first) ----------
+  // Every walk of this module is a plain one (PLAIN_WALK) unless a caller asks otherwise: nav's go-to escalates by default and digs, bridges and
+  // pillars through whatever is in the way. Real-physics lab (test/bricks-and-treefarm-physics.test.js, treefarm 2): with a player's wall round
+  // the tree plot the approach to a tree dug through the wall; the walks to the wood chest, the trunk column, a drop and a sapling spot escalated too.
   async function goto(ctx, goal, label, ms = 30000, opts = null) {
     ctx && ctx.checkpoint()
     await safehand.ensureSafeForMove()
-    const work = Promise.resolve(tryGoto(goal, label, ms, opts))
+    const work = Promise.resolve(tryGoto(goal, label, ms, opts || PLAIN_WALK))
     let res
     if (ctx) {
       let dispose
@@ -75,7 +78,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
   async function near(ctx, pos, radius, label, ms = 60000, opts = null) {
     await safehand.ensureSafeForMove()
-    return (gotoNear || ((o) => util.gotoNear({ bot, goals, tryGoto, stop: stopNav, ...o })))({ pos, radius, label, ctx, ms, ...(opts || {}) })
+    return (gotoNear || ((o) => util.gotoNear({ bot, goals, tryGoto: (g, l, t) => tryGoto(g, l, t, PLAIN_WALK), stop: stopNav, ...o })))({ pos, radius, label, ctx, ms, ...(opts || PLAIN_WALK) })
   }
   // A view of the block: walks to a spot with a clear ray (never digs). While standing on the pillar we do not walk anywhere.
   async function see(ctx, block, label) {
@@ -104,12 +107,23 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
 
   // ---------- chests ----------
   const chestBlock = (pos) => { const b = bot.blockAt(new Vec3(pos[0], pos[1], pos[2])); return b && CHEST_NAMES.has(b.name) ? b : null }
+  // open with a time limit: an open the server does not answer (out of its reach, a lag spike, a desync) never resolves, and the task would
+  // wait forever (real-physics lab, treefarm 1: the run hung after the harvest)
+  const OPEN_MS = 8000
+  async function openWithin(chest) {
+    let t
+    try { return await Promise.race([bot.openContainer(chest), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), OPEN_MS) })]) } finally { clearTimeout(t) }
+  }
   async function openChest(ctx, pos) {
     const chest = chestBlock(pos)
     if (!chest) return { why: `no chest at ${pos.join(', ')}` }
-    if (!(await near(ctx, chest.position, 3, 'the wood chest', 90000))) return { why: `could not reach the chest at ${pos.join(', ')}` }
-    if (!(await see(ctx, chest, 'the wood chest'))) return { why: `no clear line to the chest at ${pos.join(', ')}` }
-    try { return { chest, win: await bot.openContainer(chest) } } catch (e) { return { why: `could not open the chest at ${pos.join(', ')}: ${e.message}` } }
+    if (!(await near(ctx, chest.position, 3, 'the wood chest', 90000))) return { why: `could not reach the chest at ${pos.join(', ')}`, unreachable: true }
+    // nav's approach counts reach to the nearest point of the cube (it stopped 4.86 from the chest's centre in the lab): the rule is
+    // C.reach from the eye to the centre, as for every dig and placement here. A short plain step closer, or no open.
+    if (!inReach(chest.position)) await goto(ctx, new goals.GoalNear(chest.position.x, chest.position.y, chest.position.z, 2), 'the wood chest', 15000)
+    if (!inReach(chest.position)) return { why: `the chest at ${pos.join(', ')} is out of reach`, unreachable: true }
+    if (!(await see(ctx, chest, 'the wood chest'))) return { why: `no clear line to the chest at ${pos.join(', ')}`, unreachable: true }
+    try { return { chest, win: await openWithin(chest) } } catch (e) { ctx && ctx.checkpoint(); return { why: `could not open the chest at ${pos.join(', ')}: ${e.message}`, unreachable: true } }
   }
   // Take up to n items whose name satisfies pred out of the storage chests.
   const fetchMiss = new Map()                                                  // what kind of item the chests did not have, so a far job does not walk to them again and again
@@ -133,13 +147,17 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (kind && got === 0) fetchMiss.set(kind, now() + 30 * 60000)           // the chests had none: do not walk there again for 30 minutes
     return got
   }
-  // Put `want` ({name: n}) into the first storage chest with room. Returns { moved, left }.
+  // Put `want` ({name: n}) into the first storage chest with room. Returns { moved, left, opened, unreachable }: how many chests took a look
+  // (a chest that was opened and still left items is full) and which could not be got into at all (walled in, out of view, an open the server
+  // never answered): not the same thing.
   async function storeInChests(ctx, want, positions = storeList()) {
-    const moved = {}, left = { ...want }
+    const moved = {}, left = { ...want }, unreachable = []
+    let opened = 0
     for (const pos of positions) {
       if (!Object.keys(left).length) break
       const o = await openChest(ctx, pos)
-      if (!o.win) { log(o.why); continue }
+      if (!o.win) { log(o.why); if (o.unreachable) unreachable.push(pos); continue }
+      opened++
       try {
         for (const [name, n] of Object.entries({ ...left })) {
           const it = bot.inventory.items().find(i => i.name === name); if (!it) { delete left[name]; continue }
@@ -150,7 +168,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
         }
       } finally { try { o.win.close() } catch { /* already closed */ } }
     }
-    return { moved, left }
+    return { moved, left, opened, unreachable }
   }
 
   // Logs above keepLogs go to the furnace input chests through the shared helper (it also decides what else is smeltable); whatever
@@ -175,8 +193,11 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (T.logSpecies(n)) sum.toChest += c
       else if (T.SAPLING_NAMES.has(n)) sum.saplingsStored += c
     }
-    const stuckLogs = Object.keys(r.left).some(n => T.logSpecies(n))
-    if (stuckLogs) sum.storageFull = true
+    const stuckLogs = Object.entries(r.left).filter(([n]) => T.logSpecies(n)).reduce((a, [, c]) => a + c, 0)
+    // "full" only when a chest was opened and still had no room; a chest it could not reach is said as such (real-physics lab, treefarm 2b:
+    // a boxed-in wood chest was reported as "The wood chests are full")
+    if (stuckLogs && r.opened) sum.storageFull = true
+    if (stuckLogs && r.unreachable.length) sum.storageUnreachable = { pos: r.unreachable[0], logs: stuckLogs }
     return { ok: !Object.keys(r.left).length }
   }
 
@@ -501,6 +522,26 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     await collectDrops(ctx, new Vec3(tree.trunk.x + 0.5, tree.trunk.y, tree.trunk.z + 0.5), Math.max(10, box.x1 - box.x0), 30, null)
   }
 
+  // a lit tree farm is replanted with its own species (birch), other sites with the preferred one (spruce), the woods with what grew there
+  const regrowOf = (tree, atSite, siteSpecies) => siteSpecies || (atSite && C.preferSpecies ? C.preferSpecies : tree.species)
+  // A felling a stop (or a crash) interrupted: finish its logs where they stand, pick up its drops and book its bases for replanting. Tried
+  // up to 3 runs, then forgotten (the logs are then out of reach; the remnant finisher of brain/leftovers can still take them).
+  async function resumeFelling(ctx, sum) {
+    const f = S.felling
+    if (!f || !mine(f)) return
+    if ((f.tries || 0) >= 3) { log(`felling at ${f.x},${f.y},${f.z}: given up after ${f.tries} tries`); S.felling = null; save(); return }
+    f.tries = (f.tries || 0) + 1; save()
+    const v = ([x, y, z]) => new Vec3(x, y, z)
+    const all = (f.logs || []).map(v), trunk = new Vec3(f.x, f.y, f.z)
+    const present = all.filter(p => { const b = bot.blockAt(p); return b && b.name === f.logName })
+    const tree = { species: f.species, logName: f.logName, logs: present, allLogs: all, bases: (f.bases || []).map(v), trunk, leaves: 0, ok: true, why: '' }
+    note(`resuming the felling at ${key(trunk)}: ${present.length} of ${all.length} logs left`)
+    if (present.length) { await chopTree(ctx, tree, sum, f.atSite, f.siteSpecies); return }
+    await collectDrops(ctx, trunk.offset(0.5, 0, 0.5), 10, 14)                       // every log is down: the stop came after the felling
+    for (const p of tree.bases) if (T.isAir(bot.blockAt(p))) addPending(p, regrowOf(tree, f.atSite, f.siteSpecies), !!f.siteSpecies)
+    S.felling = null; save()
+  }
+
   // Chop every log of the tree we can get to, replant its bases. Returns the number of logs cut.
   async function chopTree(ctx, tree, sum, atSite = false, siteSpecies = null) {
     const present = () => tree.logs.filter(p => { const b = bot.blockAt(p); return b && b.name === tree.logName })
@@ -508,8 +549,13 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const byY = (a, b) => a.y - b.y || dist(a) - dist(b)
     if (!present().length) return 0
     // where its leaves can be (for the canopy pass after the felling)
-    tree.box = tree.logs.reduce((b, p) => ({ x0: Math.min(b.x0, p.x - 4), x1: Math.max(b.x1, p.x + 4), y0: Math.min(b.y0, p.y - 1), y1: Math.max(b.y1, p.y + 3), z0: Math.min(b.z0, p.z - 4), z1: Math.max(b.z1, p.z + 4) }), { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, z0: 1e9, z1: -1e9 })
+    tree.box = (tree.allLogs || tree.logs).reduce((b, p) => ({ x0: Math.min(b.x0, p.x - 4), x1: Math.max(b.x1, p.x + 4), y0: Math.min(b.y0, p.y - 1), y1: Math.max(b.y1, p.y + 3), z0: Math.min(b.z0, p.z - 4), z1: Math.max(b.z1, p.z + 4) }), { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, z0: 1e9, z1: -1e9 })
     if (!(await near(ctx, tree.trunk, 2, 'a tree', 60000))) { sum.unreachable++; sum.leftLogs += present().length; return 0 }      // the logs stand: left, so finishRemnant does not report the tree finished
+    // the felling is under way: remember it until its bases are booked for replanting. A stop or a crash in between leaves logs standing on
+    // nothing (no longer "a tree" for the scan) and a base nobody replants (real-physics lab, treefarm 3); the next run finishes it first.
+    S.felling = { x: tree.trunk.x, y: tree.trunk.y, z: tree.trunk.z, logName: tree.logName, species: tree.species, atSite: !!atSite, siteSpecies: siteSpecies || null,
+      logs: (tree.allLogs || tree.logs).map(p => [p.x, p.y, p.z]), bases: tree.bases.map(p => [p.x, p.y, p.z]), tries: (S.felling && S.felling.x === tree.trunk.x && S.felling.z === tree.trunk.z ? S.felling.tries || 0 : 0), ...(scope() ? { scope: scope().id } : {}) }
+    save()
     const viewTried = new Set()
     let cut = 0, steps = 0, viewBudget = 6, leafBudget = C.leafBudget ?? 40, usedPillar = !!S.pillar
     const maxSteps = tree.logs.length * 3 + 60 + (C.leafBudget ?? 40)
@@ -580,8 +626,9 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     await ctx.sleep(C.dropWaitMs)
     await collectDrops(ctx, new Vec3(tree.trunk.x + 0.5, tree.trunk.y, tree.trunk.z + 0.5), 10, 14, usedPillar ? C.scaffold : null)
     if (cut && !left) await clearCanopy(ctx, tree, sum)         // before replanting: the sapling would stand in the way of the pillar column
-    const regrow = siteSpecies || (atSite && C.preferSpecies ? C.preferSpecies : tree.species)          // a lit tree farm is replanted with its own species (birch), other sites with the preferred one (spruce), the woods with what grew there
+    const regrow = regrowOf(tree, atSite, siteSpecies)
     for (const p of tree.bases) if (T.isAir(bot.blockAt(p))) addPending(p, regrow, !!siteSpecies)
+    if (S.felling && S.felling.x === tree.trunk.x && S.felling.y === tree.trunk.y && S.felling.z === tree.trunk.z) S.felling = null     // the bases are in S.pending now
     save()
     await replantPending(ctx, sum)
     if (cut) {
@@ -738,7 +785,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
   }
 
   // ---------- the job ----------
-  const newSum = () => ({ trees: 0, logs: 0, planted: 0, noSapling: 0, failedPlant: 0, unreachable: 0, leftLogs: 0, skipped: 0, toFurnace: 0, toChest: 0, saplingsStored: 0, noScaffold: false, leaves: 0, leavesCleared: 0, decayPicked: 0, worksiteUsed: false, worksiteLeft: false, hauled: false, storageFull: false, furnaceFull: false, found: 0 })
+  const newSum = () => ({ trees: 0, logs: 0, planted: 0, noSapling: 0, failedPlant: 0, unreachable: 0, leftLogs: 0, skipped: 0, toFurnace: 0, toChest: 0, saplingsStored: 0, noScaffold: false, leaves: 0, leavesCleared: 0, decayPicked: 0, worksiteUsed: false, worksiteLeft: false, hauled: false, storageFull: false, storageUnreachable: null, furnaceFull: false, found: 0 })
 
   async function run(ctx, { manual = false, count = null, wantLogs = null, center = null, radius = null, followUp = false, farmOnly = false } = {}) {
     if (running) return { status: 'done' }
@@ -752,6 +799,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       await descend(ctx)                                     // an earlier stop may have left us on the pillar
       if (wasUp) { await ctx.sleep(C.fallSettleMs ?? 300); await collectDrops(ctx, bot.entity.position, 5, 8, C.scaffold) }      // the pillar blocks fall as items and need a moment to land
       guard()
+      await resumeFelling(ctx, sum)                          // a tree an earlier stop left half felled goes first
       await replantPending(ctx, sum)
       await collectDecayed(ctx, sum)
       if (farm.has() && !stopFlag && !scope()) {                                           // lit farm upkeep first: empty lattice spots get a sapling, dark torch spots a torch
@@ -845,6 +893,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (sum.leftLogs) msg += ` ${sum.leftLogs} log(s) were out of reach.`
     if (sum.noScaffold) msg += ' I had no dirt to climb with.'
     if (sum.storageFull) msg += ' The wood chests are full.'
+    if (sum.storageUnreachable) msg += ` I could not get into the wood chest at ${sum.storageUnreachable.pos.join(' ')}: ${sum.storageUnreachable.logs} logs stay in my bag.`
     if (sum.worksiteLeft && S.worksite) msg += ` Some wood is still in my work-site chest at ${S.worksite.x}, ${S.worksite.y}, ${S.worksite.z}.`
     say(msg.slice(0, 235))
     return { status: 'done' }
@@ -947,7 +996,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if ((sitesFn() || []).length) return 'trees'
       if (now() - (S.askedAt || 0) >= C.askEveryHours * 3600000) return 'trees'
     }
-    if (S.pillar || S.worksite) return 'followup'
+    if (S.pillar || S.worksite || (S.felling && !S.felling.scope)) return 'followup'
     if (farm.tendDue()) return 'followup'                                     // a lit farm: replant and relight every few minutes of daylight
     const wait = C.decayWaitMs ?? 120000
     if (S.decay.some(e => !e.scope && now() - e.at >= wait && now() - e.at < (C.decayGiveUpMs ?? 1500000) && now() - (e.lastVisit || 0) >= wait)) return 'followup'

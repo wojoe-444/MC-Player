@@ -39,3 +39,43 @@ stop at the target, the gap made again after bricks are taken out, a raised orde
 and stone untouched, full output, no fuel, no furnace, refused input, stalls, cancellation and resume. Not yet proven on a server: real
 furnace timing for cobblestone, the 2x2 inventory craft of stone bricks (the skills note that inventory crafts can time out on this
 server; this module will not fall back to a table), chest reads and walking.
+
+**Stops and leftovers.** A stop names what the order still owns: bricks made for it and not stored ("16 stone bricks made for the order
+are in my bag; "bricks order" stores them first"), job stone or cobblestone in the bag, and a furnace load ("16 cobblestone of the order
+went into the furnace at X Y Z and wait there; "bricks order" collects them"). The run state books a batch as in the furnace
+(`run.furnace`) before `S.smelt` is called, so a stop while it cooks never counts the bot's own cobblestone as the job's. The next run
+collects that load first (`io.collectFurnace`: reach and line of sight, stone, unsmelted cobblestone and leftover fuel), so it fetches only
+what is still missing. Fuel fetched from the fuel chest for a batch is booked as job fuel (`run.fuel`); what was not burnt goes back to
+the fuel chest when the run finishes, and the charcoal reserve stays in the bag.
+
+## Real-physics evidence (`test/bricks-and-treefarm-physics.test.js`, offline, serial, virtual time)
+
+The production module and its scheduler task, on the real mineflayer-pathfinder, prismarine-physics and the real Navigator at its
+production default (`escalate: true`, so any walk without `escalate: false` would dig, bridge or pillar). The real body skills are used:
+S.goto, S.fetch, S.store, S.smelt, S.craft, S.canSee. The world has two bays split by a wall with one doorway, a pillar, a 1-wide corridor
+and a room for the output chest. Walter's own furnace with his iron is next to the job furnace. The lab models these:
+- Chests and furnaces refuse to open, and hang, beyond 4.5 blocks from the eye to the block centre or without a clear ray (`brain/los.js` rules).
+- Furnaces use vanilla timing: 200 ticks an item, coal and charcoal burn 1600.
+- The 2x2 craft goes through prismarine-recipe.
+- Every dig, place and walk option is recorded.
+- Every tick moves under 0.35 blocks, apart from pathfinder recentring.
+
+| scenario | result |
+|---|---|
+| bricks 1: a 24-brick order from cobblestone, through the doorway, past the pillar and along the corridor | 24 stored, 5295 ticks, 101 blocks walked, 19 opens in reach and view, 2 crafts, 0 digs, 0 places; coal fetched only for the batches (3 burnt). The bot's own stone, cobblestone, bricks and charcoal reserve are untouched, and Walter's furnace is untouched |
+| bricks 2: the job furnace walled off by a player | `no-furnace`, nothing dug; the cobblestone and the coal fetched for the batch both go back (254 ticks). Mutation check: without `escalate: false` the walk digs through the wall |
+| bricks 3: the corridor shuts while the bot carries 16 new bricks | `unreachable`, nothing dug; the stop says the 16 bricks are in the bag. Reopened, they are stored first and the order completes (5337 ticks) |
+| bricks 4: `bricks stop` while 16 job cobblestone cook | the stop is clean and names the furnace load. The reopened order collects it, fetches only 8 more (24 in all, nothing handed back) and leaves the furnace empty. The bot's own 7 cobblestone are never smelted |
+
+**Bugs the real-physics lab found** (each fix reverted alone fails its scenario):
+1. Coal fetched for a batch that never lit (furnace walled off) stayed in the bag. It now goes back to the fuel chest (bricks 2).
+2. A stop with crafted bricks in the bag (corridor shut) did not say so; Walter could not tell the 16 bricks were his order's (bricks 3, 4).
+3. A stop while the job cobblestone cooked left `held.cobblestone` at the batch size. `held()` caps at the bag, which then held only the
+   bot's own 7 cobblestone, so those were counted as the order's, smelted or handed to Walter's input chest, and a stale count stayed
+   behind. The batch is now booked in the furnace before `S.smelt` (bricks 4).
+4. The run after such a stop ignored the furnace load and fetched the whole gap again (32 drawn, 8 handed back). `S.smelt` merging the
+   two loads in the furnace hid it. The next run now collects the load first (bricks 4: input drawn for exactly 24).
+
+**Not proven by the lab** (model limits): server furnace and crafting packets and their timing, inventory desync, a player who
+takes from the job furnace in between (the collect credits at most the booked load and never more than the bag gained), mobs, hunger,
+chunk loading. **Not proven on a live server**: none of the above has run against the real server yet.

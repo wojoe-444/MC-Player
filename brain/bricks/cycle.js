@@ -37,6 +37,11 @@ const missing = (cfg) => ['input', 'output'].filter(k => !isPos(cfg[k]))
 
 // st: the persisted run state; updated in place, `save()` after every step that changed it.
 //   held: { stone, cobblestone }  job inputs in the bag (fetched or smelted for the order, not the bot's own)
+//   fuel: { coal, charcoal }      fuel fetched from the fuel chest for a batch and not burnt yet (goes back when the run finishes)
+//   furnace: { cobblestone } | null  job cobblestone handed to the furnace and not collected yet (a stop while it cooked leaves it there,
+//                                  cooking; the next run collects it). It is never "held": held() caps at the bag, and the bag then holds
+//                                  only the bot's own cobblestone (real-physics lab, bricks 4: the bot's own 7 cobblestone were smelted
+//                                  and handed to Walter's chest as the order's)
 //   owed: bricks crafted and not stored yet
 async function runBricks(io, config, st, { save = () => {}, log = () => {}, resumed = false } = {}) {
   const cfg = normalizeConfig(config)
@@ -45,12 +50,14 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
   st.cycles = st.cycles || []
   st.totals = st.totals || { fetchedStone: 0, fetchedCobble: 0, fetchedFuel: 0, smelted: 0, fuelUsed: 0, crafted: 0, stoneUsed: 0, deposited: 0, returned: 0 }
   st.held = { stone: 0, cobblestone: 0, ...(st.held || {}) }
+  st.fuel = { coal: 0, charcoal: 0, ...(st.fuel || {}) }
+  st.furnace = st.furnace || null
   st.owed = st.owed || 0; st.stalls = st.stalls || 0
   if (!resumed) st.runCycles = 0
   const stop = (status, why, extra = {}) => { st.lastStop = { status, why }; save(); return { status, why, ...extra, cycles: st.runCycles || 0, totals: st.totals } }
   // job inputs in the bag, never more than the bag really holds (the bot may have used or lost some)
   const held = (name) => Math.min(st.held[name] || 0, io.count(name))
-  // done: job inputs no longer needed go back where they came from
+  // done: job inputs no longer needed go back where they came from (stone and cobblestone to the input chest, unburnt fuel to the fuel chest)
   const finish = async (status, why, extra) => {
     for (const name of ['stone', 'cobblestone']) {
       const n = held(name)
@@ -61,6 +68,16 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
       const back = Math.max(0, before - io.count(name))
       st.held[name] = Math.max(0, st.held[name] - back); st.totals.returned += back
     }
+    for (const name of FUELS) {
+      const n = fuelHeld(io, st, name)
+      if (n <= 0) { st.fuel[name] = 0; continue }
+      if (!isPos(cfg.fuel) || !(await io.goto(cfg.fuel, 'fuel chest'))) break
+      const before = io.count(name)
+      await io.store(cfg.fuel, name, n)
+      const back = Math.max(0, before - io.count(name))
+      st.fuel[name] = Math.max(0, st.fuel[name] - back); st.totals.fuelReturned = (st.totals.fuelReturned || 0) + back
+    }
+    save()
     return stop(status, why, extra)
   }
   const take = async (name, n) => {      // fetch from the input chest; the bag is the truth, not the call's return
@@ -69,6 +86,13 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
     await io.fetch(cfg.input, name, n)
     const got = Math.max(0, io.count(name) - before)
     return got
+  }
+
+  // a load an earlier stop left in the furnace: collect it first, so its stone is crafted (or given back) with this run
+  if (st.furnace && isPos(cfg.furnace) && io.collectFurnace) {
+    io.checkpoint()
+    if (await io.atFurnace(cfg.furnace)) await collect(io, cfg, st, save)
+    else log('the furnace load from the last run is not in reach; it stays there')
   }
 
   for (;;) {
@@ -115,7 +139,7 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
     const toSmelt = Math.min(held('cobblestone'), Math.max(0, n - held('stone')))
     if (toSmelt > 0) {
       io.checkpoint()
-      const r = await smelt(io, cfg, st, toSmelt, take)
+      const r = await smelt(io, cfg, st, toSmelt, take, save)
       if (r) return finish(r.status, r.why, { stock })
     }
 
@@ -159,7 +183,7 @@ async function runBricks(io, config, st, { save = () => {}, log = () => {}, resu
 }
 
 // smelt `k` job cobblestone into stone; fuel from the bag, the shortfall from the fuel chest when one is set. Returns a stop reason or null.
-async function smelt(io, cfg, st, k, take) {
+async function smelt(io, cfg, st, k, take, save = () => {}) {
   const keepCharcoal = io.charcoalReserve?.() || 0
   const fuelHeld = () => io.count('coal') + Math.max(0, io.count('charcoal') - keepCharcoal)
   if (fuelHeld() < fuelFor(k) && isPos(cfg.fuel)) {
@@ -173,20 +197,56 @@ async function smelt(io, cfg, st, k, take) {
       if (io.freeSlots() < 2) return { status: 'bag-full', why: 'my bag has no room for fuel' }
       const before = io.count(f)
       await io.fetch(cfg.fuel, f, Math.min(short + deficit, avail))
-      st.totals.fetchedFuel += Math.max(0, io.count(f) - before)
+      const got = Math.max(0, io.count(f) - before)
+      st.totals.fetchedFuel += got
+      // what this batch burns is the job's (it goes back if the batch never lights); charcoal beyond it tops up the reserve, as before
+      st.fuel[f] = (st.fuel[f] || 0) + Math.min(got, short)
     }
   }
   if (fuelHeld() < fuelFor(k)) return { status: 'no-fuel', why: `need ${fuelFor(k)} coal or charcoal to smelt ${k} cobblestone, have ${fuelHeld()}` }
   if (!isPos(cfg.furnace)) return { status: 'no-furnace', why: 'cobblestone needs smelting and no furnace is set' }
   if (!(await io.atFurnace(cfg.furnace))) return { status: 'no-furnace', why: 'the configured furnace is not there or not in view' }
   const cob0 = io.count('cobblestone'), stone0 = io.count('stone'), fuel0 = fuelHeld()
+  // the batch leaves the bag for the furnace: book it there before the call, so a stop while it cooks never leaves "held" cobblestone
+  // that only the bot's own cobblestone can match
+  st.held.cobblestone = Math.max(0, st.held.cobblestone - k)
+  st.furnace = { cobblestone: k }
+  save()
   await io.smelt('cobblestone', k, { keepCharcoal })
   const used = Math.max(0, cob0 - io.count('cobblestone'))
   const gained = Math.max(0, io.count('stone') - stone0)       // the bag is the truth, not the furnace's report
-  st.held.cobblestone = Math.max(0, st.held.cobblestone - used)
+  st.held.cobblestone += Math.max(0, k - used)                 // the part of the batch that came back unsmelted
   st.held.stone += gained
-  st.totals.smelted += gained; st.totals.fuelUsed += Math.max(0, fuel0 - fuelHeld())
+  const inFurnace = Math.max(0, Math.min(k, used) - gained)    // went in and did not come out (a failed take): still the job's, in the furnace
+  st.furnace = inFurnace > 0 ? { cobblestone: inFurnace } : null
+  let burnt = Math.max(0, fuel0 - fuelHeld())
+  st.totals.smelted += gained; st.totals.fuelUsed += burnt
+  for (const f of FUELS) { const d = Math.min(st.fuel[f] || 0, burnt); st.fuel[f] = (st.fuel[f] || 0) - d; burnt -= d }   // job fuel burns first (S.fuelPlan: coal, then charcoal)
   return null
+}
+
+// job fuel in the bag: never more than the bag holds above the charcoal reserve
+function fuelHeld(io, st, name) {
+  const keep = name === 'charcoal' ? (io.charcoalReserve?.() || 0) : 0
+  return Math.max(0, Math.min(st.fuel[name] || 0, io.count(name) - keep))
+}
+
+// take an earlier load out of the job furnace (the bot stands at it): its stone and unsmelted cobblestone are the job's again, up to the
+// load; the fuel left in it comes back to the bag (job fuel stays capped at what the bag holds)
+async function collect(io, cfg, st, save = () => {}) {
+  const load = (st.furnace && st.furnace.cobblestone) || 0
+  if (load <= 0) { st.furnace = null; return true }
+  const stone0 = io.count('stone'), cob0 = io.count('cobblestone')
+  const r = await io.collectFurnace(cfg.furnace)
+  if (!r || r.error) { save(); return false }
+  const stone = Math.min(load, Math.max(0, io.count('stone') - stone0))
+  const cob = Math.min(load - stone, Math.max(0, io.count('cobblestone') - cob0))
+  st.held.stone += stone; st.held.cobblestone += cob
+  st.totals.smelted += stone
+  st.furnace = null
+  for (const f of FUELS) st.fuel[f] = fuelHeld(io, st, f)
+  save()
+  return true
 }
 
 // store min(owed, bricks in the bag) and read the chest back; returns a stop reason or null
