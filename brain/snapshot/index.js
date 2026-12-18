@@ -23,56 +23,232 @@ function blockString(b) {
   return keep.length ? `${b.name}[${keep.map(k => `${k}=${props[k]}`).join(',')}]` : b.name
 }
 
-// Stock Java blocks derive name and properties from state alone. Keep the first
-// full read for each state. Never cache missing blocks or reuse across captures.
-function snapshotReader(bot) {
-  const read = p => blockString(bot.blockAt(p)) || '?'
-  let source
+// ---- reading the cube ----
+// The reference answer for a cell is blockString(bot.blockAt(p)) || '?', any throw meaning '?' (what bot._disableFastScan
+// gives). Over stock Prismarine 1.18+ chunks (Java 1.21.6) a cell's name and properties come from its state id alone, so
+// the fast path reads state ids straight from the chunk sections, a whole x-run at once in a single-value section, and
+// formats each state once per capture with a real bot.blockAt + blockString at the first cell that has it. Nothing read
+// from the world is kept between captures, only verdicts about installed code (a function's source never changes).
+// Anything it does not recognise (a custom reader, column, section or container) is read per cell the reference way.
+let PC // the stock pieces the fast path checks against, loaded on first use (null: not installed)
+function prismarine() {
+  if (PC !== undefined) return PC
   try {
-    if (!require('../autopilot/fastscan').canFastScan(bot)) return read
-    source = Function.prototype.toString.call(require('prismarine-chunk/src/pc/1.18/ChunkColumn'))
-  } catch { return read }
-  const states = new Map(), checked = new Map()
-  const local = new Vec3(0, 0, 0)
-  return p => {
-    let id
-    try {
-      const col = bot.world.getColumnAt(p)
-      if (!col) return '?'
-      if (!checked.has(col)) {
-        const proto = Object.getPrototypeOf(col)
-        const methods = ['getBlock', 'getBlockStateId', 'getBiome', 'getBlockLight', 'getSkyLight', 'getBlockEntity']
-        checked.set(col, col.registry === bot.registry && methods.every(k => col[k] === proto[k]) &&
-          source.includes(Function.prototype.toString.call(col.getBlock)) &&
-          source.includes(Function.prototype.toString.call(col.getBlockStateId)))
-      }
-      if (checked.get(col)) {
-        local.set(p.x & 15, Math.floor(p.y), p.z & 15)
-        id = col.getBlockStateId(local)
-      }
-    } catch { return read(p) }
-    if (!Number.isInteger(id)) return read(p)
-    if (states.has(id)) return states.get(id)
-    const b = bot.blockAt(p)
-    const s = blockString(b) || '?'
-    if (b && b.stateId === id && s !== '?') states.set(id, s)
-    return s
-  }
+    const src = f => Function.prototype.toString.call(f)
+    const containers = require('prismarine-chunk/src/pc/common/PaletteContainer')
+    PC = {
+      column: src(require('prismarine-chunk/src/pc/1.18/ChunkColumn')),
+      section: src(require('prismarine-chunk/src/pc/common/PaletteChunkSection')),
+      single: containers.SingleValueContainer.prototype,
+      indirect: containers.IndirectPaletteContainer.prototype,
+      direct: containers.DirectPaletteContainer.prototype,
+      bits: require('prismarine-chunk/src/pc/common/BitArrayNoSpan').prototype,
+      world: require('prismarine-world')().prototype,
+      canFastScan: require('../autopilot/fastscan').canFastScan
+    }
+  } catch { PC = null }
+  return PC
 }
+
+// Is fn's whole source text part of a stock module's source? Kept per function and module.
+const STOCK_FN = new WeakMap()
+function stockFn(fn, source) {
+  if (typeof fn !== 'function') return false
+  let v = STOCK_FN.get(fn)
+  if (v === undefined) { v = new Map(); STOCK_FN.set(fn, v) }
+  let ok = v.get(source)
+  if (ok === undefined) { ok = source.includes(Function.prototype.toString.call(fn)); v.set(source, ok) }
+  return ok
+}
+
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+
+// The fast path needs the stock chain behind bot.blockAt: bot.world.getBlock -> getColumnAt -> the stock World's
+// getLoadedColumnAt -> column.getBlock. Checked on every capture.
+function fastWorld(bot, pc) {
+  try {
+    if (!pc.canFastScan(bot)) return false
+    const a = bot.world.async
+    return !!a && typeof a === 'object' && a.getLoadedColumnAt === pc.world.getLoadedColumnAt && a.getLoadedColumn === pc.world.getLoadedColumn
+  } catch { return false }
+}
+
+const COLUMN_METHODS = ['getBlock', 'getBlockStateId', 'getBiome', 'getBlockLight', 'getSkyLight', 'getBlockEntity']
+// checked on every capture: a column's methods and fields can be swapped at any time
+function stockColumn(col, bot, pc) {
+  if (!col || typeof col !== 'object' || col.registry !== bot.registry) return false
+  const proto = Object.getPrototypeOf(col)
+  if (!proto) return false
+  for (const k of COLUMN_METHODS) if (col[k] !== proto[k]) return false
+  return stockFn(proto.getBlock, pc.column) && stockFn(proto.getBlockStateId, pc.column) &&
+    Array.isArray(col.sections) && Number.isInteger(col.minY)
+}
+
+const SINGLE = 1, INDIRECT = 2, DIRECT = 3
+// bits per value -> the 32-bit word holding that value 1 in every field (a word w is all v exactly when w === v * REPEAT)
+const REPEAT = { 1: 0xffffffff, 2: 0x55555555, 4: 0x11111111, 8: 0x01010101, 16: 0x00010001 }
+// a section whose get is stock and whose container is one of the three stock layouts -> its fields, read once; else null
+function sectionReader(sec, pc) {
+  try {
+    if (typeof sec !== 'object' || own(sec, 'get')) return null
+    const proto = Object.getPrototypeOf(sec)
+    if (!proto || !stockFn(proto.get, pc.section)) return null
+    const d = sec.data
+    if (!d || typeof d !== 'object' || own(d, 'get')) return null
+    const dp = Object.getPrototypeOf(d)
+    if (dp === pc.single) return { kind: SINGLE, value: d.value }
+    const bits = d.data
+    if (!bits || typeof bits !== 'object' || Object.getPrototypeOf(bits) !== pc.bits || own(bits, 'get') || !(bits.data instanceof Uint32Array)) return null
+    if (dp === pc.direct) return { kind: DIRECT, bits }
+    const palette = d.palette
+    if (dp !== pc.indirect || !Array.isArray(palette)) return null
+    // out: section palette index -> snapshot palette index, filled as states are formatted (this capture only)
+    return { kind: INDIRECT, bits, data: bits.data, bpv: bits.bitsPerValue, vpl: bits.valuesPerLong, mask: bits.valueMask, palette, out: new Int32Array(palette.length).fill(-1) }
+  } catch { return null }
+}
+
+// World coordinates sit far inside this, where >> 4 and & 15 agree with Prismarine's Math.floor(x / 16) and x & 15.
+const SAFE = 1 << 28
+const safeInt = v => Number.isInteger(v) && v > -SAFE && v < SAFE
 
 // cells in order x fastest, then z, then y: run-length encoded as [paletteIndex, runLength, ...]. Unloaded cells are palette entry "?" (skipped on rebuild).
 function encodeWorld(bot, center, radius = RADIUS) {
   const [cx, cy, cz] = center, size = radius * 2 + 1
-  const read = snapshotReader(bot)
   const palette = [], index = new Map(), runs = []
   const idx = (s) => { let i = index.get(s); if (i === undefined) { i = palette.length; palette.push(s); index.set(s, i) } return i }
-  for (let y = 0; y < size; y++) for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) {
+  const one = (i) => { const n = runs.length; if (n && runs[n - 2] === i) runs[n - 1]++; else runs.push(i, 1) }
+  const span = (i, k) => { const n = runs.length; if (n && runs[n - 2] === i) runs[n - 1] += k; else runs.push(i, k) }
+  // the reference read of one cell, as a palette index
+  const stockAt = (x, y, z) => {
     let s = '?'
-    try { s = read(new Vec3(cx - radius + x, cy - radius + y, cz - radius + z)) } catch { /* unloaded */ }
-    const i = idx(s), n = runs.length
-    if (n && runs[n - 2] === i) runs[n - 1]++; else runs.push(i, 1)
+    try { s = blockString(bot.blockAt(new Vec3(x, y, z))) || '?' } catch { /* unloaded */ }
+    return idx(s)
   }
-  return { radius, origin: [cx - radius, cy - radius, cz - radius], size, palette, runs }
+  const out = { radius, origin: [cx - radius, cy - radius, cz - radius], size, palette, runs }
+  const pc = prismarine()
+  if (!pc || !safeInt(cx) || !safeInt(cy) || !safeInt(cz) || !safeInt(radius) || radius < 0 || !fastWorld(bot, pc)) {
+    for (let y = 0; y < size; y++) for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) one(stockAt(cx - radius + x, cy - radius + y, cz - radius + z))
+    return out
+  }
+
+  // state id -> palette index, only for a state whose first read in this capture was a real block of that state
+  const byState = new Map()
+  const resolve = (id, x, y, z) => {
+    let i = byState.get(id)
+    if (i !== undefined) return i
+    let b = null, s = '?'
+    try { b = bot.blockAt(new Vec3(x, y, z)); s = blockString(b) || '?' } catch { b = null; s = '?' }
+    i = idx(s)
+    if (b && b.stateId === id && s !== '?') byState.set(id, i)
+    return i
+  }
+  // the current run inside an indirect section: its section palette entry, snapshot palette index and length
+  let pv = -1, pi = -1, len = 0
+  // cnt cells from x on hold section palette entry v, which differs from the run so far
+  const change = (o, pal, v, cnt, x, y, z) => {
+    if (len) { span(pi, len); len = 0 }
+    pv = -1
+    let i = v < o.length ? o[v] : -1
+    if (i < 0) {
+      const id = pal[v]
+      if (!Number.isInteger(id)) i = stockAt(x, y, z)
+      else { i = resolve(id, x, y, z); if (byState.get(id) === i) o[v] = i }
+    }
+    if (i >= 0 && o[v] === i) { pv = v; pi = i; len = cnt; return }
+    one(i)
+    const id = pal[v] // a state that could not be kept: every cell is read on its own
+    for (let k = 1; k < cnt; k++) one(Number.isInteger(id) ? resolve(id, x + k, y, z) : stockAt(x + k, y, z))
+  }
+  // n cells from x on that all hold state id
+  const constant = (id, x, y, z, n) => {
+    if (!Number.isInteger(id)) { for (let k = 0; k < n; k++) one(stockAt(x + k, y, z)); return }
+    one(resolve(id, x, y, z))
+    if (n === 1) return
+    const i = byState.get(id)
+    if (i !== undefined) span(i, n - 1)
+    else for (let k = 1; k < n; k++) one(resolve(id, x + k, y, z))
+  }
+
+  const x0 = cx - radius, y0 = cy - radius, z0 = cz - radius, x1 = x0 + size - 1, y1 = y0 + size - 1, z1 = z0 + size - 1
+  const ccx0 = x0 >> 4, ccz0 = z0 >> 4, nx = (x1 >> 4) - ccx0 + 1, nz = (z1 >> 4) - ccz0 + 1
+  // each column once per capture, found the way bot.blockAt finds it (getColumnAt)
+  const cols = new Array(nx * nz)
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    let col, ok = false, minY = 0
+    try {
+      col = bot.world.getColumnAt(new Vec3((ccx0 + i) * 16, y0, (ccz0 + j) * 16))
+      ok = stockColumn(col, bot, pc)
+      if (ok) minY = col.minY
+    } catch { ok = false }
+    cols[j * nx + i] = { col, ok, minY, secs: new Map() }
+  }
+  // how each column reads at the current y: one of these, chosen once per layer
+  const UNLOADED = { kind: 0 }, PER_CELL = { kind: -1 }, AIR = { kind: SINGLE, value: 0 }
+  const layer = new Array(nx * nz), layerBase = new Int32Array(nx * nz) // and the section block index of (0, y, 0)
+  for (let y = y0; y <= y1; y++) {
+    for (let ci = 0; ci < cols.length; ci++) {
+      const c = cols[ci]
+      // stock World.getBlock: no column -> null -> '?'; an unverified column is read per cell
+      if (!c.ok) { layer[ci] = c.col ? PER_CELL : UNLOADED; continue }
+      let sec
+      try { sec = c.col.sections[(y - c.minY) >> 4] } catch { layer[ci] = PER_CELL; continue }
+      // ChunkColumn.getBlockStateId: no section reads as state 0, as above and below the world
+      if (!sec) { layer[ci] = AIR; continue }
+      let rd = c.secs.get(sec)
+      if (rd === undefined) { rd = sectionReader(sec, pc) || PER_CELL; c.secs.set(sec, rd) }
+      layer[ci] = rd
+      layerBase[ci] = ((y - c.minY) & 15) << 8
+    }
+    for (let z = z0; z <= z1; z++) {
+      const lz = z & 15, row = ((z >> 4) - ccz0) * nx
+      for (let x = x0; x <= x1;) {
+        const end = Math.min(x1, x | 15), n = end - x + 1 // the part of this row inside one column
+        const ci = row + (x >> 4) - ccx0, rd = layer[ci], kind = rd.kind
+        if (kind === SINGLE) constant(rd.value, x, y, z, n)
+        else if (kind === INDIRECT) {
+          // BitArrayNoSpan.get inlined (the prototype is checked stock). Where values fill 32-bit words exactly, each word
+          // is loaded once, and a word holding one repeated entry is counted whole.
+          const base = layerBase[ci] | (lz << 4), pal = rd.palette, o = rd.out, data = rd.data, bpv = rd.bpv, vpl = rd.vpl, mask = rd.mask
+          const rep = vpl * bpv === 64 ? REPEAT[bpv] || 0 : 0, wpv = rep ? 32 / bpv : 0
+          const x16 = x - (x & 15), last = end & 15
+          pv = -1; len = 0
+          for (let lx = x & 15; lx <= last;) {
+            if (rep) {
+              const at = base | lx, wi = Math.floor(at / wpv), w = data[wi], j0 = at - wi * wpv, jn = Math.min(wpv, j0 + last - lx + 1)
+              if (!j0 && jn === wpv && w === (w & mask) * rep) {
+                const v = w & mask
+                if (v === pv) len += wpv; else change(o, pal, v, wpv, x16 + lx, y, z)
+                lx += wpv
+              } else {
+                for (let j = j0; j < jn; j++, lx++) {
+                  const v = (w >>> (j * bpv)) & mask
+                  if (v === pv) len++; else change(o, pal, v, 1, x16 + lx, y, z)
+                }
+              }
+            } else {
+              const at = base | lx, li = Math.floor(at / vpl), off = (at - li * vpl) * bpv
+              let v
+              if (off >= 32) v = (data[li * 2 + 1] >>> (off - 32)) & mask
+              else {
+                v = data[li * 2] >>> off
+                if (off + bpv > 32) v |= data[li * 2 + 1] << (32 - off)
+                v &= mask
+              }
+              if (v === pv) len++; else change(o, pal, v, 1, x16 + lx, y, z)
+              lx++
+            }
+          }
+          if (len) { span(pi, len); len = 0 }
+        } else if (kind === DIRECT) {
+          const base = layerBase[ci] | (lz << 4)
+          for (let k = 0; k < n; k++) constant(rd.bits.get(base | ((x + k) & 15)), x + k, y, z, 1)
+        } else if (kind === 0) span(idx('?'), n)
+        else for (let k = 0; k < n; k++) one(stockAt(x + k, y, z))
+        x = end + 1
+      }
+    }
+  }
+  return out
 }
 
 function decodeCells(snap) {
