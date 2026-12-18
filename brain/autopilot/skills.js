@@ -801,12 +801,12 @@ module.exports = function makeSkills({ bot, api, log }) {
     const restricted = b => digRefusal(b) || (choice && !choice.permitted(S, b))
     const protectedLogs = new Set()
     let stalledColumn = null
-    // Above the finisher's seven-block viewpoint search, an open vertical
-    // remnant needs scaffold. Only recognize an immediate repeat from the
-    // same spot, with the same supplies and no drops to walk to.
+    // Beyond the ground pass's six-block reach (a base seven or more above the
+    // bot), an open vertical remnant needs scaffold. Only recognize an immediate
+    // repeat from the same spot, with the same supplies and no drops to walk to.
     function highColumn(tree) {
       const me = bot.entity.position, y = Math.floor(me.y), base = tree[0].position
-      if (tree.length < 2 || tree.length >= 40 || base.y <= me.y + 7 || base.y - y > 40 ||
+      if (tree.length < 2 || tree.length >= 40 || base.y - y <= 6 || base.y - y > 40 ||
           !tree.every((b, i) => b.name === tree[0].name && b.position.equals(base.offset(0, i, 0)))) return null
       const feet = v(base.x, y, base.z)
       if (me.distanceTo(feet.offset(0.5, 0.5, 0.5)) > 4.6 || !isSoil(S.block(feet.offset(0, -1, 0)))) return null
