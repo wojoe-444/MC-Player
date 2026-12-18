@@ -151,6 +151,8 @@ class StuckMonitor extends require('events') {
         this.log('stuck: giving up')
         this.level = 0
         this.emit('stuck-fail', { pos: p.clone(), next: next ? next.clone() : null })
+        // the bot itself says so too: a flight that is set again from this spot is the same walk into the same wall (brain/safety/runtime.js retreat)
+        bot.emit('stuck-give-up', { pos: p.clone() })
         // giving up means nothing keeps pushing at the obstacle (a go-to that listens has already cleared its goal; a bare goal would be pushed at again)
         if (goal && this.goal === goal) { bot.pathfinder.setGoal(null); bot.clearControlStates() }
     }
