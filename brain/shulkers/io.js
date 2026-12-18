@@ -13,7 +13,6 @@ const HAZARD = new RegExp(`${LAVA_LIKE.source}|^(end_portal|end_gateway|water)$`
 
 const LONG_WALK = 96
 const MELEE_REACH = 3
-const SWING_REACH = MELEE_REACH - 0.1
 const SWINGS = 12
 const SWING_MS = 650
 const SWITCH_WAIT_MS = 20000
@@ -144,9 +143,9 @@ function makeShulkerIo({ api, bot, S: skills, ctx, log = () => {} }) {
     await skills.wait(3000)
     return true
   }
-  // standable cells (a full floor, two open cells, no portal or hazard) within `radius` blocks of `around` (the bot), nearest the bot first
-  function standable(radius, rise = 3, around = null) {
-    const me = bot.entity.position, here = around || me.floored(), out = []
+  // standable cells (a full floor, two open cells, no portal or hazard) within `radius` blocks of the bot, nearest first
+  function standable(radius, rise = 3) {
+    const me = bot.entity.position, here = me.floored(), out = []
     const open = (block) => !!block && block.boundingBox === 'empty' && !HAZARD.test(block.name)
     for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) for (let dy = -rise; dy <= rise; dy++) {
       const feet = here.offset(dx, dy, dz)
@@ -239,8 +238,6 @@ function makeShulkerIo({ api, bot, S: skills, ctx, log = () => {} }) {
     const target = () => (bot.entities || {})[id]
     const first = target()
     if (!first || first.name !== 'shulker') return { outcome: 'refused' }
-    // only a shulker in sight from here is engaged: the walk into reach keeps it in view, it never goes round a wall to hunt one
-    if (!sees(first)) return { outcome: 'no-sight' }
     const weapon = bot.inventory.items().find(stack => WEAPON.test(stack.name))
     for (let swing = 0; swing < SWINGS; swing++) {
       ctx.checkpoint()
@@ -248,59 +245,27 @@ function makeShulkerIo({ api, bot, S: skills, ctx, log = () => {} }) {
       if (!entity) return { outcome: 'gone' }
       if (levitating()) return { outcome: 'levitating' }
       if (bot.health < 8) return { outcome: 'low-health' }
-      if (hitboxReach(entity) > SWING_REACH) {
-        const spots = spotsNear(entity.position.floored(), (feet, eye) => hitboxReach(entity, eye) <= SWING_REACH - 0.2 && los.canSee(bot, entity, eye.offset(0, -los.EYE, 0)), { radius: 4 })
-        if (spots.length) await walkToSpots(spots, 'a shulker')
-        if (!target()) continue
-        if (hitboxReach(entity) > SWING_REACH) return { outcome: 'unreachable' }
+      if (skills.eye().distanceTo(entity.position.offset(0, 0.5, 0)) > MELEE_REACH) {
+        const walked = await walkTo(blockPos(entity.position), { label: 'a shulker', near: 2 })
+        if (!walked.ok || skills.eye().distanceTo(entity.position.offset(0, 0.5, 0)) > MELEE_REACH) return { outcome: 'unreachable' }
       }
       if (!sees(entity)) return { outcome: 'no-sight' }
       if (weapon && (!bot.heldItem || bot.heldItem.name !== weapon.name)) await bot.equip(weapon, 'hand')
-      await bot.lookAt(entity.position.offset(0, (entity.height || 1) / 2, 0), true)
+      await bot.lookAt(entity.position.offset(0, 0.5, 0), true)
       bot.attack(entity)
       await skills.wait(SWING_MS)
     }
     return { outcome: target() ? 'alive' : 'gone' }
   }
   // -> true when the shell no longer lies on the ground. Two shells dropped together are both picked up by the walk to the first, so the
-  // second was already gone and pickup said false: the trip booked a shell "left lying" that was in the bag (physics lab, S1). Whether the
-  // bag gained is the trip's count (before and after); this only says whether the drop still lies there.
-  // A shell is picked up by the player's box grown by 1 sideways and 0.5 up and down, so the walk ends where that box holds it, not on the
-  // shell's own cell: a shell on a 2-high purpur block (where a shulker on top died) could never be walked onto, the walk failed and the
-  // shell was left lying although one step beside the block picks it up (physics lab, S4).
+  // second was already gone when its turn came and pickup said false: the trip booked a shell "left lying" that was in the bag (physics lab,
+  // S1 trip 2). Whether the bag gained is the trip's own count (before and after).
   async function pickup(id) {
-    const lying = () => !!(bot.entities || {})[id]
     const entity = (bot.entities || {})[id]
     if (!entity) return true
-    const holds = (feet) => { const at = entity.position; return Math.abs(at.x - feet.x - 0.5) <= 1.2 && Math.abs(at.z - feet.z - 0.5) <= 1.2 && at.y >= feet.y - 0.6 && at.y <= feet.y + 2.1 }
-    if (!holds(bot.entity.position.floored())) {
-      const spots = spotsNear(entity.position.floored(), (feet) => holds(feet), { radius: 2, rise: 3, offsets: false })
-      if (spots.length) await walkToSpots(spots, 'a shulker shell')
-    }
-    for (let waited = 0; waited < 1500 && lying(); waited += 300) await skills.wait(300)
-    return !lying()
-  }
-  // the eye's distance to the closest point of an entity's box: what a client's 3.0 entity reach measures (the centre is up to 0.87 further
-  // for a shulker). With the centre and a walk that had to end within 2 blocks of the shulker's own cell, a shulker on a 2-high purpur
-  // pillar (in reach from the floor beside it) was "unreachable" and skipped (physics lab, S1).
-  function hitboxReach(entity, eye = skills.eye()) {
-    const half = (entity.width || 1) / 2, height = entity.height || 1, at = entity.position
-    const x = Math.max(at.x - half, Math.min(eye.x, at.x + half)), y = Math.max(at.y, Math.min(eye.y, at.y + height)), z = Math.max(at.z - half, Math.min(eye.z, at.z + half))
-    return eye.distanceTo(new Vec3(x, y, z))
-  }
-  // standable cells near `around` from which test(feet, eye) holds wherever in the cell the walk stops (its centre and 0.2 off it each way),
-  // never a cell a shulker sits in, nearest the bot first
-  function spotsNear(around, test, { radius = 4, rise = 3, max = 6, offsets = true } = {}) {
-    const me = bot.entity.position
-    const taken = new Set(Object.values(bot.entities || {}).filter(entity => entity && entity.name === 'shulker' && entity.position).map(entity => entity.position.floored().toString()))
-    const out = []
-    for (const feet of standable(radius, rise, around)) {
-      if (taken.has(feet.toString()) || taken.has(feet.offset(0, 1, 0).toString())) continue
-      const points = offsets ? [[0.5, 0.5], [0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]] : [[0.5, 0.5]]
-      if (!points.every(([dx, dz]) => test(feet, feet.offset(dx, 1.62, dz)))) continue
-      out.push({ feet, d: feet.offset(0.5, 0, 0.5).distanceTo(me) })
-    }
-    return out.sort((one, other) => one.d - other.d).slice(0, max).map(entry => entry.feet)
+    const walked = await walkTo(blockPos(entity.position), { label: 'a shulker shell', near: 0 })
+    await skills.wait(600)
+    return walked.ok && !(bot.entities || {})[id]
   }
   async function walkToSpots(spots, label) {
     const nav = navOf()

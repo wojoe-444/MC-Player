@@ -672,6 +672,9 @@ test('shulkers S1: overworld -> stronghold portal -> main island -> pearl throug
   assert.equal(chests.held(OW.CHEST, 'shulker_box'), 2)
   assert.equal(mod.status().delivered, 2)
   const trip2 = mod.status().trips.at(-1)
+  assert.equal(trip2.left, 0, 'no shell of trip 2 booked as left lying: ' + JSON.stringify({ fights: trip2.fights, picked: trip2.picked }))
+  assert.deepEqual(items.lying(), [], 'no item left on the ground after trip 2')
+  assert.equal(trip2.earned, trip2.picked + trip2.fights.reduce((a, f) => a + f.shells, 0))
   assert.ok(s.walks.some(walk => walk.label === 'the city seen last trip'), 'the second trip walked straight to the city the plan saved: ' + JSON.stringify(s.walks.map(walk => walk.label)))
   assert.deepEqual(trip2.outerArrival, trip1.outerArrival, 'the same gateway led to the same outer arrival')
   assert.equal(mod.state().run.repeatable, true)
@@ -680,7 +683,7 @@ test('shulkers S1: overworld -> stronghold portal -> main island -> pearl throug
   s.ownKept()
   s.opensInReach()
   const fair2 = playedFairly(s)
-  context.diagnostic(`S1 trip 2 ${JSON.stringify({ ticks: second.ticks, earned: trip2.earned, ...fair2 })}`)
+  context.diagnostic(`S1 trip 2 ${JSON.stringify({ ticks: second.ticks, earned: trip2.earned, fights: trip2.fights, ...fair2 })}`)
 })
 
 // ================================================================ S2: player walls under the production escalate: true ================================================================
@@ -962,6 +965,28 @@ test('shulkers S4b: "shulker stop" on the very tick a shell enters the bag (the 
   assert.deepEqual(items.lying(), [], 'no shell left lying')
   assert.equal(trip.earned, dropped, 'the shell that entered the bag during the stopped pickup was booked')
   assert.equal(chests.held(OW.CHEST, 'shulker_shell') + 2 * chests.held(OW.CHEST, 'shulker_box'), dropped, 'every shell dropped is in the chest')
+  s.ownKept()
+  s.opensInReach()
+  playedFairly(s)
+})
+
+// ================================================================ S1b: a shulker hanging from a ceiling ================================================================
+
+// a purpur bridge 5 above the city floor (y 53, x 1028..1032, z 2); the shulker hangs under it at 1030 52 2 (its box y 52..53)
+const CEILING = { BRIDGE: [[1028, 53, 2], [1032, 53, 2]], SHULKER: [1030, 52, 2] }
+test('shulkers S1b: a shulker hanging under a purpur bridge 4 over the floor (its box 2.4 from an eye beneath it, no standable cell within 2 of it) is fought from the floor, its shells picked up and stored', async context => {
+  const s = await shulkerWorld(context, { floorShulkers: [], pillarDrops: null, extra: sim => sim.fill(...CEILING.BRIDGE[0], ...CEILING.BRIDGE[1], 'purpur_block') })
+  const { sim, chests, chat, mod, mobs, items } = s
+  mobs.shulker(CEILING.SHULKER, 2)
+  s.declare({ boxes: 1 }); chat('shulker victory'); chat('shulker start')
+  const run = await s.runQueued(60000)
+  assert.equal(run.error, undefined, String(run.error && run.error.stack))
+  const trip = mod.status().trips.at(-1)
+  context.diagnostic(`S1b ${JSON.stringify({ lines: run.lines, fights: trip.fights, attacks: mobs.log.filter(entry => entry.attack).map(entry => entry.d) })}`)
+  assert.deepEqual(trip.fights.map(fight => fight.outcome), ['gone'], 'the hanging shulker was in reach from the floor under it: ' + JSON.stringify(trip.fights))
+  assert.match(run.lines[0], /^Shulker trip filled: 1 shulker boxes checked in the chest/, run.lines.join(' | '))
+  assert.equal(chests.held(OW.CHEST, 'shulker_box'), 1)
+  assert.deepEqual(items.lying(), [])
   s.ownKept()
   s.opensInReach()
   playedFairly(s)
