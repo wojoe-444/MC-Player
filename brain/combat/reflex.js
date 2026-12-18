@@ -72,8 +72,29 @@ function create(bot, overrides = {}, hooks = {}) {
     shielding = on; if (on) stats.shieldUps++
     if (on) { bot.activateItem(true) } else { bot.deactivateItem() }
   }
+  let keysHeld = false
   function control(c) {
-    for (const k of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(k, !!c[k])
+    // Walter's rule 2: never move with a lava bucket selected. The loadout is put in order once, when the layer starts (at login); a creeper
+    // that swelled while a job had the lava bucket out was fled from with the bucket in hand (C2L in test/combat-reflex.physics.test.js).
+    // The sword (or any harmless hotbar item) goes into the hand first; if the hand cannot be changed this tick, the body stands.
+    if ((c.forward || c.back || c.left || c.right || c.sprint || c.jump) && bot.heldItem && bot.heldItem.name === 'lava_bucket') {
+      const s = sword(); if (!(s && holdSlot(s))) safeSlot()
+      if (bot.heldItem && bot.heldItem.name === 'lava_bucket') { c = {}; stats.lavaHandHolds = (stats.lavaHandHolds || 0) + 1 }
+    }
+    // whichever branch steers (kite, retreat, the step back after a swing, a strafe, a flight), the body never walks into lava or off a
+    // drop of more than 3 blocks: the kite walked the bot backwards into a floor lava pool in a room full of zombies (C3 in
+    // test/combat-reflex.physics.test.js, dead in the lava without a zombie hit)
+    if ((c.forward || c.back || c.left || c.right) && !hazardAt(bot.entity.position.x, bot.entity.position.z)) {
+      const yaw = bot.entity.yaw, fx = -Math.sin(yaw), fz = -Math.cos(yaw), f = (c.forward ? 1 : 0) - (c.back ? 1 : 0), r = (c.right ? 1 : 0) - (c.left ? 1 : 0)
+      let mx = fx * f - fz * r, mz = fz * f + fx * r; const n = Math.hypot(mx, mz)
+      if (n > 1e-6) {
+        mx /= n; mz /= n
+        const p = bot.entity.position
+        for (const d of [0.5, 0.8, 1.1]) if (hazardAt(p.x + mx * d, p.z + mz * d)) { c = {}; stats.hazardBrakes = (stats.hazardBrakes || 0) + 1; break }
+      }
+    }
+    keysHeld = false
+    for (const k of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) { bot.setControlState(k, !!c[k]); if (c[k]) keysHeld = true }
   }
   function face(pos) { bot.lookAt(pos, true) }
   const aimPoint = (e) => e.position.offset(0, (e.height || 1.8) * 0.7, 0)
@@ -105,10 +126,41 @@ function create(bot, overrides = {}, hooks = {}) {
 
   // ---- terrain awareness (walls): do not run into, or hop at, something that cannot be crossed ----
   const solidBody = (x, y, z) => { const b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))); return !!b && b.boundingBox === 'block' }
-  function wallDist(dx, dz, maxD) {   // distance along (dx,dz) to a block that is solid at BOTH body heights (a wall); a single block is a step, not a wall
+  const isLava = (b) => !!b && (b.name === 'lava' || b.name === 'flowing_lava')
+  // A column the body must not step into at the bot's level: lava at the feet or underfoot, or a drop of more than 3 blocks (fall damage).
+  // A solid block at the feet is a step or a wall, not a hole; an unloaded column is not judged. Drops are judged against the ground under
+  // the bot: with none within 4 blocks below it (mid-fall, a world the client has not loaded) no column is a drop.
+  const dropBelow = (fx, y, fz) => {   // 'lava', 'deep' (more than 3 blocks of fall), 'ground', or null (not loaded)
+    for (let d = 1; d <= 4; d++) {
+      const b = bot.blockAt(new Vec3(fx, y - d, fz))
+      if (!b) return null
+      if (isLava(b)) return 'lava'
+      if (b.boundingBox === 'block' || b.name === 'water') return 'ground'
+    }
+    return 'deep'
+  }
+  function hazardAt(x, z) {
+    const p = bot.entity.position, y = Math.floor(p.y + 0.01), fx = Math.floor(x), fz = Math.floor(z)
+    const feet = bot.blockAt(new Vec3(fx, y, fz))
+    if (!feet) return false
+    if (isLava(feet)) return true
+    if (feet.boundingBox === 'block') return false
+    const drop = dropBelow(fx, y, fz)
+    if (drop === 'lava') return true
+    return drop === 'deep' && dropBelow(Math.floor(p.x), y, Math.floor(p.z)) === 'ground'   // a drop counts only where the bot itself stands on ground
+  }
+  // distance along (dx,dz) to a block that is solid at BOTH body heights (a wall), or to lava or a deep drop; a single block is a step, not a wall.
+  // Lava counts because the brake in control() alone stops the body at a pool's edge, where the pack's knockback then pushed it in (C3)
+  function wallDist(dx, dz, maxD) {
     const p = bot.entity.position
-    for (let d = 0.7; d <= maxD; d += 0.5) { const x = p.x + dx * d, z = p.z + dz * d; if (solidBody(x, p.y + 0.5, z) && solidBody(x, p.y + 1.5, z)) return d }
+    for (let d = 0.7; d <= maxD; d += 0.5) { const x = p.x + dx * d, z = p.z + dz * d; if ((solidBody(x, p.y + 0.5, z) && solidBody(x, p.y + 1.5, z)) || hazardAt(x, z)) return d }
     return Infinity
+  }
+  // lava or a deep drop where a creeper's blast would throw us (up to 5 blocks straight away from it): the shield stops the damage, not the push
+  function hazardBehind(e) {
+    const p = bot.entity.position, dx = p.x - e.position.x, dz = p.z - e.position.z, n = Math.hypot(dx, dz) || 1
+    for (let d = 0.5; d <= 5; d += 0.5) if (hazardAt(p.x + dx / n * d, p.z + dz / n * d)) return true
+    return false
   }
   function stepAhead(dx, dz) { const p = bot.entity.position, x = p.x + dx * 0.9, z = p.z + dz * 0.9; return solidBody(x, p.y + 0.5, z) && !solidBody(x, p.y + 1.5, z) && !solidBody(x, p.y + 2.5, z) }
   function freeDir(rx, rz) {   // nearest heading to (rx,rz) with no wall within 3 blocks
@@ -307,7 +359,9 @@ function create(bot, overrides = {}, hooks = {}) {
       // course mode: hand the controls back to navigation. The sword goes back into the hand only just after a fight, never on every quiet tick:
       // the spy on the live bots (2026-11-10 07:19) caught this line swapping pickaxe or axe -> sword at 1-5 s intervals, which is why the
       // alerts showed 100+ digs of stone and logs with a sword in hand and pillars that placed the sword
-      if (P.yieldIdle) { shield(false); if (sword() && !bot.usingHeldItem && tickN - lastEngagedTick < 40 && !bot.targetDigBlock) holdSlot(sword()); return }
+      // the keys this layer pressed last are let go once, on the first quiet tick: left held they walked the bot on with nobody steering
+      // (a strafe key after the last kill, 'back' + 'left' 10 blocks away from a window; C1 and C1b in test/combat-reflex.physics.test.js)
+      if (P.yieldIdle) { shield(false); if (keysHeld) control({}); if (sword() && !bot.usingHeldItem && tickN - lastEngagedTick < 40 && !bot.targetDigBlock) holdSlot(sword()); return }
       shield(false)
       // only right after a fight: forcing the sword into the hand on every quiet tick broke pickaxe use, torches and scaffold placement
       if (sword() && tickN - lastEngagedTick < 40) holdSlot(sword())
@@ -356,7 +410,9 @@ function create(bot, overrides = {}, hooks = {}) {
 
     // ---- creeper fusing: shield and hold (or hit it if it is in reach and we are not raising) ----
     // with no shield to raise, a fusing creeper means run (it held still with nothing in the off hand and was blown up at 18:21 and 17:46)
-    if (fusing && (P.creeperOnFuse === 'hitflee' || (P.creeperOnFuse !== 'shield' && fusing.d < P.creeperFuseReact) || !hasShield()) && fusing.d < (P.creeperFuseReact || 5)) {
+    // nor when lava or a drop lies where the blast would throw us: shielded, the bot took no damage and was blown 2 blocks back into a lava
+    // pit (C2 with a shield in test/combat-reflex.physics.test.js)
+    if (fusing && (P.creeperOnFuse === 'hitflee' || (P.creeperOnFuse !== 'shield' && fusing.d < P.creeperFuseReact) || !hasShield() || (P.wallAware && hazardBehind(fusing.e))) && fusing.d < (P.creeperFuseReact || 5)) {
       beh = 'creeper-flee'
       // get out of the blast: damage falls off to nothing by ~6 blocks, and the fuse is only 1.5 s; a hit first when it is in reach knocks it back
       if (fusing.reach <= P.reach && tickN - lastSwing >= P.attackTicks && !shielding) { doAttack(fusing.e, false); lastSwing = tickN }
@@ -427,7 +483,8 @@ function create(bot, overrides = {}, hooks = {}) {
 
     // ---- bow at range ----
     if (P.bow && (!P.bowAggroOnly || isAggro(target)) && (!P.bowNearestFirst || !near.some(t => t !== target && t.reach < target.reach - 2)) && bowItem() && arrows() > 0 && !closeMelee.length && target.reach >= P.bowMin && target.reach <= P.bowMax &&
-        (target.kind === 'ranged' || target.kind === 'creeper' || target.kind === 'melee') && target.los && !near.some(t => t.kind !== 'ranged' && t.reach < P.bowNoMeleeRange && t !== target)) {
+        (target.kind === 'ranged' || target.kind === 'creeper' || target.kind === 'melee') && target.los && !near.some(t => t.kind !== 'ranged' && t.reach < P.bowNoMeleeRange && t !== target) &&
+        (() => { const a = bowAim(e); return !!a && a.clear })()) {   // a draw only when the arrow's own arc reaches the mob: 28 arrows went into a tunnel roof over a skeleton in plain sight (C4e)
       shield(false); beh = 'bow'
       if (holdSlot(bowItem())) { bowState = { t0: tickN, id: e.id }; if (!isAggro(target)) stats.bowAtCalm++; bot.activateItem(); ev('bow-draw', { mob: e.name, d: +target.reach.toFixed(1) }); control(c); return }
     }
@@ -486,6 +543,9 @@ function create(bot, overrides = {}, hooks = {}) {
 
   function doAttack(e, crit) {
     if (bot._thornsMobs && bot._thornsMobs.has(e.id)) { stats.thornsSkips = (stats.thornsSkips || 0) + 1; return }   // Thorns armor (threat.js already drops it as a target; belt and braces)
+    // Walter's rule 1: no swing through a wall or a window. threat.js counts a melee mob within 2.2 blocks as able to hurt us without a line
+    // of sight (a corner), so a zombie pressed against the glass was a target in reach, and the swing went through the glass (C1b)
+    { const p = bot.entity.position; if (!threatMod.visible(bot, { x: p.x, y: p.y + 1.62, z: p.z }, e, true)) { stats.losSkips = (stats.losSkips || 0) + 1; return } }
     try { pendingSwings.push({ tick: tickN, id: e.id, hp: e.metadata && typeof e.metadata[9] === 'number' ? e.metadata[9] : null, reach: 0 }); bot.attack(e); stats.swings++; if (crit) stats.crits++; recentHit.set(e.id, tickN) } catch (err) { ev('attack-error', { m: String(err.message).slice(0, 80) }) }
   }
 
@@ -494,15 +554,50 @@ function create(bot, overrides = {}, hooks = {}) {
     const e = bot.entities[bowState.id]
     const age = tickN - bowState.t0
     const closeThreat = live.find(t => t.reach < 5 && t.kind !== 'ranged')
-    if (!e || !e.position || closeThreat) { bot.deactivateItem(); bowState = null; return true }
-    const eye = bot.entity.position.offset(0, 1.62, 0)
-    const tr = tracks.get(e.id); const vel = tr ? { x: tr.vel.x * 20, y: 0, z: tr.vel.z * 20 } : undefined
-    const aim = bowMath.solveAim(eye, aimPointRaw(e), vel)
+    const dead = !!e && !!e.metadata && typeof e.metadata[9] === 'number' && e.metadata[9] <= 0   // the corpse of the target (20 ticks of death animation)
+    if (!e || !e.position || dead || closeThreat) { cancelDraw(); return true }
+    const aim = bowAim(e)
     if (aim) bot.look(aim.yaw, aim.pitch, true); else face(aimPoint(e))
-    if (age >= P.bowDraw) { bot.deactivateItem(); stats.shots++; recentHit.set(e.id, tickN); ev('bow-shot', { mob: e.name }); bowState = null; if (sword()) holdSlot(sword()); return false }
+    if (age >= P.bowDraw) {
+      // loose only an arrow that flies into the target: the target may have stepped behind a wall or a ledge's lip since the draw began
+      if (!aim || !aim.clear) { if (age >= P.bowDraw + 20) { stats.bowHeld = (stats.bowHeld || 0) + 1; cancelDraw(); return true } return false }
+      bot.deactivateItem(); stats.shots++; recentHit.set(e.id, tickN); ev('bow-shot', { mob: e.name }); bowState = null; if (sword()) holdSlot(sword()); return false
+    }
     return false
   }
-  const aimPointRaw = (e) => ({ x: e.position.x, y: e.position.y + (e.height || 1.8) * 0.6, z: e.position.z })
+  // Letting go of the use key LOOSES the arrow (vanilla releaseUsing), at whatever the draw is: the old abort shot a weak arrow into the
+  // ground when the target died or vanished. Switching the held slot stops the draw without a shot.
+  function cancelDraw() {
+    bowState = null; stats.drawCancels = (stats.drawCancels || 0) + 1
+    const s = sword()
+    if (s && s.slot >= 36 && s.slot <= 44 && holdSlot(s)) return
+    if (!safeSlot() && s) holdSlot(s)
+  }
+  // select a hotbar slot holding nothing dangerous (not the bow, no bucket, nothing that lights or explodes): true when it did
+  function safeSlot() {
+    if (bot._reflexes && bot._reflexes.heldByOther('hands', 'combat')) return false
+    for (let k = 1; k <= 8; k++) { const q = (bot.quickBarSlot + k) % 9, it = bot.inventory.slots[36 + q]; if (!it || !/(^bow$|bucket|lava|flint_and_steel|fire_charge|tnt)/.test(it.name)) { bot.setQuickBarSlot(q); return true } }
+    return false
+  }
+  const aimPointRaw = (e, f = 0.6) => ({ x: e.position.x, y: e.position.y + (e.height || 1.8) * f, z: e.position.z })
+  // full-power aim at e (leading a moving one) and whether that arrow reaches its hitbox before a block: { yaw, pitch, ticks, clear } or null.
+  // The body's middle first, then the head and the legs: over a ledge's lip only the head may be open to the arc.
+  function bowAim(e) {
+    const p = bot.entity.position, eye = p.offset(0, 1.62, 0), solid = threatMod.solidAt(bot, true)
+    const tr = tracks.get(e.id); const vel = tr ? { x: tr.vel.x * 20, y: 0, z: tr.vel.z * 20 } : undefined
+    let first = null
+    for (const f of [0.6, 0.85, 0.3]) {
+      const aim = bowMath.solveAim(eye, aimPointRaw(e, f), vel)
+      if (!aim) continue
+      const lead = vel ? aim.ticks / 20 : 0, w = (e.width || 0.6) / 2 + 0.3, h = e.height || 1.8
+      const cx = e.position.x + (vel ? vel.x * lead : 0), cz = e.position.z + (vel ? vel.z * lead : 0)
+      const box = [cx - w, e.position.y - 0.3, cz - w, cx + w, e.position.y + h + 0.3, cz + w]
+      aim.clear = bowMath.clearShot({ x: p.x, y: p.y + 1.62 - 0.1, z: p.z }, aim.yaw, aim.pitch, box, solid).clear
+      if (aim.clear) return aim
+      first = first || aim
+    }
+    return first
+  }
 
   const onTick = () => { try { step() } catch (err) { ev('error', { m: String(err.stack || err).split('\n').slice(0, 2).join(' | ').slice(0, 200) }) } }
   let lastEngagedTick = -99
@@ -531,6 +626,7 @@ function create(bot, overrides = {}, hooks = {}) {
       bot.removeListener('physicsTick', onTick); bot._meleeClose = false; bot.removeListener('entityDead', onDead); bot.removeListener('entityGone', onGone)
       bot._client.removeListener('entity_status', onStatus); bot.removeListener('soundEffectHeard', onSound); bot.removeListener('soundEffectHeard', onSkelSound); bot._client.removeListener('explosion', onExplosion)
       control({}); try { if (shielding) bot.deactivateItem() } catch {}
+      try { if (bowState) cancelDraw() } catch {}   // a drawn bow left behind slows whoever steers next to a fifth, and its release anywhere looses the arrow (C4 stop())
     },
   }
 }
