@@ -37,7 +37,10 @@ async function turn({ root, world, mode, publish, dir }) {
   const nav = { guard: { inDanger: () => false }, stuck: {} }
   const api = { bot, scheduler, statePath, reflexes, nav: { nav }, worldId: world,
     boardDir: path.join(root, 'board'), boardWriter: 'ozo' }
-  const { mem, observer } = WM.attach({ bot, api, dir: statePath('memory'), legacy: false })
+  // Only the observer's first scheduled sample (500 ms, awaited below) belongs to a turn. Its 2 s repeat is wall-clock: on a loaded machine a turn
+  // outlived it, the publishing turn re-sighted the coal after publication (the cell's t and n moved), and the next turn rightly refused to walk
+  // (teaching.js recheck: the cell no longer matches coal-publication.json). Push the repeat past any turn so load cannot add samples.
+  const { mem, observer } = WM.attach({ bot, api, dir: statePath('memory'), legacy: false, cfg: { observer: { everyMs: 3600000 } } })
   bot._memory = { world: mem }
   const cell = () => mem.cellsNear('overworld', target, 0)[0]?.rec
   // Which eye made an accepted sight of the target, outside observer.sample().
