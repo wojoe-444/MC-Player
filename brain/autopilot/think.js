@@ -23,8 +23,10 @@ const GROUPS = {
   armor: /_(helmet|chestplate|leggings|boots)$/,
   weapons: /_sword$|^bow$|^arrow$|^crossbow$|^shield$/,
   tools: /_(pickaxe|axe|shovel|hoe)$/,
-  wood: /_(log|planks)$|^stick$/,
-  logs: /_log$/,
+  // LOG_RE, the chopper's own list (S.logs() counts with it): on Walter's Earth map the trunks are oak_wood, stripped_spruce_wood ..., and
+  // /_log$/ named none of them, so fetch logs / stash logs missed a chest full of wood (physics lab T1b)
+  wood: new RegExp('(' + LOG_RE.source + ')|_planks$|^stick$'),
+  logs: LOG_RE,
   planks: /_planks$/,
   stone: /^(cobblestone|cobbled_deepslate|stone)$/,
   cobble: /^(cobblestone|cobbled_deepslate)$/,
@@ -228,6 +230,8 @@ module.exports = function think(G, S, M, api, log) {
   }
 
   // ======================================================================= chests
+  // a chest under a full opaque block does not open (vanilla ChestBlock.isChestBlockedAt): the click is wasted and the window never comes
+  const lidShut = (p) => { const a = S.block(p.offset(0, 1, 0)); return !!a && !a.transparent && Array.isArray(a.shapes) && a.shapes.length === 1 && a.shapes[0].join() === '0,0,0,1,1,1' }
   async function openChestAt(c) {
     const p = v(c[0], c[1], c[2])
     let b = S.block(p)
@@ -236,9 +240,13 @@ module.exports = function think(G, S, M, api, log) {
       b = S.block(p)
       if (!b || !/^(chest|trapped_chest|barrel)$/.test(b.name)) { if (r.ok || b) mem.forgetChest(p); return { err: 'no chest there' } }
     }
+    // physics lab T1d: fetch clicked a chest with Walter's block on its lid and waited for a window that never came
+    if (/chest$/.test(b.name) && lidShut(p)) return { err: 'its lid is blocked by the block on top' }
+    // the walks are plain (escalate: false) and the approach digs nothing its ray meets (digTerrain: false): a chest no plain walk reaches is
+    // behind someone's wall. Physics lab T1c: the escalating go-to dug through Walter's sealed room to open his chest.
     if (S.eye().distanceTo(v(p.x + .5, p.y + .5, p.z + .5)) > 4.4 || !S.canSee(b)) {
-      const r = await S.goto(new goals.GoalNear(p.x, p.y, p.z, 3), { dig: false, ms: 60000 })
-      if (!(await S.approach(b, { dig: false, tries: 3 }))) return { err: r.ok ? 'no line of sight to the chest' : 'cannot reach the chest (' + (r.err || 'no path') + ')' }
+      const r = await S.goto(new goals.GoalNear(p.x, p.y, p.z, 3), { dig: false, ms: 60000, escalate: false })
+      if (!(await S.approach(b, { dig: false, tries: 3, escalate: false, digTerrain: false }))) return { err: r.ok ? 'no line of sight to the chest' : 'cannot reach the chest (' + (r.err || 'no path') + ')' }
     }
     let ch
     try { ch = await bot.openContainer(b) } catch (e) { return { err: 'open failed: ' + clean(e && e.message).slice(0, 60) } }
@@ -257,11 +265,23 @@ module.exports = function think(G, S, M, api, log) {
   }
   // walk, then dig through (never into the property), reporting how it went
   async function reach(t, range) {
-    // S.goto is nav's escalating go-to (brain/nav/reach.js): plain walk first, then dig / bridge / pillar / tear down and rebuild walls, until it arrives
-    const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, range), { dig: false, ms: 70000 })
+    // S.goto is nav's escalating go-to (brain/nav/reach.js): plain walk first, then dig / bridge / pillar / tear down and rebuild walls, until it arrives.
+    // The escalation does not read the property (mem.noDig): a go-to that ends or starts on it is a plain walk. Physics lab T4c / T4e: it dug
+    // through Walter's sealed room, into it and out of it.
+    const onProperty = mem.noDig(v(t.x, t.y, t.z)) || mem.noDig(pos())
+    const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, range), { dig: false, ms: 70000, ...(onProperty ? { escalate: false } : {}) })
     return r.ok ? { ok: true, how: 'arrived' } : { ok: false, how: 'failed', err: r.err }
   }
   const atTarget = (t, range) => pos().distanceTo(v(t.x + .5, t.y + .5, t.z + .5)) <= range + 1.5
+  // run `fn` (a body skill that walks on its own, e.g. S.smelt to the furnace it finds) with every S.goto in it a plain walk: S.ensureFurnace
+  // walks at the escalating default, and the physics lab (T4b) watched it dig through Walter's sealed room to his furnace. Restored after,
+  // unless something else replaced S.goto meanwhile.
+  async function plainWalks(fn) {
+    const goto = S.goto
+    const plain = (goal, o = {}) => goto(goal, { ...o, escalate: false })
+    S.goto = plain
+    try { return await fn() } finally { if (S.goto === plain) S.goto = goto }
+  }
 
   const A = {}
   const D = {}   // docs for the prompt
@@ -343,7 +363,7 @@ module.exports = function think(G, S, M, api, log) {
   def('smelt', '{item, count?} smelt in a furnace (raw_iron -> ingots, food, logs -> charcoal). Blocks until done.', async (a) => {
     const item = clean(a.item).toLowerCase(); const n = clamp(num(a.count) || S.count(item), 1, 64)
     if (S.count(item) < 1) return fail('none of that in the bag')
-    const got = await S.smelt(item, n)
+    const got = await plainWalks(() => S.smelt(item, n))
     try { await S.reclaim() } catch {}
     return { ok: got > 0, note: `smelted ${got}` }
   })
@@ -441,18 +461,27 @@ module.exports = function think(G, S, M, api, log) {
     const t = resolveTarget(a); if (!t) return fail('need x,y,z')
     const b = S.block(v(t.x, t.y, t.z)); if (!b || S.isAir(b)) return fail('no block there')
     if (mem.noDig(b.position)) return fail('inside the property no-dig zone')
-    const ok = await S.mine(b, { dig: true })
+    // ONE visible block: the walk to it is plain and the approach digs nothing its ray meets. Physics lab T3b: asked for a block hidden in
+    // Walter's cobblestone, the escalating approach dug two of his blocks to get at it.
+    const ok = await S.mine(b, { dig: true, escalate: false, digTerrain: false })
     return { ok, note: ok ? 'broke ' + b.name : 'could not (no sight / reach / unsafe)' }
   })
 
-  def('place', '{item, x,y,z, face?:[dx,dy,dz]} place a block against the face of the block at x,y,z (new block appears at x+dx,y+dy,z+dz; face defaults to up).', async (a) => {
+  def('place', '{item, x,y,z, face?:[dx,dy,dz]} place a block against the face of the block at x,y,z (new block appears at x+dx,y+dy,z+dz; face defaults to up). The face must be in reach, in view and turned to you: goto within 4 first.', async (a) => {
     const t = resolveTarget(a); if (!t) return fail('need x,y,z')
     const ref = S.block(v(t.x, t.y, t.z)); if (!ref || !S.solid(ref)) return fail('nothing solid to place against')
     const f = Array.isArray(a.face) && a.face.length === 3 ? a.face.map(Number) : [0, 1, 0]
     if (f.some(n => !Number.isFinite(n)) || Math.abs(f[0]) + Math.abs(f[1]) + Math.abs(f[2]) !== 1) return fail('face must be a unit offset like [0,1,0]')
     const item = clean(a.item).toLowerCase()
     if (/lava|fire|tnt|bucket|spawn_egg|flint_and_steel/.test(item)) return fail('that item is never placed')
-    const ok = await S.placeAgainst(ref, v(f[0], f[1], f[2]), item)
+    // only a click a player could make (Walter's rule 1). Physics lab T3c: the click went out 13.5 blocks away, on a face turned away from
+    // the eye, and into the bot's own feet cell.
+    const face = v(f[0], f[1], f[2]), cell = ref.position.plus(face)
+    if (!S.canClickFace(ref, face)) return fail('that face is out of reach or not in view', 'goto within 4 of it first, with nothing in between')
+    const e = S.eye(), fc = ref.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5)
+    if ((e.x - fc.x) * face.x + (e.y - fc.y) * face.y + (e.z - fc.z) * face.z <= 0.05) return fail('that face is turned away from you', 'stand on the side it faces, or name the face turned to you')
+    if (S.bodyIn(cell)) return fail('a body (you or a mob) is where the block would go', 'step aside first')
+    const ok = await S.placeAgainst(ref, face, item)
     return { ok, note: ok ? 'placed' : 'failed (need the item, reach and a visible face)' }
   })
 
@@ -485,7 +514,9 @@ module.exports = function think(G, S, M, api, log) {
     let lastErr = 'no reachable bed'
     for (const t of beds.slice(0, 3)) {
       S.check()
-      let r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 1), { dig: false, ms: 120000 })
+      // a plain walk: a bed no plain walk reaches is behind someone's wall. Physics lab T2b: the escalating go-to dug through Walter's
+      // sealed room to sleep in his bed.
+      let r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 1), { dig: false, ms: 120000, escalate: false })
       if (!r.ok) { lastErr = 'cannot reach the bed at ' + [t.x, t.y, t.z] + ' (' + r.err + ')'; continue }
       const b = S.block(t); if (!b || !/_bed$/.test(b.name)) { lastErr = 'no bed block at ' + [t.x, t.y, t.z]; continue }
       for (let k = 0; k < 3; k++) {
