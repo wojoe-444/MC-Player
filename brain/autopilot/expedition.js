@@ -110,6 +110,20 @@ function route(G, S, LD, home) {
     mark(t, 'deliver', 'home with ' + t.cargo + ' new raw iron')
     return true
   }
+  // The furnace S.smelt takes (S.ensureFurnace: one within 4 and in view, else the nearest within 40) and its own walk there is an
+  // escalating go-to: with no plain way in, it dug a plank out of Walter's closed smithy to reach the furnace and left the hole (physics
+  // lab, Wave 15C). Walk there on a plain walk first, so S.smelt finds it in reach and in view and does not walk. None within 40: S.smelt
+  // sets the bag's own furnace down where the bot stands, as before. Answers 'away' when the furnace reached is not at home.
+  async function toFurnace() {
+    const usable = () => { const f = S.furnaceNear?.(4); return !!(f && S.canSee(f)) }
+    if (!S.furnaceNear || usable()) return true
+    const far = S.furnaceNear(40)
+    if (!far?.position) return true
+    S.check()
+    await S.goto(S.lookAtGoal(far.position, 3.5), { dig: false, escalate: false, ms: 30000 })
+    S.check()
+    return usable() && (atHome() || 'away')
+  }
   async function deliver(t, { walkOnly = false } = {}) {
     if (!atHome()) { mark(t, 'return', 'away from home before smelt'); return false }
     const before = raw(), ingots = S.count('iron_ingot')
@@ -163,8 +177,14 @@ function route(G, S, LD, home) {
     const available = fuel ? Math.floor(fuel.per * fuel.have) : 6
     const n = Math.min(batch, available)
     if (n <= 0) { t.cargo = 0; mark(t, 'prepare', 'cargo missing before smelt'); return false }
+    const furnace = await toFurnace()
+    if (!furnace) return fail('no furnace in reach on a plain walk')
     const got = await S.smelt('raw_iron', n)
-    const credited = Math.min(n, got, before - raw(), S.count('iron_ingot') - ingots)
+    let credited = Math.min(n, got, before - raw(), S.count('iron_ingot') - ingots)
+    // The furnace this turn walked to stands away from home (Walter's smithy down the road): the load counts once the ingots are carried
+    // back home. Before, the receipt was refused there and the next turn found the raw iron gone: the shipment was never credited (Wave
+    // 15C). A bot moved off home some other way during the smelt still earns no receipt.
+    if (credited > 0 && furnace === 'away' && !atHome() && await walkHome()) credited = Math.min(credited, S.count('iron_ingot') - ingots)
     if (!(credited > 0) || !atHome()) return fail('smelt without verified delivery at home')
     t.cargo -= credited
     t.delivered += credited

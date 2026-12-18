@@ -143,13 +143,16 @@ async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending
   mark('probe')
   const views = new Set(), ores = new Set()
   const safe = p => ready() && standing(path.at(-1)) && accessible(p) && !S.nearSpawner(st, p, 12)
+  let cutAt = -Infinity
   async function cut(b) {
     const p = b.position
     const check = () => safe(p) && S.block(p)?.name === b.name && rock.test(b.name) &&
       !/^(gravel|sand|red_sand|suspicious_gravel|suspicious_sand)$/.test(S.block(p.offset(0, 1, 0))?.name) &&
       !S.noDigAt(p, b.name) && !S.isEstablished(b, true) && !S.placedLog?.at(p, b.name) &&
       S.canSee(b) && S.inReach(b) && S.canHarvest(b)
-    return check() && await S.digBlock(b, { beforeDig: check })
+    if (!check() || !await S.digBlock(b, { beforeDig: check })) return false
+    cutAt = Date.now()
+    return true
   }
   a.reason = 'length'
   for (let i = 1; i <= 12; i++) {
@@ -177,6 +180,10 @@ async function run({ S, G, LD, M, shaft, route, trip, ready, badHeading, pending
     }
     if (i % 6 === 0 && safe(p)) await M.torch()
   }
+  // A cell cut but not walked into (the branch stopped right after the cut: hurt, a wet or blocked feet cell) leaves its drop one step
+  // ahead. Stand until the pickup delay (10 ticks) has run so it comes along, instead of lying in the half-open cell (physics lab, Wave 15C).
+  const settle = 700 - (Date.now() - cutAt)
+  if (settle > 0) await S.wait(settle)
   route.pickup(trip)
   Object.assign(a, { views: [...views], ores: [...ores], pickup: trip.cargo })
   G.dayCount('tunnels', 1)
