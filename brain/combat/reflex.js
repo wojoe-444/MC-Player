@@ -507,6 +507,9 @@ function create(bot, overrides = {}, hooks = {}) {
       beh = 'melee'
       if (sword()) holdSlot(sword())
       const inReach = target.reach <= P.reach
+      // no line of sight to the mob (a wall between us): doAttack refuses the swing, so strafing has nothing to dodge. Strafing with a wall between
+      // us moved the bot left and right between the walls of its cell and nothing else (work order flag-oscillating: 0.4-block pacing)
+      const inSight = threatMod.visible(bot, { x: pos.x, y: pos.y + 1.62, z: pos.z }, e, true)
       const wantShieldUp = (P.guardMelee && !!(incoming || drawnAt || skelGuard) && !ready) || (P.shieldMelee && hp <= P.shieldMeleeHealth && sinceSwing < P.attackTicks - P.shieldDropTicks && !ready) || (P.creeperPreShield && target.kind === 'creeper' && P.shieldCreeper && target.d < 4.2 && !ready)
       if (shielding && (ready || !wantShieldUp)) shield(false)
       else if (!shielding && wantShieldUp && !ready) shield(true)
@@ -523,7 +526,7 @@ function create(bot, overrides = {}, hooks = {}) {
       // spacing: back off briefly after a swing, strafe otherwise
       if (tickN - lastSwing < P.backAfterHit && target.reach < 2.2) c.back = true
       else if (target.reach > P.reach - 0.3 && !shielding) { c.forward = true; c.sprint = !shielding }
-      if (P.strafe) { if (strafeDir > 0) c.right = true; else c.left = true }
+      if (P.strafe && inSight) { if (strafeDir > 0) c.right = true; else c.left = true }
       // kite: keep facing and hitting the target, but steer (back / strafe keys) away from the whole pack so mobs trail in a line instead of surrounding us
       if (P.kiteN && threats.filter(t => t.d < P.kiteRange && t.kind !== 'ranged').length >= P.kiteN && !shielding && (!P.openMin || openness() >= P.openMin)) {
         let rx = 0, rz = 0
