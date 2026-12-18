@@ -5,7 +5,10 @@
 //      chest/barrel within `radius` blocks, except the furnace stations' own fuel/input/output chests. Worn armor, tools, food, torches, ladders,
 //      planks/logs/wood/sticks, ingots, buckets, reserved.json amounts and the seeds/food stack the farm needs stay on the bot. Smeltables the
 //      furnaces did not take (step 1 found no station in reach) are stashed too, above what the furnace rules keep (48 cobblestone ...).
-//      Every walk to a chest is a plain walk (escalate: false): a chest behind someone's wall is left alone, never dug to.
+//      Every walk to a chest is a plain walk (escalate: false): a chest behind someone's wall is left alone, never dug to. A chest with a block
+//      on its lid (it would not open) is not walked to; a base position where no chest stands any more is not walked to; a chest (or table)
+//      is opened only with its CENTRE within 4.5 of the eye and in view: after the walk, one short plain step closes the gap the navigator's
+//      nearest-face reach leaves (never onto lava, water or a drop), or it is skipped with a note.
 //   3. packs the bag when no chest freed enough (live LAN 62616, 2026-12-17: 36/36 slots, 1,900 blocks from home, bag-room freed nothing
 //      and every job stalled): partial stacks of one item are merged, then multi-slot stackables are crafted into their storage blocks
 //      (4 clay_ball -> clay in the bag's own 2x2 grid; 9 coal -> coal_block only at a crafting table already standing in reach or a plain
@@ -33,8 +36,18 @@ const KEEP = new RegExp([
 const ARMOR = /^(netherite|diamond|iron|chainmail|golden|leather|turtle)_(helmet|chestplate|leggings|boots)$/
 const SEEDS = /^(wheat_seeds|beetroot_seeds|melon_seeds|pumpkin_seeds|torchflower_seeds|pitcher_pod)$/
 const KEEP_COAL = 16, KEEP_SAPLINGS = 16, KEEP_SEEDS = 16, KEEP_WHEAT = 16, KEEP_FOOD = 64
+// the house chest of the first base (brain/routines and brain/treefarm name the same spot). A base position is only walked to while a chest or
+// barrel stands there (or its chunk is not loaded yet): a moved chest, or a new world where that spot is open ground, is never a walk.
 const HOUSE = [-1064, 160, 2326]
 const WARN_MS = 10 * 60000
+// Fair reach for an open: the eye within 4.5 of the block's CENTRE (Walter's rule 1, as every lab checks it). The navigator's "in reach" is
+// 4.2-4.5 to the block's NEAREST face, which can leave the eye 4.6-5.1 from the centre (live-like lab, Wave 20D: both base chests 4.75 away).
+const REACH = 4.5
+const CONTAINER = /^(chest|trapped_chest|barrel)$/
+// vanilla ChestBlock.getConnectedDirection: the other half of a 'left' chest is clockwise of its facing, of a 'right' one counter-clockwise
+const CLOCKWISE = { north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1] }
+// a cell the feet may step into on a short reach step: nothing that burns, drowns, slows or cuts
+const HAZARD = /^(lava|water|fire|soul_fire|magma_block|campfire|soul_campfire|cactus|sweet_berry_bush|powder_snow|wither_rose|cobweb|pointed_dripstone)$/
 
 // Storage-block compactions. size 2 = the bag's own 2x2 grid (no table), size 3 = a crafting table. All results are 1 block per craft.
 const COMPACT = [
@@ -239,8 +252,78 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
   const signature = () => bot.inventory.items().map(i => `${i.name}:${i.count}`).sort().join(',')
   const isAbort = (e) => !!e && e.name === 'AbortError'
   const withTimeout = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} timed out`)), ms) })]).finally(() => clearTimeout(t)) }
-  // an open that answers after we gave up must not leave a window open (every later click would go to it)
-  const openWithin = (p, ms, what) => withTimeout(p, ms, what).catch(e => { p.then(w => { try { if (w && typeof w.close === 'function') w.close(); else if (w) bot.closeWindow(w) } catch {} }, () => {}); throw e })
+  // mineflayer's openBlock waits for the NEXT 'windowOpen' (20 s): an open the server never answered (a cat on the chest, lag) still listens
+  // after we gave up at `ms` and takes whatever window opens next, the next chest's or the table's. A window that opens while one of our
+  // opens waits is claimed synchronously inside the emit (before any promise callback runs), so the given-up open never closes it. Only a
+  // window that is nobody's (the server answering late), during a run of ours, is closed: every later click would go to it.
+  const claimed = new WeakSet()
+  let running = 0
+  const on = (ev, fn) => { if (typeof bot.on === 'function') bot.on(ev, fn) }
+  const off = (ev, fn) => { if (typeof bot.removeListener === 'function') bot.removeListener(ev, fn) }
+  async function openWithin(open, ms, what) {
+    const claim = (w) => { if (w && typeof w === 'object') claimed.add(w) }
+    on('windowOpen', claim)
+    const p = Promise.resolve().then(open)
+    try { return await withTimeout(p, ms, what) } catch (e) {
+      p.then(w => { if (w && running > 0 && !claimed.has(w) && (bot.currentWindow == null || bot.currentWindow === w)) { try { if (typeof w.close === 'function') w.close(); else bot.closeWindow(w) } catch {} } }, () => {})
+      throw e
+    } finally { off('windowOpen', claim) }
+  }
+
+  // ---------------------------------------------------------------- reach, lids ----------------------------------------------------------------
+  const eye = () => bot.entity.position.offset(0, 1.62, 0)
+  const centreOf = (p) => new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)
+  const reachOf = (p) => eye().distanceTo(centreOf(p))
+  const blockAt = (p) => { try { return bot.blockAt(p) } catch { return null } }
+  const opaqueFull = (b) => !!b && b.boundingBox === 'block' && !b.transparent && Array.isArray(b.shapes) && b.shapes.length === 1 && b.shapes[0].join() === '0,0,0,1,1,1'
+  // vanilla ChestBlock.isChestBlockedAt: a chest (either half of a double chest) under an opaque full block does not open; a barrel does
+  function lidBlocked(pos) {
+    const b = blockAt(pos)
+    if (!b || !/(^|_)chest$/.test(b.name)) return false
+    const cells = [pos]
+    let pr = {}
+    try { pr = typeof b.getProperties === 'function' ? b.getProperties() : {} } catch {}
+    if (pr.type && pr.type !== 'single' && CLOCKWISE[pr.facing]) { const [dx, dz] = CLOCKWISE[pr.facing], s = pr.type === 'left' ? 1 : -1; cells.push(pos.offset(s * dx, 0, s * dz)) }
+    return cells.some(p => opaqueFull(blockAt(p.offset(0, 1, 0))))
+  }
+  // a cell the body may touch on a reach step: a solid block (a wall, the target: the body only bumps into it) or an open cell over solid,
+  // safe floor (no drop, no lava/water/fire/cactus...) with nothing harmful at the feet or head
+  const safeCell = (x, y, z) => {
+    const feet = blockAt(new Vec3(x, y, z)), head = blockAt(new Vec3(x, y + 1, z)), floor = blockAt(new Vec3(x, y - 1, z))
+    if (!feet || !head || HAZARD.test(feet.name) || HAZARD.test(head.name)) return false
+    if (feet.boundingBox === 'block') return true
+    return !!floor && floor.boundingBox === 'block' && !HAZARD.test(floor.name)
+  }
+  const tick = () => new Promise(resolve => { let t; const done = () => { clearTimeout(t); off('physicsTick', done); resolve() }; t = setTimeout(done, 100); on('physicsTick', done) })
+  // The navigator stops where the block's nearest face is in reach; an open needs its centre in reach. Walk the last bit like a player does:
+  // looking level at the block, plain forward (no sprint, no jump), only onto safe level floor, at most 1.5 blocks, never into the block.
+  // -> true when the eye ends within REACH of the centre.
+  async function stepIntoReach(ctx, pos) {
+    if (reachOf(pos) <= REACH) return true
+    if (!bot.entity.onGround || typeof bot.setControlState !== 'function' || typeof bot.lookAt !== 'function') return false
+    const c = centreOf(pos), start = bot.entity.position.clone(), y = Math.floor(start.y + 0.01)
+    let last = start, still = 0
+    try {
+      for (let i = 0; i < 40; i++) {
+        if (ctx && ctx.aborted) break
+        const me = bot.entity.position
+        const dx = c.x - me.x, dz = c.z - me.z, h = Math.hypot(dx, dz)
+        if (reachOf(pos) <= REACH - 0.15 || h < 1.0 || me.distanceTo(start) > 1.5) break
+        // every cell the 0.6-wide body would touch 0.5 ahead must be safe level floor (a block, the target itself, lava, a drop: stop)
+        const ax = me.x + dx / h * 0.5, az = me.z + dz / h * 0.5
+        let safe = true
+        for (const x of new Set([Math.floor(ax - 0.31), Math.floor(ax + 0.31)])) for (const z of new Set([Math.floor(az - 0.31), Math.floor(az + 0.31)])) if (!safeCell(x, y, z)) safe = false
+        if (!safe) break
+        await bot.lookAt(new Vec3(c.x, me.y + 1.62, c.z), true)
+        bot.setControlState('forward', true)
+        await tick()
+        if (bot.entity.position.distanceTo(last) < 0.01) { if (++still >= 4) break } else still = 0
+        last = bot.entity.position.clone()
+      }
+    } finally { try { bot.setControlState('forward', false) } catch {} }
+    for (let i = 0; i < 4; i++) await tick()                     // come to rest
+    return reachOf(pos) <= REACH
+  }
 
   function candidates() {
     const seen = new Set(), out = []
@@ -250,9 +333,11 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (seen.has(k3([p.x + dx, p.y, p.z + dz]))) { seen.add(k); return }
       seen.add(k); out.push(p)
     }
+    // a base position counts while a container stands there (or its chunk is not loaded): no walk to an empty spot, a moved chest, an old world
+    const baseOk = (p) => { const b = blockAt(p); return !b || CONTAINER.test(b.name) }
     // the base chests only when the bot is at (or near) the base: never a walk across the map for a stash (live: 1,900 blocks away)
-    for (const p of mining) if (dist(p) <= baseChestRange) add(p)
-    if (housePos && dist(housePos) <= baseChestRange) add(housePos)
+    for (const p of mining) if (dist(p) <= baseChestRange && baseOk(p)) add(p)
+    if (housePos && dist(housePos) <= baseChestRange && baseOk(housePos)) add(housePos)
     try {
       const ids = ['chest', 'barrel', 'trapped_chest'].map(n => bot.registry.blocksByName[n] && bot.registry.blocksByName[n].id).filter(Boolean)
       for (const p of bot.findBlocks({ matching: ids, maxDistance: radius, count: 60 })) add(p)
@@ -260,9 +345,9 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
     return out.sort((a, b) => dist(a) - dist(b)).slice(0, maxChests + 4)
   }
 
-  async function storeSpare(ctx, report = {}) {
+  async function storeSpare(ctx, report = { notes: [] }) {
     const moved = {}
-    let visited = 0
+    let visited = 0, lids = 0, far = 0
     const cands = candidates()
     report.inRange = cands.length
     for (const pos of cands) {
@@ -270,17 +355,26 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
       const todo = plan(bot.inventory.items(), { overflow: true, reserved })
       if (!todo.length) break
       ctx && ctx.checkpoint()
+      // a chest under an opaque block (Walter's, on its lid) does not open: no walk, no open that the server refuses and that hangs
+      if (lidBlocked(pos)) { lids++; continue }
       // a plain walk: a chest the planner cannot reach on foot (walled in, up a cliff) is skipped, never dug or pillared to
       try { if (!(await api.gotoNear({ pos, ctx, label: 'a base chest', ms: 60000, escalate: false }))) continue } catch (e) { if (isAbort(e)) throw e; continue }
       const blk = bot.blockAt(pos)
       if (!blk || !/chest|barrel/.test(blk.name)) continue
       if (api.ensureLineOfSight && !(await api.ensureLineOfSight({ ctx, target: blk, label: 'the chest' }))) continue
+      // in view; now its centre in reach too (one short plain step), or no open at all
+      if (!(await stepIntoReach(ctx, pos))) { ctx && ctx.checkpoint(); far++; continue }
+      ctx && ctx.checkpoint()
+      if (api.ensureLineOfSight && !(await api.ensureLineOfSight({ ctx, target: blk, label: 'the chest' }))) continue
+      if (reachOf(pos) > REACH) { far++; continue }
       visited++
-      report.opened = visited
       let win, misses = 0
       try {
-        win = await openWithin(bot.openContainer(blk), 10000, 'opening the chest')
+        win = await openWithin(() => bot.openContainer(blk), 10000, 'opening the chest')
+        report.opened = (report.opened || 0) + 1
         for (const t of todo) {
+          // a preemption is answered between two deposits, not after all of them (the finally closes the window)
+          ctx && ctx.checkpoint()
           if (free() >= targetFree || misses >= 3) break
           const before = have(t.name)
           try { await win.deposit(itemId(t.name), null, t.count) } catch (e) { log(`bag-room: deposit ${t.name}: ${e.message}`) }
@@ -291,6 +385,8 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
         }
       } catch (e) { if (isAbort(e)) throw e; log('bag-room: ' + e.message) } finally { try { win && win.close() } catch {} }
     }
+    if (lids) report.notes.push(`${lids} chest${lids === 1 ? '' : 's'} with a block on the lid`)
+    if (far) report.notes.push(`${far} chest${far === 1 ? '' : 's'} in view but out of reach`)
     return moved
   }
 
@@ -418,7 +514,7 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
     return { made }
   }
 
-  async function findTable(ctx) {
+  async function findTable(ctx, report = { notes: [] }) {
     const id = bot.registry.blocksByName.crafting_table && bot.registry.blocksByName.crafting_table.id
     if (id == null) return null
     let found = []
@@ -430,6 +526,11 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
       const blk = bot.blockAt(pos)
       if (!blk || blk.name !== 'crafting_table') continue
       if (api.ensureLineOfSight && !(await api.ensureLineOfSight({ ctx, target: blk, label: 'the crafting table' }))) continue
+      // in view; its centre in reach too (one short plain step), or the next table
+      const near = await stepIntoReach(ctx, pos)
+      ctx && ctx.checkpoint()
+      if (near && api.ensureLineOfSight && !(await api.ensureLineOfSight({ ctx, target: blk, label: 'the crafting table' }))) continue
+      if (!near || reachOf(pos) > REACH) { report.notes.push(`the crafting table at ${pos.x} ${pos.y} ${pos.z} is in view but out of reach`); continue }
       return blk
     }
     return null
@@ -468,11 +569,11 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
     if (free() >= minFree) return
     const tablePlan = planCompactions(items(), { reserved, free: free(), stackSize, table: true, merge: false }).steps.filter(s => s.size === 3 || forTable.includes(s.input))
     if (!tablePlan.length) return
-    const table = await findTable(ctx)
+    const table = await findTable(ctx, report)
     if (!table) { report.notes.push('no crafting table in reach'); return }
     let win
     try {
-      win = await openWithin(bot.openBlock(table), 10000, 'opening the crafting table')
+      win = await openWithin(() => bot.openBlock(table), 10000, 'opening the crafting table')
       if (!win || !/crafting/.test(String(win.type))) throw new Error('not a crafting window: ' + (win && win.type))
       report.table = 1
       for (const step of tablePlan) {
@@ -501,6 +602,7 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
     const before = free()
     log(`bag-room: ${before} free slots (${task && task.name}); making room`)
     const result = { smelt: {}, stored: {}, compacted: {}, merged: {}, inRange: 0, opened: 0, compactable: 0, notes: [] }
+    running++
     try {
       if (api.depositSmeltables) { const r = await api.depositSmeltables({ ctx, force: true, quiet: true }); result.smelt = (r && r.moved) || {} }
       if (free() < minFree) result.stored = await storeSpare(ctx, result)
@@ -508,7 +610,7 @@ function install({ bot, api, say, log = () => {}, now = Date.now, minFree = 6, t
     } catch (e) {
       if (isAbort(e)) { log(`bag-room: interrupted (${e.reason || e.message}) with ${free()} free (${free() - before} freed)`); throw e }
       log('bag-room failed: ' + e.message)
-    }
+    } finally { running-- }
     const gained = free() - before
     const packed = Object.entries(result.compacted).map(([n, b]) => { const R = COMPACT.find(c => c.input === n); return `${b * R.k} ${n} -> ${b * R.r} ${R.output}` })
     const merges = Object.keys(result.merged)
