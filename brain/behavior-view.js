@@ -1,10 +1,13 @@
 // behavior-view.js: writes a mineflayer-statemachine graph + active state to brain/state/behavior-tree.json for the dashboard.
-// Read-only export. Atomic (tmp + rename). Never throws into the bot loop. (From the plugin-evaluation thread; the library loads from vendor/.)
+// Read-only export. Atomic (tmp + rename). Never throws into the bot loop. (From the plugin-evaluation thread.)
 // usage:  const bsm = new BotStateMachine(bot, root);  const view = attachBehaviorView(bsm, '<stateDir>/behavior-tree.json')
+// Works with the stock library and with brain/behavior/statemachine.js alike: a nested machine is recognised by shape (states and
+// transitions arrays), not by instanceof, so this file loads no state machine package (the stock barrel is 367 modules) and keeps
+// working when brain/behavior reloads with a fresh class while this sibling stays cached.
 const fs = require('fs')
 const path = require('path')
 const { randomUUID } = require('crypto')
-const { NestedStateMachine } = require(path.join(__dirname, '..', 'vendor', 'node_modules', 'mineflayer-statemachine'))
+const isNested = (s) => s != null && Array.isArray(s.states) && Array.isArray(s.transitions)
 
 // This sibling of behavior/ stays cached across module reloads. Serialize even
 // a rename already submitted by a stopped view before publishing its successor.
@@ -56,7 +59,7 @@ function attachBehaviorView(bsm, file, opts = {}) {
       if (parentId) node.parent = parentId
       if (s === machine.enter) node.entry = true
       nodes.push(node)
-      if (s instanceof NestedStateMachine) walk(s, id)
+      if (isNested(s)) walk(s, id)
     }
     for (const t of machine.transitions) {
       const tr = { from: idOf(t.parentState, parentId), to: idOf(t.childState, parentId) }
@@ -69,7 +72,7 @@ function attachBehaviorView(bsm, file, opts = {}) {
   function activePath() {
     const out = []
     let m = bsm.rootStateMachine
-    while (m && m.activeState) { out.push(ids.get(m.activeState)); m = m.activeState instanceof NestedStateMachine ? m.activeState : null }
+    while (m && m.activeState) { out.push(ids.get(m.activeState)); m = isNested(m.activeState) ? m.activeState : null }
     return out
   }
   let prevLeaf = null
