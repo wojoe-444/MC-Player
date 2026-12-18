@@ -251,6 +251,8 @@ function create(bot, overrides = {}, hooks = {}) {
           if (m && Date.now() - (bot._combatYieldLogAt || 0) > 10000) { bot._combatYieldLogAt = Date.now(); ev('yield', { body: bodyBy, mob: m.name, d: +m.position.distanceTo(me2).toFixed(1) }) } } catch {}
         // the flight from a melee mob holds the body: the melee-in-reach flag (entomb, placing and the fight checks read it) still says whether one is in reach
         if (bodyBy === 'safety') { try { const live = P.assess(bot, tracks, P).threats.filter(t => t.canHurt); bot._meleeClose = live.some(t => t.kind === 'melee' && t.d < 3.5); bot._meleeCloseAt = Date.now() } catch {} }
+        // a shield raised for a skeleton's arrows walks at 20 % speed (test/combat-reflex.physics.test.js): the body goes to the other holder, so the shield comes down with it
+        if (shielding) shield(false)
         return } }
     if (hp0 === null) hp0 = bot.health
     tickN++; stats.ticks++
