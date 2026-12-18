@@ -103,8 +103,47 @@ waterlogged/appearing-lava, hall and tampered config, non-natural blocks, gravit
 (nearest first, full chest, unreachable, nothing possible, junk-only), lava bucket in hand, hostile/low health, pickaxe crafting, preempt and stop/resume
 with no cell dug twice, never-auto-start, phrases, and loading through the real `brain/index.js` chat router.
 
+## Real-physics lab (2026-12-17)
+
+`node --test test/excavation-build.physics.test.js` runs this module (and `brain/build`) on the **real** mineflayer-pathfinder and prismarine-physics
+(`tools/ladderlab/world.js` over `test/nav.helpers.js`): offline, virtual time, loaded through `register(api)`, started by the chat command, run as the
+scheduler task, with the navigator at its production default `escalate: true` (a walk the plain planner cannot solve digs, bridges or pillars unless the
+caller passes `escalate: false`). The lab enforces 4.5 reach (eye to the nearest point of the block), a line of sight to every dug block and every clicked
+face, vanilla dig times (5x slower airborne), drops as falling item entities, and `playedFairly()`: no dig or place it did not ask for, every walk of the
+module with `escalate: false`, no physics step over 0.35 blocks.
+
+| scenario | what it shows | measured |
+|---|---|---|
+| E1 | 6x6 room, floor y64, digs y66-73 (base, ceiling, high band from a 4 block pillar): 0 blocks left, nothing outside the box touched, right tool, feet on the ground | 4312 ticks, 288 room digs, 16 pillar blocks placed and dug, 304 pickups, 0 items left, max step 0.28 |
+| E2 | Walter walls the corridor with cobblestone: nothing dug or placed, the wall stands, "not finished" | 115 ticks, 16 refused walks, 0 digs |
+| E3 | lava next to 2 cells, Walter's stone bricks / chest / plank in the room: those 5 untouched, the rest dug, the finished line names the skips and the drops left on his blocks | 4572 ticks, 5 drops on ledges reported, not chased (the mutant without the filter: 47 failed walks) |
+| E4 | "pause excavation" on a 3 block pillar: only the pillar comes down, then "resume" finishes with no cell dug twice | 732 + 4451 ticks |
+| E4b | restart with the pillar on disk and the bot on top: the 3 recorded blocks come down first, then the room is finished | 3778 ticks |
+
+Bugs found there and fixed (each has a mutation check in that file: the fix reverted, a test fails):
+
+1. **Walks could dig** (`move.js`): `goto`/`near` used `tryGoto` without options, so on a real navigator they escalated. E2's mutant tunnels through
+   the rock beside Walter's wall to reach a section. Every walk of this module now passes `escalate: false` (rule 3: digging only inside the agreed job).
+2. **Drops chased while still falling** (`engine.js collectDrops`): a drop spawns in the dug cell and falls; a walk to where it hangs is a goal no walk
+   reaches (8 failed path searches per section; with an escalating walk a pillar went up after it). It now waits for an airborne drop to land; one that
+   does not move while waited for (held in the air) is not chased again in that job.
+3. **Drops on Walter's blocks chased for ever**: a drop resting on a block the job leaves standing, high above the floor, is out of every walk's and the
+   pickup box's reach. It is not chased; the finished line says how many and where (`N drop(s) lie on blocks I left standing ...`).
+4. **Skipped tally named blocks that were dug**: a block skipped as not in view / out of reach / dig error and dug later by a sweep stayed in
+   `Skipped:`. `unskip()` takes it off when it is dug.
+5. **Leftover pillar removed after the scan**: after a restart the pillar from disk was taken down after the first scan, so that column was out of the
+   plan for the first pass (blocks above and behind it skipped as not in view). It now comes down before the scan.
+
+Synthetic suite: `test/excavation.helpers.js` now puts a walk's end on the block top (`settleAfterGoto`): a walk to a drop lying at y+0.25 used to leave
+the mock bot 0.25 above the floor, which real physics cannot do (the "bot back on the floor" assertion only held before because the last walk of the job
+went to a drop hanging in the air, which fix 2 no longer chases).
+
 ## First live run: what the mock cannot prove
 
 Not run against the real server (Walter said no restarts / no digging). Watch on the first go: item entity name (`item`), `bot.canDigBlock`/`bot.stopDigging`
 on this mineflayer, double-chest `inventoryStart` for the capacity check, and whether the S1 input chest (-1043,132,2273) is reachable (the old scan timed out
 on it; the dump just skips it for 10 min if so). Say `excavation plan` first: it only reads.
+
+Still unproven after the real-physics lab: mobs, hunger, fall damage, lava or water flow, gravel physics, item merging and despawn, tool wear, chunk loading,
+server-side desync and placement latency. The lab does not exercise `near()` (the work-site chest, the cobble dump, `los.ensure`), `worksite.js`, `dump.js` or
+`api.depositSmeltables`: their walks get the same `escalate: false`, but no physics test drives them. Drops are modelled as falling straight down at 0.4 a tick.

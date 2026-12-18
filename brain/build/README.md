@@ -84,10 +84,42 @@ and waits for "resume building". Blocks above reach that cannot be seen are repo
 * Interior cells below base level also get the foundation; the centre column may not be lower than base level (sites on a plain slope are rejected, hilltops are fine).
 * "Clear ray" is `api.canSee(refBlock)` as specified. The outer deck ring is placed against the outward face of the inner ring from the middle: the block is seen (from above), the face
   clicked points away from the bot. A strict "face visible" rule would make the octagon impossible from a pillar in the middle.
-* Coming down from 10 blocks takes about 10 x (dig + 120 ms); the scheduler detaches a task that ignores an abort for 15 s, so keep a stone pickaxe or better in the bag.
+* Coming down from 10 blocks takes about 10 x (dig + 120 ms); the scheduler detaches a task that ignores an abort for 15 s, so keep a stone pickaxe or better in the bag. The lab measured 10 blocks in about 0.75 s each with a stone pickaxe once every dig waits for the landing (mid-fall: about 3.4 s each).
 * `findSite` returns the site or `null`; the reason lives in `survey()` (`{site, reason, counts, scanned}`).
 
 ## Tests
 
 `node --test test/build.*.test.js` (blueprint, survey, engine, safety/scheduler, module). `test/build.helpers.js` is the offline world (place, dig, jump, ladders, ray casting,
 breadth-first walker) on top of `test/mock-bot.js`.
+## Real-physics lab (2026-12-17)
+
+`node --test test/excavation-build.physics.test.js` (B1-B3b, next to the excavation scenarios) runs this module on the **real** mineflayer-pathfinder and
+prismarine-physics (`tools/ladderlab/world.js`): offline, virtual time, loaded through `register(api)`, started by "build tower", run as the scheduler task,
+with the navigator at its production default `escalate: true`. It enforces 4.5 reach from the eye to the clicked face, a clear ray to that face, vanilla
+dig times (5x slower airborne), ladder and door rules, and `playedFairly()` (nothing dug or placed that was not asked for, every walk `escalate: false`, no
+physics step over 0.35 blocks).
+
+| scenario | what it shows | measured |
+|---|---|---|
+| B1 | "build tower" on a flat meadow: survey, every piece of the blueprint, the pillar down again, the door from outside | 829 ticks, 221 pieces, 10 pillar blocks placed and dug, max step 0.281 |
+| B2 | the site inside Walter's walled yard: nothing dug, placed or climbed; after the retries the task parks and says it cannot walk there | 21 ticks, 4 runs ending in park |
+| B3 | "pause building" 6 blocks up: only the pillar comes down, every placed piece stays, "resume building" finishes | 273 + 793 ticks |
+| B3b | restart with 5 pillar cells on disk and the bot on top, plus a tampered record naming Walter's cobblestone: only real pillar cells come down, then it finishes | 896 ticks |
+
+Bugs found there and fixed (each has a mutation check: the fix reverted, a test fails):
+
+1. **Walks could dig and build** (`engine.js goto`, `standDown`): `tryGoto` without options escalates on the real navigator; B2's mutant digs or builds its
+   way into Walter's yard. Every walk now passes `escalate: false`.
+2. **No limit on walking to an unreachable site** (`toCentre`): it retried for ever without a word. After `limits.surveyRetries` tries it parks with
+   `Tower: I cannot walk to the site at x, y, z (...). I will not dig or build my way in.`
+3. **Pillar dug down mid-fall** (`pillar.js dismantle`): after the block under the feet goes, the bot falls for a moment; the next dig started in the air
+   (75 ticks instead of 15 per block, about 34 s from 10 blocks, past the scheduler's 15 s abort detach). It now waits to land before each dig.
+4. **Stand judged while still falling** (`moveTo`): the position check ran before the bot had landed, missed the fill-floor stand and cost a placement pass.
+   It now waits (up to 1 s) for the feet to touch the ground.
+5. **Centre fills clicked a hidden face** (`blueprint.js`): the deck and floor centre fills were placed against the east face of the plank under the bot's
+   own feet, a face no ray from the eye reaches. They now use the west face of the block east of the cell.
+
+What the lab still allows, on purpose: the 20 outer deck pieces placed against the outward face of the inner ring (see "Deviations"). The lab pins this to
+exactly those 20; Walter decides whether that is fair play. Still unproven: mobs, hunger, fall damage, server-side placement latency and desync, chunk
+loading, tool wear, and the furnishing step on a live server (bed, chest, crafting table). The `standDown` walk is not exercised by a lab scenario.
+
