@@ -9,6 +9,7 @@ const blank = () => ({
   plot: null,                 // { id, zone: { x0, x1, z0, z1, y }, water: [x, y, z], chest: [x, y, z] | null, createdAt }
   active: [],                 // "x,z" of the cells in production (planted at least once)
   pending: [],                // "x,z" harvested and not yet replanted
+  harvesting: null,           // { k, bag } a harvest dug and its drop not counted yet (a stop in between is settled by the next run)
   target: 0,                  // cells the plot should have now
   harvestsAtSize: 0,          // carrots plants harvested since the last expansion (cycles = harvestsAtSize / active)
   expansions: 0,

@@ -4,7 +4,7 @@
 
 // One crop on purpose (CIV-11 #727): carrots are eaten raw (no furnace, no crafting) and the harvested item is the seed, so one item is both the
 // food and the planting input. Fully grown at age 7.
-const CROP = Object.freeze({ block: 'carrots', item: 'carrot', maxAge: 7 })
+const CROP = Object.freeze({ block: 'carrots', item: 'carrot', maxAge: 7, maxDrop: 4 })   // maxDrop: a ripe plant drops 1 + up to 3 (no Fortune)
 const OTHER_CROPS = /^(wheat|potatoes|beetroots|melon_stem|pumpkin_stem|attached_melon_stem|attached_pumpkin_stem|torchflower_crop|pitcher_crop|sweet_berry_bush)$/
 const TILLABLE = new Set(['dirt', 'grass_block', 'dirt_path'])   // a hoe turns these into farmland in one use (coarse and rooted dirt are left alone)
 const AIRISH = /^(air|cave_air|void_air)$/
