@@ -121,7 +121,11 @@ function prerequisites(io, cfg) {
     if (!b) return `the collection chest at ${key(p)} is not loaded`
     if (!/(^|_)(chest|barrel)$/.test(b.name)) return `expected the farm's chest at ${key(p)}, found ${b.name}`
   }
-  const fed = cfg.collectors.some(p => { const h = io.blockAt([p[0], p[1] + 1, p[2]]); return h && h.name === 'hopper' })
+  // a double chest is one inventory: a hopper on either half feeds it, also on the half Walter did not name (io.otherHalf, when the io knows;
+  // physics lab, mobdrops 1b: "mob drops collector" on the left half, the farm's hopper on the right one, refused as "not a farm's collector")
+  const cells = [...cfg.collectors]
+  for (const p of cfg.collectors) { const o = io.otherHalf ? io.otherHalf(p) : null; if (o && !cells.some(q => key(q) === key(o))) cells.push(o) }
+  const fed = cells.some(p => { const h = io.blockAt([p[0], p[1] + 1, p[2]]); return h && h.name === 'hopper' })
   if (!fed) return 'no hopper on top of the collection chest: this is not a farm\'s collector'
   return null
 }
@@ -198,12 +202,14 @@ async function deposit(io, cfg, st, cyc, save) {
     if (!byChest.has(key(pos))) byChest.set(key(pos), { pos, kinds: [] })
     byChest.get(key(pos)).kinds.push(kind)
   }
-  let full = null
+  // one sorting chest out of reach does not keep the other kinds from theirs: every chest in reach is filled, then the first failure is the
+  // stop (physics lab, mobdrops 3: a player's wall round the bone chest left the gunpowder in the bag although its own chest was in reach)
+  let full = null, fail = null
   for (const { pos, kinds } of byChest.values()) {
     io.checkpoint()
-    if (!(await io.goto(pos))) return { status: 'unreachable', why: `cannot reach the output chest at ${key(pos)}` }
+    if (!(await io.goto(pos))) { fail = fail || { status: 'unreachable', why: `cannot reach the output chest at ${key(pos)}` }; continue }
     const before = await io.readChest(pos)
-    if (!before || before.error) return { status: 'unreachable', why: `output chest ${key(pos)}: ${before ? before.error : 'no read'}` }
+    if (!before || before.error) { fail = fail || { status: 'unreachable', why: `output chest ${key(pos)}: ${before ? before.error : 'no read'}` }; continue }
     const moved = {}
     let after
     try {
@@ -224,7 +230,7 @@ async function deposit(io, cfg, st, cyc, save) {
         save()
       }
     }
-    if (!after || after.error) return { status: 'unreachable', why: `could not read the output chest at ${key(pos)} back` }
+    if (!after || after.error) { fail = fail || { status: 'unreachable', why: `could not read the output chest at ${key(pos)} back` }; continue }
     for (const [kind, m] of Object.entries(moved)) {
       const gained = Math.max(0, tally(after, kind) - tally(before, kind))
       const stored = Math.min(m, gained)
@@ -239,7 +245,7 @@ async function deposit(io, cfg, st, cyc, save) {
     }
     save()
   }
-  return full
+  return fail || full
 }
 
 // three separate lists (docs/civ/DOCTRINE.md rule 4). Inside "measured" the old stock, new deliveries and what cannot be attributed stay apart.
