@@ -141,8 +141,17 @@ function route(G, S, LD, home) {
         S.count(log) === logs && S.fuelPlan(1)?.name === log && log
       // Use only an existing visible table. If this turn fails, let the
       // ordinary smelt run after cooldown instead of retrying the craft.
+      // Only a log the nearby craft can turn into four planks: it reads the bot's recipe list, which in 1.21.6 makes planks from the
+      // plain log alone. A stripped_oak_log fuel asked for stripped_oak_planks (no such item), the craft was refused and the whole
+      // delivery turn failed (Wave 10C, live LAN 62616); such a wood now burns as it is, 1.5 items each, in this same turn.
+      const plankRecipe = (at) => {
+        const id = S.bot.registry?.itemsByName?.[planks]?.id
+        if (id == null || typeof S.bot.recipesFor !== 'function') return false
+        return S.bot.recipesFor(id, null, 1, at).some(r => r.result.count === 4 &&
+          r.delta.some(d => d.count === -1 && S.bot.registry.items[d.id]?.name === log))
+      }
       const table = S.tableNear(4)
-      if (table && S.canSee(table) && fuelLogOnce()) {
+      if (table && S.canSee(table) && plankRecipe(table) && fuelLogOnce()) {
         const made = await S.craft(planks, 4, { nearbyOnce: fuelLogOnce })
         if (!ready() || !made || S.count(log) !== logs - 1 || S.count(planks) !== 4) return false
         batch = Math.min(batch, capacity())

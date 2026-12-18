@@ -538,9 +538,16 @@ module.exports = function plan(G, S, M, api, log) {
         // grove trees first (planted for this), then other trunks; a trunk it could not reach is skipped for 30 min instead of retried forever
         st.badTrees = (st.badTrees || []).filter(b => Date.now() - b[3] < 30 * 60000)
         const bad = (p) => st.badTrees.some(b => Math.abs(b[0] - p.x) <= 2 && Math.abs(b[2] - p.z) <= 2)
-        const groveLogs = (st.grove || []).map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); return b && /_log$/.test(b.name) })
-        const remembered = (st.treeSeen || []).map(q => v(q[0], q[1], q[2])).filter(p => { const blk = S.block(p); return !blk || /_log$/.test(blk.name) })   // unloaded = maybe still there
-        const trees = groveLogs.concat(findBlocks({ matching: ids(/_log$/), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).filter(p => !bad(p))
+        // LOG_RE, the chopper's own list: on Walter's Earth map the trunks are oak_wood, stripped_spruce_wood ... (99 of 206 live wood
+        // pickups, LAN 62616), and a /_log$/ scan here found none of them, so the run walked to no tree the chopper would have cut
+        const groveLogs = (st.grove || []).map(q => v(q[0], q[1], q[2])).filter(p => { const b = S.block(p); return b && LOG_RE.test(b.name) })
+        const remembered = (st.treeSeen || []).map(q => v(q[0], q[1], q[2])).filter(p => { const blk = S.block(p); return !blk || LOG_RE.test(blk.name) })   // unloaded = maybe still there
+        // One candidate per trunk, at its lowest log. The scan lists the logs nearest to home first, so from a hill the first log of a valley
+        // tree was its top: a walk to within 3 of a log 5 up never arrives, and it ended beside the trunk as a partial walk or a timeout
+        // (live 62616: 18 goto partial, mostly from 3 left 1, and 12 timeouts in one wood-stock spell).
+        const baseOf = (p) => { let q = p; for (let i = 0; i < 40; i++) { const b = S.block(q.offset(0, -1, 0)); if (!b || !LOG_RE.test(b.name)) break; q = q.offset(0, -1, 0) } return q }
+        const seenBase = new Set(), trunk = (p) => { const q = baseOf(p), k = `${q.x},${q.y},${q.z}`; if (seenBase.has(k)) return null; seenBase.add(k); return q }
+        const trees = groveLogs.concat(findBlocks({ matching: ids(LOG_RE), maxDistance: 64, count: 60, point: h || bot.entity.position }).filter(p => S.inZone(p))).concat(remembered.sort((p, q) => S.dist(p) - S.dist(q))).map(trunk).filter(p => p && !bad(p))
         // up to four walks, and none to a trunk that an earlier walk in this run failed to reach: the logs of one trunk are the nearest to home
         // and sit next to each other in the list, so a plain slice walked to the same unreachable trunk three or four times (bad() was read before the loop)
         candidates = trees.length
@@ -554,10 +561,15 @@ module.exports = function plan(G, S, M, api, log) {
         for (const t of scout ? [scout] : trees) {
           if (tried >= 4 || homeNotReached) break
           if (bad(t) || (!scout && refused(t))) continue
+          const from = bot.entity.position.clone()
           const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
           tried++; if (r.ok) reached++; else walkEnds.push(r.err || r.why || 'no path')
           const before = got
-          if (r.ok) got += await S.chopTree(12, { compareWood, ms: 90000, escalate: false, onProtected })
+          // A walk that ended beside the trunk without meeting its goal (a trunk on a ledge, behind a hedge) still has the tree in reach: the
+          // chopper finds its own sightline. The live 'from 3 left 1' walks were banned with the bot standing next to the wood.
+          // (Only after the walk moved: from the same spot the first chop above already looked, and a second one only overwrote its why.)
+          const moved = bot.entity.position.distanceTo(from) > 1
+          if (r.ok || (moved && S.dist(t) <= 5)) got += await S.chopTree(12, { compareWood, ms: 90000, escalate: false, onProtected })
           if (got === before) st.badTrees.push([t.x, t.y, t.z, Date.now()])
           if (got) break
         }
@@ -2216,7 +2228,7 @@ module.exports = function plan(G, S, M, api, log) {
   // ---- supply trips (Walter: going 200-300 blocks by day for resources is normal): when nothing usable is remembered, walk out on land in a new
   // direction each time; trees and animals seen on the way are remembered by the sighting timers and the normal steps go and use them ----
   steps.push({ id: 'scout', budget: 240000, cool: 300000, need: () => daylightLeft() > 4000 && bot.health > 12 && S.foodPoints() >= 6 && !!home() &&
-      ((S.logs() + S.planks() < 4 && !(st.treeSeen || []).some(q => { const b = S.block(v(q[0], q[1], q[2])); return !b || /_log$/.test(b.name) })) ||
+      ((S.logs() + S.planks() < 4 && !(st.treeSeen || []).some(q => { const b = S.block(v(q[0], q[1], q[2])); return !b || LOG_RE.test(b.name) })) ||
        (S.foodPoints() + S.rawFood() * 2 < 8 && !(st.animalSeen || []).length)), run: async () => {
     const h = home(); st.scoutHeading = ((st.scoutHeading == null ? -1 : st.scoutHeading) + 3) % 8
     const a = st.scoutHeading * Math.PI / 4, dist = 90 + 40 * (st.scoutHeading % 3)
@@ -2252,7 +2264,8 @@ module.exports = function plan(G, S, M, api, log) {
   const treeTimer = setInterval(() => {
     try {
       if (!bot.entity || !S.skyVisible()) return
-      const ps = findBlocks({ matching: ids(/_log$/), maxDistance: 32, count: 40 }).filter(p => S.inZone(p) && (!st.home || p.y > st.home[1] - 15))
+      // LOG_RE: Earth-map trunks are *_wood blocks (a /_log$/ scan remembered none of them)
+      const ps = findBlocks({ matching: ids(LOG_RE), maxDistance: 32, count: 40 }).filter(p => S.inZone(p) && (!st.home || p.y > st.home[1] - 15))
       const cols = []; for (const p of ps) if (!cols.some(c => Math.abs(c[0] - p.x) < 3 && Math.abs(c[2] - p.z) < 3)) cols.push([p.x, p.y, p.z, Date.now()])
       if (cols.length) st.treeSeen = cols.concat((st.treeSeen || []).filter(o => !cols.some(c => Math.abs(c[0] - o[0]) < 3 && Math.abs(c[2] - o[2]) < 3))).slice(0, 60)
     } catch {}
