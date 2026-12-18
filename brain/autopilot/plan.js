@@ -42,6 +42,9 @@ module.exports = function plan(G, S, M, api, log) {
   const findBlock = (o) => FS.findBlock(bot, o)
   const furnaceNear = (r) => FS.furnaceNear(S, r)
   const knownTable = (r) => FS.knownTable(S, r)
+  // a table a walk could not reach is banned for 10 minutes (S.tableBanned); tool-kit neither counts nor walks to a remembered one that is banned
+  const tableBanned = (p) => typeof S.tableBanned === 'function' && S.tableBanned(p)
+  const rememberedTable = () => (st.tables || []).some(q => !tableBanned(v(q[0], q[1], q[2])))
 
   // ---------- shared sleep status (both bots run this code; the file sits in the code folder they share) ----------
   const SLEEP_FILE = require('path').join(__dirname, '..', '..', 'bots-sleep.json')
@@ -454,11 +457,11 @@ module.exports = function plan(G, S, M, api, log) {
     { id: 'tool-kit', budget: 240000, need: () => {
       // the run crafts a table first when the bag has none (four planks), then the pickaxe; a stone pickaxe with no table in the bag is made at a remembered or known table
       const kitUnits = S.logs() * 4 + S.planks(), kitTable = S.has('crafting_table') ? 0 : 4, kitSticks = S.count('stick') >= 2 ? 0 : 2, kitCobble = stoneBatches() > 0
-      const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && ((st.tables || []).length > 0 || !!knownTable(48)))
+      const kitStone = () => kitUnits >= kitSticks + kitTable || (kitUnits >= kitSticks && (rememberedTable() || !!knownTable(48)))
       // the iron kit (ironkit.js) counts a log as eight sticks and a plank as two, but its craft needs a table (four planks when none is in the bag,
       // remembered or known) and the sticks as planks: two planks make four sticks. Due only when the planks cover the table and those sticks.
       const kitIron = () => {
-        const kitTableWood = (S.has('crafting_table') || (st.tables || []).length > 0 || !!knownTable(48)) ? 0 : 4
+        const kitTableWood = (S.has('crafting_table') || rememberedTable() || !!knownTable(48)) ? 0 : 4
         const kitStickWood = (n) => 2 * Math.ceil(Math.max(0, n - S.count('stick')) / 4)
         return (IRONKIT.wantsPick(S) && kitUnits >= kitTableWood + kitStickWood(2)) || (IRONKIT.wantsLadders(S) && kitUnits >= kitTableWood + kitStickWood(7))
       }
@@ -466,10 +469,21 @@ module.exports = function plan(G, S, M, api, log) {
       const tbl = S.tableNear(4.5)
       if (tbl) { const p = tbl.position; st.tables = [[p.x, p.y, p.z]].concat((st.tables || []).filter(q => q[0] !== p.x || q[2] !== p.z)).slice(0, 6) }
       if (!tbl && !S.has('crafting_table')) {
-        const known = (st.tables || []).map(q => v(q[0], q[1], q[2])).filter(q => { const b = S.block(q); return (!b || b.name === 'crafting_table') && (bot.entity.position.y < 56 || !home() || q.y >= home().y - 8) }).sort((a, b) => S.dist(a) - S.dist(b))[0]   // the nearest one; from the surface, not a table down in the caves.sort((a, b) => S.dist(a) - S.dist(b))[0]
-        const target = known || (home() && findBlock({ matching: ids(/^crafting_table$/), maxDistance: 48, point: home() })?.position)
+        const known = (st.tables || []).map(q => v(q[0], q[1], q[2])).filter(q => { const b = S.block(q); return !tableBanned(q) && (!b || b.name === 'crafting_table') && (bot.entity.position.y < 56 || !home() || q.y >= home().y - 8) }).sort((a, b) => S.dist(a) - S.dist(b))[0]   // the nearest one; from the surface, not a table down in the caves
+        let target = known
+        if (!target && home()) {
+          const matching = ids(/^crafting_table$/), first = findBlock({ matching, maxDistance: 48, point: home() })?.position
+          target = first && tableBanned(first) ? findBlocks({ matching, maxDistance: 48, point: home(), count: 32 }).find(p => !tableBanned(p)) : first
+        }
         // one plain walk: an escalating go-to digs, bridges and pillars for minutes past this step's time box (the idle stall; #376 and #382 did the same for the wood steps)
-        if (target) { const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, escalate: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok) }
+        if (target) {
+          const r = await S.goto(new goals.GoalNear(target.x, target.y, target.z, 2), { dig: false, escalate: false, ms: 150000 }); note('tool-kit: walked to the table at ' + target + ' ' + r.ok)
+          // Live LAN 62616 (Wave 13D): this walk went to the same walled-off table at (979, 52, 2624) three times in ten minutes. A walk that
+          // fails, or ends with no table in reach and in view, bans that table for 10 minutes (the 't' key S.ensureTable bans with), so neither
+          // this step nor S.knownTable / FS.knownTable picks it again until the ban ends
+          const seen = S.tableNear(4.5), inView = !!seen && S.canSee(seen)
+          if (!inView || (!r.ok && !seen.position.equals(target))) { S.ban('t' + S.key(target), S.TABLE_BAN_MS); note('tool-kit: the table at ' + target + ' is out of reach or sight: skipped for 10 min') }
+        }
       }
       if (!S.has('crafting_table')) await S.craft('crafting_table', 1)
       // Craft takes an inventory total. Worn stone picks count toward that total but cannot fill a spare slot.

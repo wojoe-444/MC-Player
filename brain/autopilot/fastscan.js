@@ -490,10 +490,17 @@ function findBlock (bot, options) {
 }
 
 // Fast drop-in wrappers for S.furnaceNear(r) and S.knownTable(r) that preserve any mock/override on S.
+// Same answer as S.furnaceNear: the nearest furnace that S.furnaceBanned does not name (one a walk could not reach, banned for 10 minutes
+// by S.ensureFurnace). Only a banned nearest furnace costs the wider scan.
 function furnaceNear (S, r = 4.5) {
   const bot = S && S.bot
   if (bot && canFastScan(bot) && SKILLS.get(S)?.furnace === S.furnaceNear && SKILLS.get(S)?.ids === S.blockIds) {
-    return findBlock(bot, { matching: blockIds(bot, 'furnace'), maxDistance: r }) || null
+    const matching = blockIds(bot, 'furnace')
+    const first = findBlock(bot, { matching, maxDistance: r })
+    const banned = typeof S.furnaceBanned === 'function' ? S.furnaceBanned : null
+    if (!first || !banned || !banned(first.position)) return first || null
+    for (const p of findBlocks(bot, { matching, maxDistance: r, count: 32 })) if (!banned(p)) return bot.blockAt(p) || null
+    return null
   }
   return S.furnaceNear(r)
 }
