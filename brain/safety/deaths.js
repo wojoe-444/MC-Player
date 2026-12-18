@@ -80,7 +80,7 @@ function makeDeaths({ bot, now = Date.now, say = () => {}, lessonsFile = null, t
     const recent = samples.filter(s => t - s.t <= 20000)
     const trail = recent.map(s => Math.round(s.health))
     const facts = {
-      cause, by, msg, pos: last.pos, light: last.light, underground: !!last.underground, loadout: last.loadout, trail, doing: last.doing, phase: last.phase,
+      cause, by, msg, pos: last.pos, light: last.light, underground: !!last.underground, loadout: last.loadout, trail, doing: last.doing, phase: last.phase, stand: last.stand,
       archersNear: (last.mobs || []).filter(m => /skeleton|stray|pillager|bogged/.test(m.name)).length
     }
     const { say: lessons, adj } = lessonsFor(facts, tuning)
@@ -91,7 +91,10 @@ function makeDeaths({ bot, now = Date.now, say = () => {}, lessonsFile = null, t
       `Health trail ${trail.length ? trail.join('>') : 'unknown'}. Doing: ${facts.doing || 'unknown'}. ` +
       `Had: ${L.sword ? 'sword' : 'no sword'}, ${L.torches || 0} torches, ${L.filler || 0} filler blocks, ${L.food || 0} food, armor ${L.armor || 0}/4${L.bow ? ', bow' : ''}. ` +
       `Lessons: ${lessons.join('; ')}.${adj.length ? ` Adjusted: ${adj.join(', ')}.` : ''}\n`
-    if (lessonsFile) try { fs.appendFileSync(lessonsFile, line) } catch (e) { log('lessons write failed: ' + e.message) }
+    // the last-stand check of a low-health flight goes in its own entry after the DIED line: brain/journal/parse.js reads the DIED line by position, and
+    // the journal keeps any other [safety] entry as a note (work order death-ozogo444-was-slain-by-spider: why a flight was not a last stand)
+    const st = facts.stand, stLine = st ? `- ${when} [safety] Last stand check: cornered ${st.cornered ? 'yes' : 'no'} (${st.hits} hits), ${st.fighters.length} fighter${st.fighters.length === 1 ? '' : 's'}${st.fighters.length ? ` (${st.fighters.join(', ')})` : ''}, sword ${st.sword ? 'yes' : 'no'}.\n` : ''
+    if (lessonsFile) try { fs.appendFileSync(lessonsFile, line + stLine) } catch (e) { log('lessons write failed: ' + e.message) }
     tuning.deaths.push({ at: new Date(t).toISOString(), cause, by, pos: p }); if (tuning.deaths.length > 30) tuning.deaths.shift()
     save()
     pendingLine = `I died (${cause}${by && cause !== 'fall' ? `: ${by}` : ''}). ${lessons[0]}.`
