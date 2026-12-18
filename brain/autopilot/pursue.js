@@ -4,7 +4,12 @@
 // gets it with the existing primitives (tunnel at the ore's depth, hunt, gather), and crafts upward whenever a level becomes craftable.
 // Goals live in brain/state/goals.json: ["enchanting_table", "diamond_pickaxe", ...] (first unmet one is pursued).
 const fs = require('fs')
+const { altIngredients } = require('./plankvariants')
 const DEFER_MS = 10 * 60000          // a deferral from the forward model (brain/autopilot/forward.js) is a cooldown like the other waits below
+// free bag slots a run needs (physics lab, Wave 19C): a kill drops leather and beef, and a craft at the bag's own crafting table needs the
+// table's slot back beside its product. With a full bag the drops and the portable table were left lying on the ground (rule 4: no item piles).
+const BAG_ROOM = 3
+const PLANKS_RE = /_planks$/
 
 const SOURCES = {
   diamond: { ore: /^(deepslate_)?diamond_ore$/, y: -54, tool: 3 },
@@ -49,6 +54,19 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const file = api.statePath('goals.json')
   const goalList = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] } }
   const cnt = (n) => S.count(n)
+  // planks the bag holds or can make: the planks and 4 for every block of that species' wood, the plain log (the 1.21.6 data's only planks
+  // recipe) and the stripped logs and woods of the Earth map too (plankvariants.js). Counting plain logs only, a bag of oak_wood planned a chest
+  // from cherry_log (the first of the twelve planks recipes) and blamed a pickaxe (physics lab PR1a/PR1b, Wave 19C).
+  const woodOf = (name) => { const rs = getParsedRecipes(mc, name); return [...new Set([...(rs ? rs.flatMap(r => r.keys) : []), ...altIngredients(name)])] }
+  const haveOf = (name, countCache) => {
+    let c = countCache ? countCache.get(name) : undefined
+    if (c === undefined) {
+      c = cnt(name)
+      if (PLANKS_RE.test(name)) for (const w of woodOf(name)) c += 4 * cnt(w)
+      if (countCache) countCache.set(name, c)
+    }
+    return c
+  }
   // The forward model (issue #455, docs/FORWARD-MODEL.md): off unless AUTOPILOT_FORWARD=shadow|on (or brain/state/forward-shadow|forward-on). With it off `FW.consider` returns null at once
   // (nothing is read, written or changed) and this step is what it always was. A missing or broken module is the same: pursue runs its own path.
   const FW = (helpers && helpers.forward !== undefined) ? helpers.forward : (() => { try { return require('./forwards')(G, S, M, api, log) } catch (e) { log('PURSUE', 'forward model not loaded: ' + e.message); return null } })()
@@ -80,14 +98,7 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       const r = rs[i], keys = r.keys
       let score = 0
       for (let j = 0; j < keys.length; j++) {
-        const k = keys[j]
-        let c
-        if (countCache) {
-          c = countCache.get(k)
-          if (c === undefined) { c = cnt(k); countCache.set(k, c) }
-        } else {
-          c = cnt(k)
-        }
+        const c = haveOf(keys[j], countCache)
         if (!c) {
           score++
           if (score >= bestScore) break
@@ -103,8 +114,7 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   }
   // walk the tree: returns the raw materials still missing, as [{name, n}]
   function missing(name, n, depth = 0, seen = new Set(), countCache = new Map()) {
-    let have = countCache.get(name)
-    if (have === undefined) { have = cnt(name); countCache.set(name, have) }
+    const have = haveOf(name, countCache)
     if (have >= n) return []
     const short = n - have
     if (SMELT[name]) return missing(SMELT[name], short, depth + 1, seen, countCache)
@@ -116,14 +126,24 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
     return out
   }
   // craft upward: try the goal, then its intermediates, whenever ingredients are present
-  async function craftUp(name, n, depth = 0) {
+  // `above`: the items higher up this tree. A recipe that eats one of them is a cycle (iron_nugget <- iron_ingot while short of iron_ingot):
+  // following it unpacked a needed ingot into nine nuggets (physics lab PR1c, Wave 19C), so such an intermediate is not crafted.
+  async function craftUp(name, n, depth = 0, above = new Set()) {
     if (cnt(name) >= n || depth > 6) return cnt(name) >= n
     if (SMELT[name] && cnt(SMELT[name])) {
       const k = Math.min(cnt(SMELT[name]), n - cnt(name)), w = `smelting ${k} ${SMELT[name]} for ${name} in a furnace`
       why(w); note(`pursue: ${w}`); await S.smelt(SMELT[name], k)
     }
+    // planks one wood block at a time: S.craft makes a batch from one log or wood variant, and an Earth-map bag mixes them (1 oak_wood +
+    // 1 stripped_oak_wood made no 8 planks for a chest, physics lab PR1a, Wave 19C)
+    if (PLANKS_RE.test(name)) {
+      for (let i = 0; i < 64 && cnt(name) < n; i++) { const b = cnt(name); await S.craft(name, b + 1); if (cnt(name) <= b) break }
+      return cnt(name) >= n
+    }
     const r = recipeOf(name)
-    if (r) for (const [k, c] of Object.entries(r.m)) await craftUp(k, c * Math.ceil((n - cnt(name)) / r.out), depth + 1)
+    if (r && Object.keys(r.m).some(k => above.has(k))) return cnt(name) >= n
+    const up = new Set(above).add(name)
+    if (r) for (const [k, c] of Object.entries(r.m)) await craftUp(k, c * Math.ceil((n - cnt(name)) / r.out), depth + 1, up)
     if (r) await S.craft(name, n)
     return cnt(name) >= n
   }
@@ -147,14 +167,20 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
   const step = { id: 'pursue', forward: FW, budget: 600000, cool: 120000, need, run: async () => { try { return await work(current(), 0) } finally { try { if (FW) FW.sweep() } catch { /* an observer */ } } } }
   async function work(goal, depth) {
     if (!goal) { why('no goal left to pursue'); return false }
-    if (await craftUp(goal.name, goal.n)) { why(null); note(`pursue: made ${goal.name}`); if (!depth && !goal.project) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }
+    if (S.freeSlots() < BAG_ROOM) { why(`bag full (${S.freeSlots()} free slots): nothing gathered, hunted or crafted until it is emptied`); note(`pursue ${goal.name}: bag full, ${S.freeSlots()} free slots`); return false }
+    if (await craftUp(goal.name, goal.n)) return made(goal, depth)
     const miss = missing(goal.name, goal.n)
     const plan = miss.map(m => ({ ...m, src: SOURCES[m.name] })).filter(m => m.src)
     note(`pursue ${goal.name}: missing ${miss.map(m => m.n + ' ' + m.name).join(', ') || 'nothing raw'}`)
     // the first raw material we can get with the tools we have now
     // iron-tier ores are searched for with the stone pickaxe: the iron one is made in the tunnel only when such an ore is in sight (Walter 2026-11-06)
-    const next = plan.find(m => !m.src.tool || S.toolTier('pickaxe') >= m.src.tool || (m.src.tool === 3 && S.toolTier('pickaxe') >= 2 && S.count('iron_ingot') + S.count('raw_iron') >= 3))
+    // (what the tunnel needs to make it there, mining.js: 3 ingots and a stick, and the bag's own table to craft the 3x3 recipe at, deep
+    // under any table; with raw iron or no table it dug a 30-block diamond tunnel past a diamond it could not mine, physics lab PR3a/PR3e, Wave 19C)
+    const ironPickInTunnel = () => S.count('iron_ingot') >= 3 && S.has('stick') && S.has('crafting_table')
+    const next = plan.find(m => !m.src.tool || S.toolTier('pickaxe') >= m.src.tool || (m.src.tool === 3 && S.toolTier('pickaxe') >= 2 && ironPickInTunnel()))
     if (!next) {
+      // nothing missing that this step can source (wood, say): say so, never "needs a better pickaxe for" an empty list (physics lab PR1b, Wave 19C)
+      if (!plan.length) { const w = `no source for ${miss.map(m => m.n + ' ' + m.name).join(', ')}`; why(w); note(`pursue ${goal.name}: ${w}`); return false }
       const tierNeed = Math.min(...plan.map(m => m.src.tool || 0)), pick = TIER_PICK[tierNeed]
       if (pick && depth < 2 && pick !== goal.name && cnt(pick) === 0) { note(`pursue ${goal.name}: needs a ${pick} first`); return work({ name: pick, n: 1 }, depth + 1) }
       why(`blocked: needs a better pickaxe for ${plan.map(m => m.name).join(', ')}`)
@@ -238,18 +264,39 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       why(w); note(`pursue ${goal.name}: ${w}`)
     } else if (src.plant) {
       why(`gathering ${next.name} within 40 blocks`)
-      const got = await S.gather(src.plant, next.n, { radius: 40, ms: 120000, filter: (b) => b.position.y > (st.home ? st.home[1] - 15 : 0) })
+      // only ripe wheat (a young plant drops seeds and the crop is lost) and never the bottom cane of a column (the plant regrows from it)
+      // (physics lab PR2a/PR2b, Wave 19C)
+      const ripe = (b) => b.name !== 'wheat' || Number(b.getProperties().age) === 7
+      const regrows = (b) => b.name !== 'sugar_cane' || S.name(b.position.offset(0, -1, 0)) === 'sugar_cane'
+      const plantOk = (b) => b.position.y > (st.home ? st.home[1] - 15 : 0) && ripe(b) && regrows(b)
+      // one plant column at a time, taken from beside its foot (where its drops land) after a plain walk there; a column no plain walk reaches
+      // is left for 10 minutes. The gather's own escalating walk towered over Walter's garden wall and set cobblestone in it, and a cane top in
+      // reach over the wall dropped its cane inside, where no walk goes (physics lab PR2c/PR2g, Wave 19C)
+      const footOf = (b) => { let f = b.position; while (S.name(f.offset(0, -1, 0)) === b.name) f = f.offset(0, -1, 0); return f }
+      const t0 = Date.now()
+      for (let round = 0; round < next.n + 6 && cnt(next.name) - before < next.n && Date.now() - t0 < 120000; round++) {
+        const b = (S.seen?.(src.plant, { radius: 40 }) || []).find(plantOk)
+        if (!b) break
+        const foot = footOf(b)
+        const w = await S.goto(new goals.GoalNear(foot.x, foot.y, foot.z, 1), { dig: false, escalate: false, ms: 30000 })
+        if (!w.ok) { for (let p = foot; S.name(p) === b.name; p = p.offset(0, 1, 0)) S.ban('b' + S.key(p), 10 * 60000); continue }
+        await S.gather(src.plant, next.n - (cnt(next.name) - before), { radius: 8, ms: 60000, filter: (x) => plantOk(x) && footOf(x).equals(foot) })
+      }
+      const got = Math.max(0, cnt(next.name) - before)
       why(`gathered ${got} of ${next.n} ${next.name}`)
       note(`pursue ${goal.name}: gathered ${got} of ${next.n} ${next.name} within 40 blocks`)
       await S.pickup(8, 4000)
     }
     // the default path ran to its end: what it brought in is compared with what the model forecast for it (shadow and on alike)
     if (fx && !fx.done) fx.settle({ units: Math.max(0, cnt(next.name) - before), ms: Date.now() - fxT0, why: G.stepWhy || '' })
-    await craftUp(goal.name, goal.n)
+    // the run that brings in the last of it and crafts the goal is a success, even when the craft ate every unit it brought in (6 cane made
+    // 6 paper and the run reported a failure, the goal never marked done: physics lab PR2a, Wave 19C)
     const gained = cnt(next.name) > before
+    if (await craftUp(goal.name, goal.n)) return made(goal, depth)
     if (gained) why(null); else if (!G.stepWhy) why(`no ${next.name} gained`)
     return gained
   }
+  function made(goal, depth) { why(null); note(`pursue: made ${goal.name}`); if (!depth && !goal.project) { st.goalsDone = (st.goalsDone || []).concat([goal.name]); G.save() } return true }
   // One leg of a forward-model decision that is not the default (on mode only). Returns undefined when there is nothing to do (the default runs), else the step's result.
   // The skills are the ones the step always used (walk with dig off, gather, fetch): their own preflights and the rules stay in force; a refusal is an outcome of 0, not a bypass.
   async function followForward(fx, goal, next, src, before) {
