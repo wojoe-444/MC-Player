@@ -177,12 +177,57 @@ class Navigator extends EventEmitter {
     this.mvHandle = this._dig.handle
     if (this.doors) this.doors.index = this.mvHandle.index
     bot.pathfinder.setMovements(this.mv)
+    this.guardTowerClicks()
+  }
+  // mineflayer-pathfinder 2.4.5 places a 1x1 tower block as soon as the feet are anywhere above the floor (`placingBlock.y + 1 < y`): one tick
+  // into the jump, with the feet still inside the cell the block goes into. A server refuses a block in the player's own box; the executor
+  // drops the path ('place_error'), plans the same tower and clicks again: 187 clicks into its own box (and 228 on the block that never came)
+  // in one 3-high climb (test/nav.reach-escalation.physics.test.js N1; #817 saw 382). While dig mode is on, a click whose block would go into
+  // the player's box is held while a jump is lifting the feet out of the cell (the executor keeps jump held) and sent once they are above
+  // it; it is never sent into the box.
+  guardTowerClicks() {
+    const bot = this.bot
+    if (this._towerGuard || typeof bot.placeBlock !== 'function') return
+    const self = this, orig = bot.placeBlock
+    const guarded = async function (ref, face, ...rest) {
+      const cell = ref && ref.position && face ? ref.position.plus(face) : null
+      if (cell && self.inPlayerBox(cell)) {
+        if (!(face.y === 1 && bot.controlState.jump && (await self.feetClear(cell)))) throw new Error('not placed: the block would go into the player')
+      }
+      return orig.call(this, ref, face, ...rest)
+    }
+    this._towerGuard = { orig, guarded }
+    bot.placeBlock = guarded
+  }
+  unguardTowerClicks() {
+    const g = this._towerGuard
+    if (!g) return
+    this._towerGuard = null
+    if (this.bot.placeBlock === g.guarded) this.bot.placeBlock = g.orig
+  }
+  inPlayerBox(c) {
+    const p = this.bot.entity.position
+    return p.x - 0.3 < c.x + 1 && p.x + 0.3 > c.x && p.y < c.y + 1 && p.y + 1.8 > c.y && p.z - 0.3 < c.z + 1 && p.z + 0.3 > c.z
+  }
+  // true once a jump has lifted the feet a little above the top of `cell` (the top of a jump is 1.25 up; the executor keeps jumping while it
+  // waits), false when dig mode ends or about two jumps pass without it
+  feetClear(cell, maxTicks = 24) {
+    const bot = this.bot, guard = this._towerGuard
+    return new Promise(resolve => {
+      let n = 0
+      const check = () => {
+        const above = bot.entity.position.y >= cell.y + 1.1 && !this.inPlayerBox(cell)
+        if (above || ++n > maxTicks || this._towerGuard !== guard) { bot.removeListener('physicsTick', check); resolve(above && this._towerGuard === guard) }
+      }
+      bot.on('physicsTick', check)
+    })
   }
   leaveDigMode(force = false) {
     if (!force && (this.digDepth === 0 || --this.digDepth > 0)) return
     if (!this._dig) return
     if (force) this.digDepth = 0
     const prev = this._dig.prev
+    this.unguardTowerClicks()
     if (prev) {
       this._dig.prev = null
       this.mv = prev.mv
