@@ -15,6 +15,9 @@ const path = require('path')
 const L = require('./lib')
 const { Vec3 } = require('vec3')
 const FS = require('../autopilot/fastscan')
+const F = require('./fast')
+let worldProto = null
+try { worldProto = require('prismarine-world/src/worldsync').prototype } catch {}
 
 const SCAN_MS = 2 * 60000, REPORT_AFTER_MS = 5 * 60000, REMIND_MS = 3 * 3600000, RADIUS = 48, FIRST_SCAN_MS = 45000, MAX_CELLS = 6000
 
@@ -28,33 +31,24 @@ module.exports = function register(api) {
   const firstSeen = new Map(), reported = new Map()                  // cluster id -> first time seen, last time reported to the journal
   let timer = null, first = null, last = { at: 0, scaffold: [], trees: [], err: null }
 
+  // The reference read: the stock bot.blockAt, one Block per cell. Used with lib.js whenever the fast path is off or cannot vouch for its answer.
   const fallbackRead = (x, y, z) => { try { const b = bot.blockAt(new Vec3(x, y, z), false); return b ? b.name : null } catch { return null } }
-  function makeReader () {
-    if (!FS.canFastScan(bot) || !bot.registry || !bot.registry.blocksByStateId) return fallbackRead
-    const byState = bot.registry.blocksByStateId
-    const world = bot.world
-    const colCache = new Map()
-    const scratch = new Vec3(0, 0, 0)
-    return (x, y, z) => {
-      const cx = x >> 4, cz = z >> 4
-      const ck = cx * 65536 + cz
-      let col = colCache.get(ck)
-      if (col === undefined) {
-        col = world.getColumn(cx, cz) || null
-        colCache.set(ck, col)
-      }
-      if (!col) return null
-      scratch.x = x & 15; scratch.y = y; scratch.z = z & 15
-      const sid = col.getBlockStateId(scratch)
-      const b = byState[sid]
-      return b ? b.name : null
-    }
+  // The fast path (fast.js: lib.js's rules over state ids read straight from the columns) only on a stock bot and world: not with bot._disableFastScan,
+  // a wrapped bot.blockAt / bot.findBlocks, or a world whose getBlock / getColumn / getColumnAt / getBlockStateId is not the prototype's (FS.canFastScan
+  // checks all but the last). A reader is made per scan and holds columns only until that scan returns.
+  function makeFastReader () {
+    if (!FS.canFastScan(bot) || !worldProto || !bot.registry || !bot.registry.blocksByStateId) return null
+    if (bot.world.getBlockStateId !== worldProto.getBlockStateId) return null
+    return F.makeReader(bot.world, bot.registry)
   }
   const LOG_SPECIES = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'cherry', 'pale_oak']
-  function seedLogs(center) {
+  // `stock`: the reference pass asks bot.findBlocks itself (what FS.findBlocks does when the fast path is off). A scan handed over from the fast path
+  // (a column or section with its own reader) must not take its seeds from FS.findBlocks' fast path, which reads sections raw.
+  function seedLogs(center, stock) {
     const reg = bot.registry && bot.registry.blocksByName; if (!reg || typeof bot.findBlocks !== 'function') return []
     const ids = LOG_SPECIES.map(n => reg[n + '_log'] && reg[n + '_log'].id).filter(v => v != null)
-    try { return FS.findBlocks(bot, { point: center, matching: ids, maxDistance: RADIUS, count: 1500 }).map(p => ({ x: p.x, y: p.y, z: p.z })) } catch { return [] }
+    const opts = { point: center, matching: ids, maxDistance: RADIUS, count: 1500 }
+    try { return (stock ? bot.findBlocks(opts) : FS.findBlocks(bot, opts)).map(p => ({ x: p.x, y: p.y, z: p.z })) } catch { return [] }
   }
 
   // where to look: around the bot, and around home when that is elsewhere (the pillars are at the base, the bot is often down the mine or out exploring)
@@ -79,13 +73,13 @@ module.exports = function register(api) {
     }
   }
 
-  function scan() {
-    const t = now(), me = bot.entity && bot.entity.position
-    if (!me || !bot.blockAt) return last
-    const read = makeReader()
+  // One pass over the centres. `rd` = a fast reader (fast.js, falling back to lib.js over the same reads for an input fast.js will not vouch for), or
+  // null = the reference (lib.js over bot.blockAt). A fast reader that meets a non-stock column throws F.BAIL: scan() then redoes it all on the reference.
+  function detect(cs, t, rd) {
+    const read = rd ? rd.nameAt : fallbackRead
+    const memo = rd ? F.newMemo(cs[0]) : null                              // floods by seed, shared by the centres of this scan only
     const led = bot._ledger
-    let sc = [], tr = [], err = null, diag = { centres: 0, reasons: {}, candidates: 0, logSeeds: 0, dug: 0 }
-    const cs = centres(me); diag.centres = cs.length
+    let sc = [], tr = [], err = null, diag = { centres: cs.length, reasons: {}, candidates: 0, logSeeds: 0, dug: 0 }
     const seenSc = new Set(), seenTr = new Set()
     for (const c of cs) {
       let cells = [], dug = []
@@ -95,17 +89,30 @@ module.exports = function register(api) {
           cells = all.filter(x => x.op === 'p').slice(0, MAX_CELLS)
           dug = all.filter(x => x.op === 'd' && L.LOG.test(x.block || ''))
         }
-        const r = L.scaffold({ cells, read, isOurs: ours, now: t, skipCell })
+        const r = (rd && F.scaffold({ cells, rd, isOurs: ours, now: t, skipCell })) || L.scaffold({ cells, read, isOurs: ours, now: t, skipCell })
         for (const k of Object.keys(r.reasons)) diag.reasons[k] = (diag.reasons[k] || 0) + r.reasons[k]
         diag.candidates += r.candidates
         for (const x of r.clusters) if (!seenSc.has(x.id)) { seenSc.add(x.id); sc.push(x) }
-      } catch (e) { err = 'scaffold: ' + e.message }
+      } catch (e) { if (e === F.BAIL) throw e; err = 'scaffold: ' + e.message }
       try {
         const get = (x, y, z) => { try { return led && led.at ? led.at({ x, y, z }) : null } catch { return null } }
-        const seeds = seedLogs(c); diag.logSeeds += seeds.length; diag.dug += dug.length
-        for (const x of L.trees({ seeds, read, get, dug, isOurs: ours, now: t }).clusters) if (!seenTr.has(x.id)) { seenTr.add(x.id); tr.push(x) }
-      } catch (e) { err = (err ? err + '; ' : '') + 'trees: ' + e.message }
+        const seeds = seedLogs(c, !rd); diag.logSeeds += seeds.length; diag.dug += dug.length
+        const r = (rd && F.trees({ seeds, rd, get, dug, isOurs: ours, now: t, memo })) || L.trees({ seeds, read, get, dug, isOurs: ours, now: t })
+        for (const x of r.clusters) if (!seenTr.has(x.id)) { seenTr.add(x.id); tr.push(x) }
+      } catch (e) { if (e === F.BAIL) throw e; err = (err ? err + '; ' : '') + 'trees: ' + e.message }
     }
+    return { sc, tr, err, diag }
+  }
+
+  function scan() {
+    const t = now(), me = bot.entity && bot.entity.position
+    if (!me || !bot.blockAt) return last
+    const cs = centres(me)
+    let res = null
+    const rd = makeFastReader()
+    if (rd) { try { res = detect(cs, t, rd) } catch (e) { if (e !== F.BAIL) throw e } }
+    if (!res) res = detect(cs, t, null)
+    const { sc, tr, err, diag } = res
     const ids = new Set([...sc, ...tr].map(c => c.id))
     // gone (and it would have been in view): forget it, so a new one at the same spot is news. One out of range stays on the books.
     for (const [id, f] of [...firstSeen]) if (!ids.has(id) && cs.some(c => Math.hypot(f.pos[0] - c.x, f.pos[2] - c.z) < RADIUS - 8)) { firstSeen.delete(id); reported.delete(id) }
@@ -136,10 +143,11 @@ module.exports = function register(api) {
 
   function persist(t) {
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true })
       const slim = (c) => { const { cells, logs, ...rest } = c; return rest }
       const tmp = file + '.tmp'
-      fs.writeFileSync(tmp, JSON.stringify({ updatedAt: new Date(t).toISOString(), scaffold: last.scaffold.map(c => ({ ...slim(c), cells: c.cells })), trees: last.trees.map(c => ({ ...slim(c), logs: c.logs })), seen: last.seen, diag: last.diag, err: last.err }))
+      const body = JSON.stringify({ updatedAt: new Date(t).toISOString(), scaffold: last.scaffold.map(c => ({ ...slim(c), cells: c.cells })), trees: last.trees.map(c => ({ ...slim(c), logs: c.logs })), seen: last.seen, diag: last.diag, err: last.err })
+      // the folder exists after the first write: make it only when a write says it is missing (a mkdir per scan was a quarter of persist's time)
+      try { fs.writeFileSync(tmp, body) } catch (e) { if (!e || e.code !== 'ENOENT') throw e; fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(tmp, body) }
       fs.renameSync(tmp, file)
     } catch { /* a state file is a convenience */ }
   }

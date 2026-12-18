@@ -232,4 +232,4 @@ function topFirst(eligible, passableAbove) {
   return eligible.filter(p => passableAbove(p.x, p.y + 1, p.z) || ok.has(key(p.x, p.y + 1, p.z))).sort((a, b) => b.y - a.y)
 }
 
-module.exports = { scaffold, trees, topFirst, SCAFFOLD, LOG, LEAVES, HOUSE, DEFAULTS, solid }
+module.exports = { scaffold, trees, topFirst, SCAFFOLD, LOG, LEAVES, HOUSE, DEFAULTS, solid, FLUID, BUILD_VIA, still }   // the last three for fast.js, which runs these rules over state ids

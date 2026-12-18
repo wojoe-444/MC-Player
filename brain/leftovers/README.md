@@ -26,6 +26,21 @@ Live check after #318: both bots reported 0 while a scan of the base found dozen
 * **Scaffold**: the `tidy` step in `brain/autopilot/plan.js`. It now reads `bot._leftovers.scaffold()` as well as its own placed list, treats a column as a unit (a block qualifies when what sits on it is passable or is itself on the list, so a whole pillar comes down top first in one visit; before, only blocks with nothing on top qualified and each pass took one block per pillar), recomputes between rounds, lets proven pillars inside the home box go (the shelter's own cells still never do), and says in its note which blocks it could not reach. **Limit**: it digs from the ground beside the column, so a column more than about 6 blocks tall keeps its top (and is left whole, nothing is dug out from under it); the detector keeps flagging it.
 * **Trees**: `S.chopTree` (`brain/autopilot/skills.js`) used to stop at `want + 2` logs and skip every log more than 6 above the bot, so a tree was cut from the bottom and the rest stayed. It now fells the whole connected tree it can reach from the ground and then hands what is left to `engine.finishRemnant` (`brain/treefarm/engine.js`) before replanting anything: the same pillar, hidden-leaf clearing, canopy-by-hand and descent as a whole felling. The `tidy` step also calls `finishRemnant` on any remnant the detector finds (within 70 blocks of home, daytime, a failed one is left alone for 90 minutes). `finishRemnant` only works on logs that stand on nothing, so a living tree is never started on from here; Walter's "keep natural trees" rule is about not felling living ones.
 
+## Speed: the fast path (`fast.js`) and the reference (`lib.js`)
+
+`scan()` runs synchronously on the bot's event loop, so its cost is a stall. `lib.js` stays the reference and the rules live there; `fast.js` applies the
+same rules line for line, but it reads state ids straight from the stock chunk sections, uses lazily filled per-registry tables for what a name means
+(log, leaves, solid, ground, house), small-integer cell keys, a typed-array visited grid for the tree flood, and a per-scan memo, so a seed is flooded
+once even when the bot and home overlap. Nothing read from the world outlives one `scan()` call: columns, sections and floods are dropped when it returns.
+
+The reference runs instead (`lib.js` over `bot.blockAt`, seeds from `bot.findBlocks`) when `bot._disableFastScan` is set, when `bot.blockAt` /
+`bot.findBlocks` / `world.getBlock` / `getColumn` / `getColumnAt` / `getBlockStateId` is not stock, when a column, section, container or bit array has a
+reader of its own (or a stock class's reader was replaced), or when the reader meets a state id the registry does not know, a fractional id or a cell off
+the integer grid. A scan the fast path cannot vouch for is redone from the start on the reference (`F.BAIL`).
+Parity: `test/leftovers-opt-parity.test.js` (field-by-field against the reference, live edits, unloads, malformed and overridden columns, random
+worlds) and `node tools/leftovers-scan-bench.js [--reference]` (same digest both ways). A rule change must land in both `lib.js` and `fast.js`;
+the parity test fails until it does.
+
 ## Not proven
 
 Tested offline (`test/leftovers.test.js`, `test/treefarm.remnant.test.js`): the pure detectors, the module on a fake bot with the real ledger and telemetry, the flags, the rollup and orders, the tidy column order, the engine finishing a half-felled tree on the mock bench with a pillar, and `S.chopTree` handing over. Not yet seen live: the module needs both bots restarted from MC-Player-live; the ledger covers placements only from its first run (older scaffolding is invisible to the scaffold detector, though the tree detector sees any remnant). After a restart check `brain/state/leftovers.json`.
