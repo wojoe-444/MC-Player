@@ -98,9 +98,14 @@ function planEscape(here, blockAt, { toward = null, threats = [], isProtected = 
     const cx = x + 0.5, cz = z + 0.5
     const clearance = threats.length ? Math.min(16, ...threats.map(t => Math.hypot(t.x - cx, t.z - cz))) : 16
     const toTarget = toward ? Math.hypot(toward.x - cx, toward.z - cz) : 0
-    cands.push({ cells: dig, side: new Vec3(x, here.y, z), clearance: Math.round(clearance), toTarget, n: dig.length })
+    // does the exit lead anywhere? The cell beyond it walkable (feet and head passable over a floor within 2). A 1x2 hole dug into the rock of a dead
+    // end is a second pocket, still walled in (lab S3b: forgotten cobblestone toward the tunnel, rock on the other three sides, all scored alike, and
+    // the first side in the list, the rock, was dug for 15 s; the bot "stepped out" into a pocket)
+    const bx = x + dx, bz = z + dz
+    const leads = passable(blockAt(bx, here.y, bz)) && passable(blockAt(bx, here.y + 1, bz)) && floorWithin2(bx, here.y, bz, blockAt) ? 1 : 0
+    cands.push({ cells: dig, side: new Vec3(x, here.y, z), clearance: Math.round(clearance), toTarget, n: dig.length, leads })
   }
-  cands.sort((a, b) => b.clearance - a.clearance || a.toTarget - b.toTarget || a.n - b.n)
+  cands.sort((a, b) => b.leads - a.leads || b.clearance - a.clearance || a.toTarget - b.toTarget || a.n - b.n)
   return cands[0] || null
 }
 
@@ -219,6 +224,26 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     return kindAt(cell.x, cell.y, cell.z) === 'solid'
   }
 
+  // A block never goes where the player's own box is (the server refuses it). A walk ends up to 0.35 off a cell's centre (the pathfinder calls a node
+  // reached there), and more than 0.2 off centre the 0.6-wide box reaches into the side cell that must be filled (lab S3a: feet at x 0.18 in a dead
+  // end, the tunnel side refused twice, "Could not seal myself in (2 sides open)", shot dead by the skeleton in the tunnel). Sneak back to the centre
+  // first (sneaking never walks off an edge): within 0.12 on both axes, at most CENTRE_TICKS sleeps of 50 ms.
+  const CENTRE_TICKS = 30
+  async function centre() {
+    if (typeof bot.setControlState !== 'function' || typeof bot.lookAt !== 'function') return
+    const p0 = bot.entity.position, cx = Math.floor(p0.x) + 0.5, cz = Math.floor(p0.z) + 0.5
+    const off = () => { const p = bot.entity.position; return Math.max(Math.abs(p.x - cx), Math.abs(p.z - cz)) }
+    if (off() <= 0.15) return
+    try {
+      bot.setControlState('sneak', true)
+      for (let i = 0; i < CENTRE_TICKS && off() > 0.12; i++) {
+        await bot.lookAt(new Vec3(cx, bot.entity.position.y + 1.62, cz), true)
+        bot.setControlState('forward', true)
+        await sleep(50)
+      }
+    } catch { /* seal from where it stands */ } finally { try { bot.setControlState('forward', false); bot.setControlState('sneak', false) } catch { /* ignore */ } }
+  }
+
   async function seal() {
     const items = bot.inventory.items()
     if (!fillerItem(items)) return { ok: false, why: 'no cobblestone or other filler block' }
@@ -229,6 +254,7 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     save()
     const known = state.placed.length                                        // remembered from an earlier seal on this spot (a restart)
     try { bot.pathfinder.setGoal(null); bot.clearControlStates() } catch { /* ignore */ }
+    await centre()
     for (let pass = 0; pass < 4; pass++) {
       const r = await sidesPass()
       if (r.out) return { ok: false, why: 'ran out of filler blocks', placed: state.placed.length - known, remembered: known }

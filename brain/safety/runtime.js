@@ -240,6 +240,7 @@ module.exports = function install({
     if (C.pathFilter) {
       const res = reach.check(mobs)
       mobs = mobs.filter(m => { const r = res.get(m.id); return !r || r.ok || (m.id === hurtBy && t - lastHurtAt < 5000) })
+      for (const m of mobs) { const r = res.get(m.id); m.reach = r ? r.why : null }       // 'adjacent': let through unsearched for being within 3.5
     }
     const motion = tracker.update(t, bot.entity.position, mobs)
     for (const m of mobs) m.closing = motion.get(m.id).closing
@@ -317,12 +318,18 @@ module.exports = function install({
   }
   const standGround = (ms = 60000) => { standUntil = now() + ms; return { until: standUntil } }
 
+  // The attacker is the nearest mob within 6 that COULD have dealt the hit: one at the corner reach, or one with a clear line from our eye to it. A
+  // fall, lava or hunger hurts too, and the skeleton in a sealed pocket 4 blocks off behind rock was taken for the attacker: "the mob that just hurt
+  // us always counts" let it through the path filter, the fresh hit made it a cave hostile, and the bot walled itself in (lab S3d).
+  function couldHit(m) {
+    try { return d3(m.pos, bot.entity.position) <= C.cornerReach || entityVisible(bot, m.entity || { position: m.pos, height: 1.8, width: 0.6 }) } catch { return true }
+  }
   function onHurt(e) {
     if (e !== bot.entity) return
     const t = now()
     lastHurtAt = t; hits.push(t)
     let best = null, bd = 6
-    for (const m of lastMobs) { const d = d3(m.pos, bot.entity.position); if (d < bd) { bd = d; best = m } }
+    for (const m of lastMobs) { const d = d3(m.pos, bot.entity.position); if (d < bd && couldHit(m)) { bd = d; best = m } }
     if (best) hurtBy = best.id
   }
   function onDeath() { hits.length = 0; hurtBy = null; fleeingSince = null; recovering = false; announcedLow = false; cs.phase = 'idle'; cs.cycles = 0; try { bot.pathfinder.setGoal(null) } catch { /* ignore */ } }
@@ -381,8 +388,11 @@ module.exports = function install({
       // walls heal nothing without food that reaches 18: then only a hostile that can hurt us now (activeThreat, the same test that keeps the
       // walled-in wait going) is worth sealing in for, not a skeleton in the next cave pocket behind rock (live LAN 62616, 7dc2757)
       const canHeal = near.length ? regenPossible() : true
-      const hostile = canHeal ? near.length > 0 : near.some(m => activeThreat(m.entity || m, snap.now))
-      if (!hostile && near.length) slogOnce('entomb-no-threat', `entomb not wanted: no food to heal with and no hostile can hurt us (${near.slice(0, 3).map(m => `${m.name} ${d3(snap.me.pos, m.pos).toFixed(1)}`).join(', ')}: no line past our own walls)`, 30000)
+      // a mob the path filter let through unsearched for being within 3.5 ('adjacent') walls us in only when it can hurt us now (activeThreat): a
+      // skeleton 2.8 blocks off in a sealed pocket behind solid rock, no line, no path, sealed the bot in for 150 s (lab S3c)
+      const real = (m) => m.reach !== 'adjacent' || activeThreat(m.entity || m, snap.now)
+      const hostile = canHeal ? near.some(real) : near.some(m => activeThreat(m.entity || m, snap.now))
+      if (!hostile && near.length) slogOnce('entomb-no-threat', `entomb not wanted: ${canHeal ? '' : 'no food to heal with and '}no hostile can hurt us (${near.slice(0, 3).map(m => `${m.name} ${d3(snap.me.pos, m.pos).toFixed(1)}`).join(', ')}: no line past our own walls)`, 30000)
       if (hostile && !snap.shelter && entombMod.countFiller(bot.inventory.items()) >= C.entombMinFiller) { wantEntomb = true; slog(`entomb wanted: health ${Math.round(snap.health)}${fell ? ', after a big fall' : ''}${cavePreempt ? ', cave hostile in sight (preempt)' : ''}${canHeal ? '' : ', no food to heal with but a hostile can hurt us'}, no reachable shelter, hostile close`) }
     }
     // Narrow ground / a bridge: do not run (the bot fell 40 blocks off the y26 mining bridge). Wall in on the spot when allowed, else stand and hold.
@@ -478,9 +488,12 @@ module.exports = function install({
     }
   }
   let swappedForFood = false
+  // A mob let through unsearched for being within 3.5 ('adjacent') that cannot hurt us now (no line, no corner reach, no hit) is no threat to eat
+  // beside: at 8 hp with bread the bot never ate for 30 s, "never chew next to a mob", for a skeleton sealed in the rock 2.8 blocks off (lab S3c)
   function nearestThreatDist() {
     const l = latest && now() - latest.at < 1500 ? latest : null
-    return l && l.threats.length ? Math.min(...l.threats.map(m => m.dist)) : Infinity
+    const t = now(), live = l ? l.threats.filter(m => m.reach !== 'adjacent' || activeThreat(m.entity || m, t)) : []
+    return live.length ? Math.min(...live.map(m => m.dist)) : Infinity
   }
   // Hunger effect on (rotten flesh 80% of the time): no second rotten flesh until it is over.
   function hungerActive() {
@@ -741,7 +754,11 @@ module.exports = function install({
     if (!roofTried && bot.food >= 0) { roofTried = true; const ok = await entomber.closeRoof(); slog(`entomb roof: ${ok ? 'closed' : 'left open'}`) }
     // an archer within 16 or anything within 8 keeps the walls up: at 16:11 the bot dug out with a skeleton 6.8 blocks off and was shot dead
     // creepers too: at 17:45 it dug out with a creeper 12 blocks off, which walked up and blew it up a few seconds later
-    const hostileNear = latest && t - latest.at < 1500 && latest.threats.some(m => m.dist <= 8 || (m.dist <= 16 && /^(ranged|explosive)$/.test((PROFILES[m.name] || {}).kind || '')))
+    // ...counting the ones our own walls hide from the path filter: a skeleton 10 blocks down the tunnel has no walking path to a walled-in bot (the
+    // walls block it) and was dropped from the threats, so the bot dug out "healed" into its arrows (lab S3a). A line past our own shell keeps the walls.
+    const closeKind = (e, dist) => dist <= 8 || (dist <= 16 && /^(ranged|explosive)$/.test((PROFILES[e.name] || {}).kind || ''))
+    const hostileNear = (latest && t - latest.at < 1500 && latest.threats.some(m => closeKind(m, m.dist))) ||
+      Object.values(bot.entities).some(e => { if (!e || e === bot.entity || !e.position || !e.name || ((PROFILES[e.name] || {}).kind || 'neutral') === 'neutral') return false; const dist = d3(bot.entity.position, e.position); try { return closeKind(e, dist) && seesPastShell(e) } catch { return true } })
     if (hostileNear) entombCalmAt = 0; else if (!entombCalmAt) entombCalmAt = t
     const healed = bot.health >= C.recoverHealth
     // walls up with nothing to eat (food < 18): waiting cannot heal, so once nothing hostile is about it digs out to find food instead of sitting out
@@ -783,7 +800,10 @@ module.exports = function install({
     const sh = env.shelter, t = now()
     if (!sh) return
     const dist = Math.hypot(sh.pos.x + 0.5 - bot.entity.position.x, sh.pos.z + 0.5 - bot.entity.position.z)
-    if (dist <= 4) { if (bot.pathfinder.goal) stopMoving(); return }
+    // arrived: where the walk to it (GoalNear 2) ends, or within 4 once that walk has stopped short. Cutting a moving walk off at 4 left the bot in the
+    // doorway of a house whose waypoint is 3 blocks in, door open, half outside at night (lab S2a)
+    const walking = !!bot.pathfinder.goal && (typeof bot.pathfinder.isMoving !== 'function' || bot.pathfinder.isMoving())
+    if (dist <= 2.6 || (dist <= 4 && !walking)) { if (bot.pathfinder.goal) stopMoving(); return }
     if (L.shelterAt && t - L.shelterAt < 5000) return
     L.shelterAt = t
     if (!L.spokeShelter) { L.spokeShelter = true; say(`Hurt (${Math.round(bot.health)}/20): heading to ${sh.name} to recover.`) }
@@ -803,8 +823,15 @@ module.exports = function install({
       return
     }
     const key = e.id + ':' + d.retreat + ':' + (d.creeper || '')
+    const far = d.creeper ? 12 : 16
     // the flight goal ends once the bot is at the flight distance: a flight from a mob (not a creeper) that is still on sets it again (a low-health flight stood still in skeleton fire)
-    const refresh = (d.urgent || !d.creeper) && t - L.fleeSetAt > 1000 && !bot.pathfinder.goal
+    // A creeper flight is a DYNAMIC GoalInvert(GoalFollow(creeper, 12)): the pathfinder keeps it after "arriving" and moves its centre only once the
+    // creeper has walked 12 blocks from where it was. The bot stood idle at Walter's wall, 12 from where the creeper had been, while the creeper walked
+    // up to it and blew (lab S1: 17 damage at 2.9 blocks; the fuse flight kept the same key and was never set again). Idle and the creeper inside
+    // the flight distance: set it again from where the creeper is now.
+    const idle = !bot.pathfinder.goal || (typeof bot.pathfinder.isMoving === 'function' && !bot.pathfinder.isMoving())
+    const stale = !!d.creeper && idle && d3(bot.entity.position, e.position) < far - 1
+    const refresh = t - L.fleeSetAt > 1000 && (((d.urgent || !d.creeper) && !bot.pathfinder.goal) || stale)
     // An archer shoots only what it can see (work order death-ozogo444-was-shot-by-skeleton: at 1-2 hp a straight run from a skeleton kept the bot in
     // its sight and it was shot dead). Out of its sight: stand still, a flight goal would walk the bot back into the sight. In its sight: walk to the
     // nearest standable spot it cannot see, no nearer to it than we are. No such spot: run straight away as before.
@@ -828,7 +855,6 @@ module.exports = function install({
     if (L.key !== key || refresh || coverSeen) {
       L.key = key; L.fleeSetAt = t; L.goalFor = null
       const owner = ownerEntity()
-      const far = d.creeper ? 12 : 16
       const sh = env.shelter
       // the cover must be out of sight of every archer in range, not only the ones that see us here: one round the corner sees the spot we walk to
       const cover = archer ? findHiddenSpot(bot, archersNear(bot.entity.position), { keepAway: [e], reachable: coverReachable }) : null
