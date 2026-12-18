@@ -77,7 +77,9 @@ module.exports = function makeGoals(S, M, api, log) {
     const penned = near.filter(e => S.penned(e)).length
     const unseen = near.filter(e => !S.penned(e) && !S.canSee(e)).length
     const zone = near.filter(e => !S.penned(e) && S.canSee(e) && S.inZone && !S.inZone(e.position)).length
-    return `no passive animal to hunt: ${known.length} passive animals known, ${known.length - near.length} beyond 110 blocks, ${penned} penned, ${unseen} out of sight, ${zone} outside the work zone; bag ${S.foodPoints()} food points and ${S.rawFood()} raw meat, food ${bot.food}`
+    // where the bot stands (work order step-food): under the sky or not, its height, and home's height. Underground the food step cannot see an animal,
+    // and the surface climb it makes only applies 10 blocks below home: these say which of the two cases the failed run was in
+    return `no passive animal to hunt: ${known.length} passive animals known, ${known.length - near.length} beyond 110 blocks, ${penned} penned, ${unseen} out of sight, ${zone} outside the work zone; bag ${S.foodPoints()} food points and ${S.rawFood()} raw meat, food ${bot.food}; under the sky ${S.skyVisible() ? 'yes' : 'no'}, y ${Math.floor(me.y)}, home y ${st.home ? st.home[1] : 'none'}`
   }
 
   // ---------- helpers ----------
