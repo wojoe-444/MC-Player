@@ -319,13 +319,89 @@ function firstBlock(bot, from, to) {
   return fastRayWorld(bot).raycast(from, new Vec3(dx * inv, dy * inv, dz * inv), dist) || null
 }
 
+// What to aim at on the target block, by its collision shapes. null: the old clear-segment rule (FACE_OFFSETS only, and a ray
+// that reaches the aim point without hitting anything counts as seen). That is right for a full cube (an aim point just inside
+// it cannot be reached without hitting it) and for a block with no collision shape (air, torch, crop, flower, water; mock
+// blocks without shapes), which a ray can never hit. A partial shape (chest, hopper, slab, stairs, fence, bed, trapdoor...)
+// gets aim points strictly inside the part of each box that lies in its own voxel (box centre, one point inset on each face,
+// the 8 inset corners), and there a ray counts only when it really hits the block: an aim point in the air gap above a chest
+// proves nothing.
+// Cached per shapes array; on stock worlds that array is the per-state one castCore already keeps in worldMeta.
+const aimCache = new WeakMap()
+const MAX_AIM_BOXES = 4
+function shapeAims(shapes) {
+  if (!Array.isArray(shapes) || shapes.length === 0) return null
+  let a = aimCache.get(shapes)
+  if (a !== undefined) return a
+  a = null
+  const s0 = shapes[0]
+  const full = shapes.length === 1 && Array.isArray(s0) && s0[0] === 0 && s0[1] === 0 && s0[2] === 0 && s0[3] === 1 && s0[4] === 1 && s0[5] === 1
+  if (!full) {
+    const boxes = []
+    for (const b of shapes) {
+      if (!Array.isArray(b) || b.length < 6 || !b.every(Number.isFinite)) continue
+      const x0 = Math.max(0, b[0]), y0 = Math.max(0, b[1]), z0 = Math.max(0, b[2])
+      const x1 = Math.min(1, b[3]), y1 = Math.min(1, b[4]), z1 = Math.min(1, b[5])   // a fence or wall reaches 1.5: aim in its own voxel
+      if (!(x1 - x0 > 1e-6 && y1 - y0 > 1e-6 && z1 - z0 > 1e-6)) continue
+      boxes.push([x0, y0, z0, x1, y1, z1, (x1 - x0) * (y1 - y0) * (z1 - z0)])
+    }
+    // A hopper has 13 boxes: aim at the MAX_AIM_BOXES largest only (stable order), so an occluded one costs at most 60 more rays.
+    // Leaving boxes out can only make the answer "not seen" where a smaller box was in view: the safe side (walk to a better spot).
+    boxes.sort((a, b) => b[6] - a[6])
+    const pts = []
+    for (const [x0, y0, z0, x1, y1, z1] of boxes.slice(0, MAX_AIM_BOXES)) {
+      const ex = Math.min(0.05, (x1 - x0) * 0.25), ey = Math.min(0.05, (y1 - y0) * 0.25), ez = Math.min(0.05, (z1 - z0) * 0.25)
+      const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, mz = (z0 + z1) / 2
+      pts.push(mx, my, mz, x0 + ex, my, mz, x1 - ex, my, mz, mx, y0 + ey, mz, mx, y1 - ey, mz, mx, my, z0 + ez, mx, my, z1 - ez)
+      for (const X of [x0 + ex, x1 - ex]) for (const Y of [y0 + ey, y1 - ey]) for (const Z of [z0 + ez, z1 - ez]) pts.push(X, Y, Z)
+    }
+    if (pts.length) a = Float64Array.from(pts)
+  }
+  aimCache.set(shapes, a)
+  return a
+}
+
+// Collision shapes of the block at integer (x, y, z), or null (air, unloaded, unknown). Stock fast view: one state id read
+// through the pass's column memo and the per-state shapes table (world.getBlock only for a state not seen yet). Anything else:
+// the getBlock of the same world whose raycast answers the rays (a real prismarine world always has one), never bot.blockAt:
+// that is the bot's perception, and modules count a read of a block it cannot see yet as x-ray (test/board.feedback.test.js).
+// A test world with a raycast but no getBlock keeps the old clear-segment rule for every target.
+function targetShapes(world, memo, x, y, z) {
+  if (world instanceof FastRayView && world.live()) {
+    const w = world.world
+    const col = memo && memo.world === w ? memo.at(Math.floor(x / 16), Math.floor(z / 16), x, y, z) : (w.getColumnAt(new Vec3(x, y, z)) || null)
+    if (!col) return null
+    scratch.x = x & 15; scratch.y = y; scratch.z = z & 15
+    const sid = col.getBlockStateId(scratch)
+    if (sid === 0) return null
+    const meta = metaOf(w)
+    const ok = cacheable(sid)
+    if (ok) { const s = growShapes(meta, sid)[sid]; if (s !== undefined) return s }
+    const b = w.getBlock(new Vec3(x, y, z))
+    const s = b ? b.shapes : null
+    if (ok && Array.isArray(s)) meta.shapes[sid] = s
+    return s
+  }
+  if (!world || typeof world.getBlock !== 'function') return null
+  let b = null
+  try { b = world.getBlock(new Vec3(x, y, z)) } catch { b = null }
+  return b ? b.shapes : null
+}
+
 // Can an eye at `eye` see (part of) the block at `pos`? True when a ray to the block centre or to a point just inside any face
-// reaches that block first (a hopper or wall in front of a chest blocks it, like it blocks a real click).
+// reaches that block first (a hopper or wall in front of a chest blocks it, like it blocks a real click). For a partial shape
+// (see shapeAims) the ray must actually hit the block, and the aim points also include points inside its real boxes.
 // memo: optional los.columnMemo(view) shared by a caller's synchronous pass (see ColumnMemo); one is made per call otherwise.
 function blockVisibleFrom(bot, eye, pos, memo = null) {
   const world = fastRayWorld(bot)
   if (!memo || memo.world !== (world && world.world)) memo = columnMemo(world)
   const cx = pos.x + 0.5, cy = pos.y + 0.5, cz = pos.z + 0.5
+  const px = Math.floor(pos.x), py = Math.floor(pos.y), pz = Math.floor(pos.z)
+  // undefined: not looked up yet; null: clear-segment rule; Float64Array: partial shape, a ray must hit it
+  let aims
+  const lookup = () => (Math.floor(eye.x) === px && Math.floor(eye.y) === py && Math.floor(eye.z) === pz)
+    ? null                                   // the eye is in that very cell: nothing can stand between
+    : shapeAims(targetShapes(world, memo, px, py, pz))
   for (let i = 0; i < FACE_OFFSETS.length; i++) {
     const off = FACE_OFFSETS[i]
     const dx = cx + off[0] - eye.x, dy = cy + off[1] - eye.y, dz = cz + off[2] - eye.z
@@ -334,9 +410,33 @@ function blockVisibleFrom(bot, eye, pos, memo = null) {
     const inv = 1 / dist
     const dir = new Vec3(dx * inv, dy * inv, dz * inv)
     const fast = fastHitVoxel(world, eye, dir, dist, memo)   // same walk, no Block built: only the hit voxel matters here
-    if (fast !== null) { if (fast === 0 || (hitX === pos.x && hitY === pos.y && hitZ === pos.z)) return true; continue }
+    let miss
+    if (fast !== null) {
+      if (fast === 1 && hitX === pos.x && hitY === pos.y && hitZ === pos.z) return true
+      miss = fast === 0
+    } else {
+      const hit = world.raycast(eye, dir, dist) || null
+      if (hit && hit.position && hit.position.x === pos.x && hit.position.y === pos.y && hit.position.z === pos.z) return true
+      miss = !hit
+    }
+    if (miss) {
+      if (aims === undefined) aims = lookup()
+      if (aims === null) return true          // full cube / no collision shape: a clear segment is a view
+    }
+  }
+  if (aims === undefined) aims = lookup()
+  if (aims === null) return false
+  for (let i = 0; i < aims.length; i += 3) {
+    const dx = px + aims[i] - eye.x, dy = py + aims[i + 1] - eye.y, dz = pz + aims[i + 2] - eye.z
+    const dist = Math.hypot(dx, dy, dz)
+    if (dist < 1e-6) return true
+    const inv = 1 / dist
+    const dir = new Vec3(dx * inv, dy * inv, dz * inv)
+    // the aim point is strictly inside a box of this voxel, so an unblocked ray enters the voxel and hits that box before dist
+    const fast = fastHitVoxel(world, eye, dir, dist, memo)
+    if (fast !== null) { if (fast === 1 && hitX === px && hitY === py && hitZ === pz) return true; continue }
     const hit = world.raycast(eye, dir, dist) || null
-    if (!hit || (hit.position && hit.position.x === pos.x && hit.position.y === pos.y && hit.position.z === pos.z)) return true
+    if (hit && hit.position && hit.position.x === px && hit.position.y === py && hit.position.z === pz) return true
   }
   return false
 }
@@ -400,11 +500,11 @@ async function ensureLineOfSight({ bot, goals, tryGoto, ctx, target, label = 'a 
   if (!isBlockLike(target)) return false
   for (const f of viewpoints(bot, pos)) {
     if (ctx) ctx.checkpoint()
-    const res = await tryGoto(new goals.GoalBlock(f.x, f.y, f.z), label, 20000)
+    const res = await tryGoto(new goals.GoalBlock(f.x, f.y, f.z), label, 20000, { escalate: false })   // a viewpoint is a plain walk: never dig, bridge or pillar
     if (ctx) ctx.checkpoint()
     if ((res && res.ok) || bot.entity.position.distanceTo(new Vec3(f.x + 0.5, f.y, f.z + 0.5)) < 1.2) { if (canSee(bot, target)) return true }
   }
   return canSee(bot, target)
 }
 
-module.exports = { canSee, ensureLineOfSight, viewpoints, blockVisibleFrom, eyeOf, EYE, fastRayWorld, fastDefReader, fastNameReader, fastRayHit, columnMemo, stateMatcher, isStockWorld, isStockBlockAt }
+module.exports = { shapeAims, canSee, ensureLineOfSight, viewpoints, blockVisibleFrom, eyeOf, EYE, fastRayWorld, fastDefReader, fastNameReader, fastRayHit, columnMemo, stateMatcher, isStockWorld, isStockBlockAt }
