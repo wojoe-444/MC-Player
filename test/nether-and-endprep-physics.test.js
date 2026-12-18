@@ -502,7 +502,7 @@ test('netherroute 3a: a player\'s wall between the bot and the portal is not dug
   context.diagnostic(`netherroute 3a ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
 })
 
-test('netherroute 3a (mutation check): brain/netherroute/io.js without escalate: false digs through the player\'s wall to the portal', async context => {
+test('netherroute 3a (mutation check): brain/netherroute/io.js without escalate: false breaches or pillars over the player\'s wall to the portal', async context => {
   const s = await netherWorld(context, { extra: sim => { for (const cell of NR_WALL) sim.set(...cell, 'cobblestone') } })
   const io = mutant('../brain/netherroute/io', "{ dig: false, escalate: false, ms: 60000 }", '{ dig: false, ms: 60000 }')
   const ctx = makeCtx(s.sim, s.bot)
@@ -510,9 +510,11 @@ test('netherroute 3a (mutation check): brain/netherroute/io.js without escalate:
   let done = false, reached
   s.skills.withCtx(ctx, () => routeIo.walkTo(NR.owLanding)).then(value => { reached = value }, () => {}).finally(() => { done = true })
   await s.sim.run(() => done, 20000)
-  assert.ok(s.sim.dug.length > 0, 'the escalating walk dug: ' + JSON.stringify(s.walks))
-  assert.ok(s.sim.dug.some(dig => NR_WALL.some(cell => cell.join() === dig.at.join())), 'through the player\'s wall: ' + JSON.stringify(s.sim.dug))
-  context.diagnostic(`netherroute 3a mutant ${JSON.stringify({ reached, dug: s.sim.dug.map(d => d.name + '@' + d.at.join(',')) })}`)
+  // After #825 fixed dig-mode 1x1 tower clicks, an escalating walk may pillar over Walter's wall instead of digging through it; either breaches the plain-walk contract.
+  const wallDug = s.sim.dug.filter(dig => NR_WALL.some(cell => cell.join() === dig.at.join()))
+  const placed = s.sim.placed || []
+  assert.ok(wallDug.length > 0 || placed.length > 0, 'the escalating walk breached or pillared over the player\'s wall: ' + JSON.stringify({ dug: s.sim.dug, placed }))
+  context.diagnostic(`netherroute 3a mutant ${JSON.stringify({ reached, dug: s.sim.dug.map(d => d.name + '@' + d.at.join(',')), placed: placed.map(p => p.name + '@' + p.at.join(',')) })}`)
 })
 
 // a player walls the store chest's corner off (x 14 and z 3, floor to ceiling) while the bot is in the Nether

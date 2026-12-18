@@ -849,7 +849,7 @@ test('treefarm 2: the plot walled off by a player (production escalate: true): t
   context.diagnostic(`treefarm 2 ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
 })
 
-test('treefarm 2 (mutation check): brain/treefarm/engine.js without its plain-walk default digs through the player\'s wall to reach the trees', async context => {
+test('treefarm 2 (mutation check): brain/treefarm/engine.js without its plain-walk default breaches or pillars over the player\'s wall to reach the trees', async context => {
   const lib = treefarmWithEngine([
     ['const work = Promise.resolve(tryGoto(goal, label, ms, opts || PLAIN_WALK))', 'const work = Promise.resolve(tryGoto(goal, label, ms, opts))'],
     ['...(opts || PLAIN_WALK) })', '...(opts || {}) })']
@@ -857,9 +857,11 @@ test('treefarm 2 (mutation check): brain/treefarm/engine.js without its plain-wa
   const s = await treeWorld(context, { extra: closeDoor, lib })
   s.chat('chop trees')
   const run = await s.runQueued(30000)
-  assert.ok(s.sim.dug.length > 0, 'the escalating walk dug: ' + JSON.stringify(s.walks))
-  assert.ok(s.sim.dug.some(dig => inList(TF_WALL, dig.at)), 'through the player\'s wall: ' + JSON.stringify(s.sim.dug.slice(0, 8)))
-  context.diagnostic(`treefarm 2 mutant ${JSON.stringify({ lines: run.lines, wallDug: s.sim.dug.filter(dig => inList(TF_WALL, dig.at)).map(d => d.name + '@' + d.at.join(',')) })}`)
+  // After #825 fixed dig-mode 1x1 tower clicks, an escalating walk may pillar over Walter's wall instead of digging through it; either breaches the plain-walk contract.
+  const wallDug = s.sim.dug.filter(dig => inList(TF_WALL, dig.at))
+  const pillared = s.sim.placed.filter(p => !/sapling/.test(p.name))
+  assert.ok(wallDug.length > 0 || pillared.length > 0, 'the escalating walk breached or pillared over the player\'s wall: ' + JSON.stringify({ dug: s.sim.dug.slice(0, 8), placed: pillared.slice(0, 8) }))
+  context.diagnostic(`treefarm 2 mutant ${JSON.stringify({ lines: run.lines, wallDug: wallDug.map(d => d.name + '@' + d.at.join(',')), pillared: pillared.map(p => p.name + '@' + p.at.join(',')) })}`)
 })
 
 // a player boxes the wood chest in (every cell round it from y 64 to 65, the top covered): no way to reach it or see it
