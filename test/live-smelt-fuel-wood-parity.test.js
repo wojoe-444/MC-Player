@@ -158,6 +158,16 @@ for (const wood of ['oak_wood', 'stripped_spruce_wood', 'pale_oak_planks', 'pale
   })
 }
 
+test('fuel: a plain log is burnt before a stripped one, so a bag the old rule found fuel in gets the same answer', t => {
+  // stripped first in the bag; expedition.js turns a *_log fuel into *_planks by name, and stripped_oak_planks is no item
+  const { S } = rig(t, { stripped_oak_log: 4, oak_log: 4, stripped_spruce_wood: 4, raw_iron: 2 })
+  assert.equal(S.fuelPlan(1).name, 'oak_log')
+  // keepLogs is per kind: with 4 of each kept nothing burns; with the plain log kept (1 of it) the stripped one does
+  assert.equal(S.fuelPlan(1, { keepLogs: 4 }), null)
+  const { S: S2 } = rig(t, { stripped_oak_log: 4, oak_log: 1 })
+  assert.equal(S2.fuelPlan(1, { keepLogs: 1 }).name, 'stripped_oak_log', 'stripped wood still burns when the plain logs are kept')
+})
+
 for (const nether of ['crimson_stem', 'warped_stem', 'crimson_planks', 'warped_planks', 'stripped_crimson_hyphae', 'warped_hyphae']) {
   test(`fuel: a bag of only ${nether} does not burn or smelt`, t => {
     const { S, specs } = rig(t, { [nether]: 16, raw_iron: 2 })

@@ -1203,9 +1203,11 @@ module.exports = function makeSkills({ bot, api, log }) {
       return { name: 'charcoal', per: 8, have: inv.charcoal }
     }
     for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
-    // FUEL_SET: crimson and warped planks, stems and hyphae never burn; stripped logs and wood blocks do (stripped_spruce_wood alone gave no fuel)
+    // FUEL_SET: crimson and warped planks, stems and hyphae never burn; stripped logs and wood blocks do (stripped_spruce_wood alone gave no fuel).
+    // Stripped wood last: any bag the old rule found fuel in gets the same answer (expedition.js turns a *_log fuel into *_planks by name).
     for (const n of Object.keys(inv)) if (inv[n] && PLANK_RE.test(n) && FUEL_SET.has(n)) return { name: n, per: 1.5, have: inv[n] }
-    for (const n of Object.keys(inv)) if (LOG_RE.test(n) && FUEL_SET.has(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
+    const logsFirst = Object.keys(inv).sort((a, b) => a.startsWith('stripped_') - b.startsWith('stripped_'))
+    for (const n of logsFirst) if (LOG_RE.test(n) && FUEL_SET.has(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
     return null
   }
   // Smelt `n` of `input` (item name). Blocks until done (abortable). Returns number produced.
