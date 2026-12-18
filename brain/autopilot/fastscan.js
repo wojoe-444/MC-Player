@@ -498,10 +498,17 @@ function furnaceNear (S, r = 4.5) {
   return S.furnaceNear(r)
 }
 
+// Same answer as S.knownTable: the nearest crafting table that S.tableBanned does not name (a table a walk could not reach, banned for
+// 10 minutes by S.ensureTable). Only a banned nearest table costs the wider scan.
 function knownTable (S, r = 40) {
   const bot = S && S.bot
   if (bot && canFastScan(bot) && SKILLS.get(S)?.table === S.knownTable && SKILLS.get(S)?.ids === S.blockIds) {
-    return findBlock(bot, { matching: blockIds(bot, 'crafting_table'), maxDistance: r }) || null
+    const matching = blockIds(bot, 'crafting_table')
+    const first = findBlock(bot, { matching, maxDistance: r })
+    const banned = typeof S.tableBanned === 'function' ? S.tableBanned : null
+    if (!first || !banned || !banned(first.position)) return first || null
+    for (const p of findBlocks(bot, { matching, maxDistance: r, count: 32 })) if (!banned(p)) return bot.blockAt(p) || null
+    return null
   }
   return S.knownTable(r)
 }

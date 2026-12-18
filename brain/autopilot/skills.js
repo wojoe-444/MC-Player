@@ -1076,7 +1076,18 @@ module.exports = function makeSkills({ bot, api, log }) {
 
   // ---------- crafting ----------
   S.tableNear = (r = 4.5) => { const ids = S.blockIds(['crafting_table']); const b = bot.findBlock({ matching: ids, maxDistance: r }); return b || null }
-  S.knownTable = (r = 40) => { const ids = S.blockIds(['crafting_table']); return bot.findBlock({ matching: ids, maxDistance: r }) || null }
+  // A remembered table a walk could not reach (walled off behind Walter's cobblestone) is banned for 10 minutes: live LAN 62616 (Wave 13D)
+  // walked to the same unreachable table at (979, 52, 2624) three times in ten minutes. knownTable (and FS.knownTable, which goals.js and
+  // plan.js ask when they count wood for a table) skips a banned table, so nothing plans with or walks to it until the ban ends.
+  S.TABLE_BAN_MS = 10 * 60000
+  S.tableBanned = (p) => S.banned('t' + key(p))
+  S.knownTable = (r = 40) => {
+    const ids = S.blockIds(['crafting_table'])
+    const first = bot.findBlock({ matching: ids, maxDistance: r })
+    if (!first || !S.tableBanned(first.position)) return first || null
+    for (const p of bot.findBlocks({ matching: ids, maxDistance: r, count: 32 })) if (!S.tableBanned(p)) return bot.blockAt(p) || null
+    return null
+  }
   const tableReady = t => t && (S.canSee(t) || S.eye().distanceTo(t.position.offset(.5,.5,.5)) < 3)
   // a table to craft at must be in view: one in reach behind a wall (even within 3 blocks) is crafted at through the wall (rule 1)
   const tableInView = t => !!t && S.canSee(t)
@@ -1085,7 +1096,14 @@ module.exports = function makeSkills({ bot, api, log }) {
     if (tableInView(t)) return t
     t = S.knownTable(48)
     // a walk that failed can leave the table in reach behind its wall
-    if (t) { const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000 }); if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tableInView(tt)) return tt } }
+    // one plain walk (`escalate: false`: a table walled off behind Walter's cobblestone is never dug out); a walk that does not end with a
+    // table in view bans this one for 10 minutes, and the bag's own table is set down instead
+    if (t) {
+      const r = await tableWalk(S.lookAtGoal(t.position, 3.5), { dig: false, ms: 30000, escalate: false })
+      if (r.ok || S.tableNear(4.4)) { const tt = S.tableNear(4.5); if (tableInView(tt)) return tt }
+      S.ban('t' + key(t.position), S.TABLE_BAN_MS)
+      log('TABLE_BAN', `walked to the table at (${t.position.x}, ${t.position.y}, ${t.position.z}) ${!!(r && r.ok)}, not in view: skipped for 10 min`)
+    }
     if (!S.has('crafting_table')) { if (!(await S.craft('crafting_table', 1, { noTable: true }))) return null }
     const placed = await S.placeWork('crafting_table')
     return placed

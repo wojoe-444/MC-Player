@@ -207,7 +207,9 @@ for (const outcome of ['near', 'away', 'blocked', 'preempted', 'timeout', 'body'
       assert.equal(await ride(), outcome !== 'away')
     }
     assert.equal(stock, ['near', 'away', 'body'].includes(outcome) ? 6 : 0)
-    assert.equal(walks.length, outcome === 'blocked' ? 2 : 1)
+    // one walk also when blocked: the failed walk bans that table for 10 minutes, so the skill contract's retry of S.craft does not walk
+    // back to it (Wave 13D, test/live-unreachable-table.test.js); before that ban the retry walked to the same table a second time
+    assert.equal(walks.length, 1)
     assert.equal(placed, outcome === 'near' ? 1 : 0)
     if (outcome === 'away') assert.ok(!writes.some(w => w[0] === 'jump'))
   })
