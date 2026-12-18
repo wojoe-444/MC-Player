@@ -25,4 +25,18 @@ function withPlankVariants(recipes, item, mcData, Recipe) {
   return out
 }
 
-module.exports = { altIngredients, withPlankVariants }
+// bot.recipesFor (what the bag can craft now) with the same variants, each only when the bag holds enough of its ingredient for
+// minResultCount (mineflayer's own rule for recipesFor). S.craft re-resolves recipes against the live bag in three places (the
+// one-shot nearbyOnce craft, the re-resolution before a batch, the missing-ingredient retry); with the plain bot.recipesFor all three
+// saw no recipe for a bag holding only stripped logs or woods (Wave 11A, LAN 62616 Earth map).
+function recipesForWithPlankVariants(bot, item, minResultCount, table, mcData, Recipe) {
+  if (!item) return []
+  const live = bot.recipesFor(item.id, null, minResultCount, table)
+  const extra = withPlankVariants(live, item, mcData, Recipe).slice(live.length)
+  if (!extra.length) return live
+  const times = (r) => Math.ceil((minResultCount ?? 1) / r.result.count)
+  const have = (id) => bot.inventory.count(id, null)
+  return live.concat(extra.filter(r => r.delta.every(d => have(d.id) + d.count * times(r) >= 0)))
+}
+
+module.exports = { altIngredients, withPlankVariants, recipesForWithPlankVariants }
