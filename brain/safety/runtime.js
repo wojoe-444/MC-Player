@@ -8,6 +8,7 @@
 //  - creepers: never meleed except as a hit-and-retreat strike, shot from range when there is a bow, fled from when the fuse starts
 //  - chat only through say(), rate limited, slash-free
 const fs = require('fs')
+const path = require('path')
 const { PROFILES, FLYING } = require('./profiles')
 const { assess, Tracker, DEFAULTS, d3 } = require('./assess')
 const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood, lastResortFood, canRegen } = require('./health')
@@ -23,14 +24,14 @@ const { makeLight, LIGHT_DEFAULTS } = require('./light')
 const createTorches = require('../lighting/torches')
 
 const RUNTIME_DEFAULTS = {
-  scanMs: 300, holdMaxMs: 120000, holdCooldownMs: 120000, eatGapMs: 3000, eatTimeoutMs: 4500, hitWindowMs: 6000, calmMs: 2500,
+  scanMs: 300, holdMaxMs: 120000, holdCooldownMs: 120000, eatGapMs: 3000, eatTimeoutMs: 4500, eatStuckFails: 3, eatStuckMs: 60000, hitWindowMs: 6000, calmMs: 2500,
   defaultMode: 'fight', creeperStrike: true /* back off from a creeper, then hit it: Walter wants fighting, not fleeing (2026-10-26 17:00) */, emergencyEntomb: true /* places/digs blocks; Walter approved it (2026-10-26 15:29), 'do not wall yourself in' turns it off */, shelterCloseMax: 30, maxDropDown: 4, bigFallBlocks: 12, fallEntombHealth: 14, fallWatchMs: 90000, shelterPathMax: 70, entombHoldMs: 150000, entombMinFiller: 14, pathFilter: true, leashRange: 16, chaseRange: 7, rangedChase: 12, armor: true, strikeReach: 3.1
 }
 
 module.exports = function install({
   bot, say, goals, scheduler, PRIORITY = { SAFETY: 100, EAT: 70 }, safehand = null, stopNav = () => {}, ownerName = 'OGWO',
   stateFile = null, now = Date.now, log = () => {}, slog = () => {}, config = {}, eatNow = null, canSee = null, waypointsFile = null,
-  lessonsFile = null, tuningFile = null, commands = null, reflexes = null, protectedCells = null
+  lessonsFile = null, tuningFile = null, commands = null, reflexes = null, protectedCells = null, entombFile = undefined
 }) {
   const C = { ...DEFAULTS, ...HEALTH_DEFAULTS, ...RUNTIME_DEFAULTS, ...LIGHT_DEFAULTS, ...shelterMod.SHELTER_DEFAULTS, ...config }
   let healthCfg = { ...C, lowHealth: C.minFightHealth }
@@ -79,7 +80,13 @@ module.exports = function install({
   const torches = createTorches({ bot, canSee: canSee ? (b) => canSee(b) : null, log: slog, now })
   const light = makeLight({ bot, torches, log: slog, now, cfg: config, protectedCells, canSee })
   const loadout = makeLoadout({ bot, commands, log: slog, tuning: () => deaths.tuning() })
-  const entomber = entombMod.makeEntomb({ bot, log: slog, canSee })
+  // the shelter's own blocks are kept beside the safety state, so a restart inside the walls still digs out through them (live LAN 62616)
+  const entombState = entombFile !== undefined ? entombFile : (stateFile ? path.join(path.dirname(stateFile), 'safety-entomb.json') : null)
+  const entomber = entombMod.makeEntomb({
+    bot, log: slog, canSee, stateFile: entombState,
+    isProtected: (pos) => { try { const f = protectedCells && protectedCells(); return !!(f && f(pos)) } catch { return true } },
+    threats: () => Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && e.name && ((PROFILES[e.name] || {}).kind || 'neutral') !== 'neutral' && d3(bot.entity.position, e.position) <= 24).map(e => e.position)
+  })
   const ySamples = []                                  // recent heights, to notice a big fall
   let roofTried = false, entombBusy = false, entombed = false, wantEntomb = false, entombFailedAt = 0, entombCalmAt = 0, shelterPathCache = new Map()
   // when a wall-in that was wanted was held back for a melee mob in reach (doEntomb): the death record says so (work order death-smeo444-was-slain-by-spider)
@@ -369,15 +376,34 @@ module.exports = function install({
   }
 
   // ---- eating ----
-  async function eat(emergency) {
+  // walledIn: our own walls stand between us and every mob outside. brain/plugins' _eatBlocked ("a mob within 5: fight first") must not hold the
+  // food back then: live LAN 62616 (2026-12-17) sealed in at hp 5 / food 13 with 2 rotten flesh, a skeleton 3.5 and a creeper 3.6 blocks off behind
+  // cobblestone; eat() returned false silently 90 times in 5 min and the rotten flesh was never eaten. A hold-back is logged now, never silent.
+  async function eat(emergency, walledIn = false) {
     if (eating) return false
     eating = true; lastEatAt = now()
+    const ok = await eatInner(emergency, walledIn)
+    noteEat(ok)
+    return ok
+  }
+  const eatHeldBack = (walledIn) => {
+    if (walledIn || !bot._eatBlocked || !bot._eatBlocked()) return false
+    let who = ''
+    try { const e = bot._eatBlocker && bot._eatBlocker(); if (e) who = `${e.name} ${d3(bot.entity.position, e.position).toFixed(1)} blocks away` } catch { /* telemetry only */ }
+    slogOnce('eat-blocked', `eating held back: ${who || 'a hostile'} in reach (fight first), health ${Math.round(bot.health)}, food ${bot.food}`, 10000)
+    return true
+  }
+  // Consecutive eats that did not happen (held back, failed, timed out). A hold that waits for health while eating keeps failing waits for nothing.
+  let eatFails = 0, eatFailAt = 0
+  function noteEat(ok) { if (ok) { eatFails = 0; return } eatFails++; eatFailAt = now(); if (eatFails === C.eatStuckFails) slog(`eating failed ${eatFails} times in a row: health ${Math.round(bot.health)}, food ${bot.food}; not holding tasks for regen`) }
+  const eatStuck = () => eatFails >= C.eatStuckFails && now() - eatFailAt < C.eatStuckMs
+  async function eatInner(emergency, walledIn) {
     try {
       if (eatNow) { await eatNow(); return true }
       // last resort (rotten flesh): only with no other food at all, hurt, food < 18, no Hunger effect on. auto-eat bans it, so it is eaten here directly.
       const last = lastResortFood(bot.inventory.items(), (bot.registry && bot.registry.foodsByName) || {}, { food: bot.food, emergency, recovering, hungerActive: hungerActive() })
       if (last) {
-        if (bot._eatBlocked && bot._eatBlocked()) return false   // a mob in reach: fight first (brain/plugins)
+        if (eatHeldBack(walledIn)) return false   // a mob in reach: fight first (brain/plugins); walled in, the walls keep it out
         slogOnce('last-resort-food', `eating ${last.name} as a last resort: health ${Math.round(bot.health)}, food ${bot.food}, no other food`, 30000)
         await bot.equip(last, 'hand'); swappedForFood = true
         if (typeof bot.consume === 'function') await Promise.race([bot.consume(), new Promise((_, rej) => setTimeout(() => rej(new Error('eat timeout')), C.eatTimeoutMs))])
@@ -385,7 +411,7 @@ module.exports = function install({
       }
       // brain/plugins loaded mineflayer-auto-eat: one eater only, it picks the food
       if (bot.autoEat && typeof bot.autoEat.eat === 'function') {
-        if (bot._eatBlocked && bot._eatBlocked()) return false   // a mob in reach: fight first (brain/plugins)
+        if (eatHeldBack(walledIn)) return false   // a mob in reach: fight first (brain/plugins)
         try { await bot.autoEat.eat() } catch (e) { log('auto-eat: ' + e.message); return false } return true }
       const food = chooseFood(bot.inventory.items(), bot.registry.foodsByName || {}, { food: bot.food, emergency })
       if (!food) { if (!noFoodSaid) { noFoodSaid = true; say(emergency ? 'Hurt and no food on me.' : 'No food to eat.') } return false }
@@ -409,14 +435,18 @@ module.exports = function install({
   }
   // Can waiting heal us? Natural regen needs food >= 18; with less food and nothing in the bag that gets there, holding the other tasks only burns
   // the clock (live LAN 62616, 2026-12-17: hp 5, food 13, only 2 rotten flesh: 120 s pause, 120 s work, pause again, half the session standing still).
+  // Food carried that cannot be eaten (every attempt held back or failing: eatStuck) heals nothing either: no 120 s holds on it (live LAN 62616).
   function regenPossible() {
+    if (eatStuck()) return false
     try { return canRegen(bot.inventory.items(), (bot.registry && bot.registry.foodsByName) || {}, { food: bot.food, hungerActive: hungerActive() }).ok } catch { return true }
   }
-  const noRegenText = () => `Health ${Math.round(bot.health)}/20, food ${Math.round(bot.food)}/20 and no food on me: not recovering by waiting (that needs food 18+). Resuming tasks to find food.`
+  const noRegenText = () => eatStuck()
+    ? `Health ${Math.round(bot.health)}/20, food ${Math.round(bot.food)}/20 and eating keeps failing: not recovering by waiting. Resuming tasks.`
+    : `Health ${Math.round(bot.health)}/20, food ${Math.round(bot.food)}/20 and no food on me: not recovering by waiting (that needs food 18+). Resuming tasks to find food.`
   async function maybeEat(walledIn = false) {
     if (eating || bot.isSleeping || now() - lastEatAt < C.eatGapMs) return
     const q = shouldEat({ health: bot.health, food: bot.food, nearestThreat: walledIn ? Infinity : nearestThreatDist(), recovering }, healthCfg)
-    if (q.eat) { log('eating: ' + q.why); await eat(q.emergency) }
+    if (q.eat) { log('eating: ' + q.why); await eat(q.emergency, walledIn) }
   }
 
   // ---- armor already in the inventory (never taken from chests) ----

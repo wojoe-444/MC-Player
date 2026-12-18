@@ -398,7 +398,18 @@ module.exports = function makeSkills({ bot, api, log }) {
       // An equip can fail silently, or another routine (a torch or ladder placement, the scaffold block of a climb) can take the hand
       // while it is in flight. The pickaxe was in the bag and stone, sandstone and coal ore were dug with a torch, planks or a ladder in
       // hand (cannot_harvest, live flags 2026-12-01/02). One more equip; a block that needs a tool is refused if the hand still lacks it.
-      for (let i = 0; i < 2 && bot.heldItem?.type !== best.type; i++) await bot.equip(best, 'hand', needsOreTool(block) ? S.ctx : null).catch(() => {})
+      // The retry is for a hand taken back by a placement (a torch, ladder or block: no tool in hand), never for a cancelled task or a refused
+      // equip: #783's `.catch(() => {})` swallowed the cancel and the second equip ran through the replacement task (PR #789, offline-ore-hand
+      // and offline-dig-light). A different tool in hand (the server's own slot mix-up) is not chased either: the wrapper already retried it once.
+      const scope = S.ctx, owner = needsOreTool(block) ? scope : null
+      for (let i = 0; i < 2 && bot.heldItem?.type !== best.type; i++) {
+        try { await bot.equip(best, 'hand', owner) } catch (e) {
+          if (S.isAbort(e) || scope?.aborted) throw e
+          break
+        }
+        if (scope?.aborted) { scope.checkpoint?.(); throw Object.assign(new Error('cancelled'), { name: 'AbortError' }) }
+        if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) break
+      }
       if (!handHarvests(block)) return false
     } else if (bot.heldItem && /_(pickaxe|axe|shovel|hoe|sword)$/.test(bot.heldItem.name)) await bot.unequip('hand').catch(() => {})
     return true
@@ -417,9 +428,12 @@ module.exports = function makeSkills({ bot, api, log }) {
         try {
           if (block && block.harvestTools && !handHarvests(block)) {
             const best = S.toolFor(block).best
-            for (let i = 0; i < 2 && best && !handHarvests(block); i++) await bot.equip(best, 'hand').catch(() => {})
+            // a refused equip is not repeated; a cancel is passed on (never swallowed and retried, PR #789)
+            for (let i = 0; i < 2 && best && !handHarvests(block); i++) {
+              try { await bot.equip(best, 'hand') } catch (e) { if (e && e.name === 'AbortError') throw e; break }
+            }
           }
-        } catch { /* the dig goes ahead as it would have */ }
+        } catch (e) { if (e && e.name === 'AbortError') throw e /* else the dig goes ahead as it would have */ }
         return rawDig.call(bot, block, ...rest)
       }
       guardedDig._harvestGuard = true
