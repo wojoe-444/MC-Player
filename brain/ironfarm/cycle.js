@@ -233,6 +233,9 @@ async function collect(io, cfg, st, { save, log, now }) {
 }
 
 async function deposit(io, cfg, st, cyc) {
+  // nothing of the farm's in the bag: no walk to the output chest (lab: a run with nothing to store, against an output chest a player had
+  // walled in, closed the whole job as "unreachable")
+  if (![IRON, POPPY].some(name => held(io, st, name) > 0)) { for (const name of [IRON, POPPY]) st.held[name] = 0; return null }
   if (!(await io.goto(cfg.output))) return { status: 'unreachable', why: 'cannot reach the output chest' }
   for (const name of [IRON, POPPY]) {
     const want = held(io, st, name)

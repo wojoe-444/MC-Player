@@ -11,6 +11,10 @@ const HOSTILE = /^(zombie|skeleton|creeper|spider|cave_spider|husk|drowned|witch
 const SWORDS = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'golden_sword', 'wooden_sword']
 const FACES = ['up', 'down', 'north', 'south', 'east', 'west']
 const plainSleep = (ms) => new Promise(r => setTimeout(r, ms))
+// Every walk of this job is plain: the pen, its animals and the lichen wall are reached by walking (through the gate the bot opens) or not
+// at all. The Navigator escalates by default (it digs, bridges and pillars when the planner finds no path), and in the physics lab a pen
+// walled in by a player got a hole dug through the wall (test/husbandry-and-ironfarm-physics.test.js, husbandry 2).
+const PLAIN = Object.freeze({ escalate: false })
 const AIRISH = sv.SOFT
 
 class Danger extends Error { constructor(why) { super(why); this.why = why; this.name = 'Danger' } }
@@ -31,6 +35,24 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   const isNight = () => !!(bot.time && bot.time.timeOfDay >= C.dayEnd)
   const winter = () => state.winter !== false
   const seeNow = (t) => !!t && !!canSee && canSee(t)                 // no clear ray from the eye, no action (without the helper, no action at all)
+  // A regular player's client feeds, shears and hits an animal only within 3 blocks of the eye, measured to the nearest point of its hitbox
+  // (C.entityReach). The old check (feet to feet within 3.6) let the bot act at up to ~3.2 from the eye, and the walk before it used the
+  // Navigator's BLOCK reach (4.2 to the animal's cell), so it stopped short and the check then skipped the animal without a word: in the
+  // physics lab 5 of 9 sheep were never sheared, no cow was fed and the cull hit nothing for 30 s (test/husbandry-and-ironfarm-physics).
+  function reachOf(e) {
+    const p = e.position, w = (e.width || 0.9) / 2, h = e.height || 1, ey = eye()
+    const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+    return Math.hypot(ey.x - cl(ey.x, p.x - w, p.x + w), ey.y - cl(ey.y, p.y, p.y + h), ey.z - cl(ey.z, p.z - w, p.z + w))
+  }
+  const usable = (e) => !!bot.entities[e.id] && reachOf(e) <= C.entityReach && seeNow(e)
+  // walk up to an animal: a plain walk to within 2 blocks of the cell it stands in (an entity is not a block: no viewpoint search), then
+  // the same reach and sight check the interaction needs
+  async function approach(ctx, e, label, ms = 15000) {
+    if (usable(e)) return true
+    const c = e.position.floored()
+    await goto(ctx, new goals.GoalNear(c.x, c.y, c.z, 2), label, ms)
+    return usable(e)
+  }
 
   function danger({ night = false } = {}) {
     if (bot.health < C.minHealth) return `my health is ${Math.round(bot.health)}/20`
@@ -44,7 +66,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   async function goto(ctx, goal, label, ms = 30000) {
     ctx && ctx.checkpoint()
     await safehand.ensureSafeForMove()
-    const work = Promise.resolve(tryGoto(goal, label, ms))
+    const work = Promise.resolve(tryGoto(goal, label, ms, PLAIN))
     let res
     if (ctx) {
       let dispose
@@ -58,7 +80,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   }
   async function near(ctx, pos, radius, label, ms = 40000) {
     await safehand.ensureSafeForMove()
-    if (gotoNear) return gotoNear({ pos, radius, label, ctx, ms })
+    if (gotoNear) return gotoNear({ pos, radius, label, ctx, ms, ...PLAIN })
     const r = await goto(ctx, new goals.GoalNear(pos.x, pos.y, pos.z, radius), label, ms)
     return !!r.ok || dist(pos) <= radius + 1.5
   }
@@ -181,10 +203,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
   async function feed(ctx, e, foodName) {
     ctx && ctx.checkpoint()
     if (!bot.entities[e.id]) return false
-    if (bot.entity.position.distanceTo(e.position) > C.entityReach) {
-      await near(ctx, { x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) }, 1, 'animal', 15000)
-    }
-    if (bot.entity.position.distanceTo(e.position) > C.entityReach + 0.6 || !seeNow(e)) return false
+    if (!(await approach(ctx, e, 'animal', 15000))) return false
     if (!(await equip(foodName))) return false
     try { await bot.lookAt(e.position.offset(0, (e.height || 1) * 0.6, 0), true) } catch { /* aim is best effort */ }
     await bot.activateEntity(e)
@@ -255,6 +274,25 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
     return n
   }
 
+  // Every drop lying inside the pen, whoever left it: a shearing or a cull cut short by a stop leaves its wool and meat in the pen, and the
+  // next visit had nothing to shear, so nothing ever walked over them (physics lab, husbandry 3: two piles left for good). Each drop is
+  // tried twice at most (one behind a fence post stays where it is instead of looping).
+  const dropsInPen = (pen) => { const box = bp.boxOf(pen); return Object.values(bot.entities).filter(e => e && e.position && (e.name === 'item' || e.displayName === 'Item') && herd.inBox(e.position, box)) }
+  async function collectPen(ctx, pen) {
+    const tried = new Map()
+    let n = 0
+    for (let i = 0; i < 32; i++) {
+      ctx && ctx.checkpoint()
+      const drops = dropsInPen(pen).filter(e => (tried.get(e.id) || 0) < 2)
+      if (!drops.length) break
+      const e = drops.sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+      tried.set(e.id, (tried.get(e.id) || 0) + 1)
+      await goto(ctx, new goals.GoalNear(Math.floor(e.position.x), Math.floor(e.position.y), Math.floor(e.position.z), 0), 'pick up', 8000)
+      await wait(ctx, 200); n++
+    }
+    return n
+  }
+
   // kill n adults of a species inside the pen (never babies, never below the breeding pair), from inside the pen so the fence is not in the way
   async function cull(ctx, pen, species, n) {
     let killed = 0
@@ -267,8 +305,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
       const t0 = now()
       while (bot.entities[victim.id] && now() - t0 < C.cullMsPerAnimal) {
         ctx && ctx.checkpoint(); guard()
-        if (bot.entity.position.distanceTo(victim.position) > C.entityReach) await near(ctx, { x: Math.floor(victim.position.x), y: Math.floor(victim.position.y), z: Math.floor(victim.position.z) }, 1, 'animal', 10000)
-        if (bot.entity.position.distanceTo(victim.position) <= C.entityReach + 0.6 && seeNow(victim)) {
+        if (await approach(ctx, victim, 'animal', 10000)) {
           try { await bot.lookAt(victim.position.offset(0, (victim.height || 1) * 0.5, 0), true) } catch { /* aim is best effort */ }
           bot.attack(victim)
         }
@@ -288,8 +325,7 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
     for (const e of todo) {
       ctx && ctx.checkpoint(); guard()
       if (!bot.entities[e.id]) continue
-      if (bot.entity.position.distanceTo(e.position) > C.entityReach) await near(ctx, { x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) }, 1, 'sheep', 10000)
-      if (bot.entity.position.distanceTo(e.position) > C.entityReach + 0.6 || !seeNow(e)) continue
+      if (!(await approach(ctx, e, 'sheep', 10000))) continue
       await equip('shears')
       try { await bot.lookAt(e.position.offset(0, (e.height || 1) * 0.6, 0), true) } catch { /* aim is best effort */ }
       await bot.activateEntity(e)
@@ -371,13 +407,15 @@ module.exports = function createEngine({ bot, say = () => {}, goals, tryGoto, sa
       const fl = foodPoints ? foodPoints() < C.herd.foodLowPoints : false
       const plan = herd.decide(c0, { cfg: C.herd, winter: winter(), capacity, foodLow: fl, breedBlocked: activeBlocks(pen) })
       res.plan = plan
-      if (plan.breed.length || plan.cull.length || (plan.shear && have('shears'))) {
+      const lying = dropsInPen(pen).length
+      if (plan.breed.length || plan.cull.length || (plan.shear && have('shears')) || lying) {
         await enterPen(ctx, pen)
         if (plan.shear && have('shears')) res.sheared = (await shear(ctx, pen)).sheared
         for (const b of plan.breed) {
           try { const r = await breed(ctx, pen, b.species, b.pairs); res.bred[b.species] = r.babies } catch (e) { if (e.name === 'Missing') { res.missing = Object.assign(res.missing || {}, e.needs) } else throw e }
         }
         for (const c of plan.cull) { const r = await cull(ctx, pen, c.species, c.n); if (r.killed) res.culled[c.species] = r.killed }
+        await collectPen(ctx, pen)
       }
     } finally {
       try { await leavePen(null, pen) } catch (e) { log('leave pen: ' + e.message) }

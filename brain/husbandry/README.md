@@ -40,6 +40,42 @@ inside a built pen alone (`S.penned`), so the food routine cannot eat the breedi
 * Breeding: both parents within seconds, 5 minute cooldown per animal (`fedAt`). If a species fails to produce a baby three runs in a row it is put on hold for 30 minutes (season, food or room); the policy then does not cull below the breeding pair either way.
 * Tools: the best sword in the bag (stone is enough); shears for sheep and lichen; no new tool tier is made.
 
+## Real-physics evidence (`test/husbandry-and-ironfarm-physics.test.js`, offline, serial, virtual time)
+
+The production module and its scheduler task, on the real mineflayer-pathfinder, prismarine-physics and the real Navigator at its
+production default (`escalate: true`, so any walk without `escalate: false` would dig, bridge or pillar). The bot starts in a roofed barn
+with one doorway, walks past a pillar to a built birch pen (fence ring, gate, torches) with 2 cows and 9 sheep. Walter's chest of wheat and
+carrots stands in the barn. The lab models these:
+- Vanilla entity reach: 3 blocks from the eye to the animal's hitbox, plus the crosshair on the hitbox; out-of-reach uses are refused.
+- Shearing drops 1 to 3 wool as an item with a 10-tick pickup delay. Pickup uses the player box +1 sideways.
+- Feeding uses up food only on an adult that is not in love and not on cooldown. Love lasts 600 ticks, a baby follows 60 ticks later, and
+  the parent cooldown is 6000 ticks.
+- Sword damage, hurt time and loot.
+- Fence gates: block use at 4.5 to the nearest point of the block, with a clear ray.
+- Every dig, place and walk option is recorded.
+- Every tick moves under 0.35 blocks (0.52 in the air), apart from pathfinder recentring.
+
+| scenario | result |
+|---|---|
+| husbandry 1: "tend the pens" from the barn | `Pens tended: bred 1 cow; culled 1 sheep; sheared 9.` 465 ticks, 69.5 blocks walked, 15 plain walks, 13 animal uses all in reach and view, 0 digs, 0 places. Every drop picked up, the gate shut behind, the bot's own food, tools and blocks and Walter's chest untouched |
+| husbandry 2: the pen walled off by a player | `Pens: could not open the pen gate`, 0 digs, 0 places, no animal touched (224 ticks). Mutation check: without `escalate: false` the walk digs through the wall (`cobblestone@11,65,21`, `@11,64,21`) |
+| husbandry 3: "stop the pen work" just as the last sheep is sheared | The stop is clean (out by the gate, gate shut; 5 wool piles still in the pen). The next "tend the pens" has nothing to shear but enters, picks up all 6 wool and breeds 1 cow and 2 sheep. Nothing is left lying; 12 wool in the bag (474 ticks in all, 0 digs) |
+
+**Bugs the real-physics lab found** (each fix reverted alone fails its scenario):
+1. **Animals out of reach were skipped without a word.** The walk to an animal used the Navigator's block reach (4.2 to its cell), and the
+   check after it measured feet to feet within 3.6, which is not a player's reach. So the bot stopped short and skipped the animal: 4 of 9
+   sheep were sheared, no cow was fed, and the cull swung at nothing for 30 s. It now walks within 2 blocks of the animal's cell and acts
+   only at 3 blocks from the eye to the hitbox, with the animal in view (husbandry 1: `Pens tended: sheared 4.` when reverted).
+2. **The walks escalated.** `tryGoto` and `gotoNear` were called without `escalate: false`, so a pen walled in by a player got a hole dug
+   through the wall. Every walk of this job is now plain (husbandry 2 and its mutation check).
+3. **Drops from a stopped run stayed in the pen.** The next visit only entered when there was something to shear, breed or cull, so wool
+   from a stopped shearing lay there for good (2 piles). The pen visit now also happens for drops lying inside, and every visit ends by
+   picking them up; each drop is tried twice at most (husbandry 3).
+
+**Not proven by the lab** (model limits): animals following the bot through the gate (no tempt AI in the lab; the lure is untested here,
+and a stop after the gate is opened from outside for a lure may leave it open), animal wandering and pushing, entity metadata keys, server
+packet timing, mobs, hunger and night. **Not proven on a live server**: none of the above has run against the real server yet.
+
 ## Not verified live (check these first)
 
 1. Entity metadata keys in 1.21.6: baby = index 16, sheep wool byte = index 17 (bit `0x10` = sheared). Wrong keys make every animal an adult and every sheep woolly.
