@@ -829,16 +829,18 @@ test('CB4: a cancel mid-dig and mid-walk, a crash mid-save and restarts on the s
 // S.mine with dig: false, escalate: false (its approach still breaks the first natural block the crosshair hits). Both go through Walter's
 // ring: the reason the module walks plain and digs only blocks of the box.
 for (const [label, call] of [['S.mine(b, { dig: true, pick: false }) (c2502c0)', 'S.mine(b, { dig: true, pick: false })'], ['S.mine(b, { dig: false, escalate: false, pick: false })', 'S.mine(b, { dig: false, escalate: false, pick: false })']]) {
-  test(`CB2m: the digging mutant ${label} breaks Walter's wall to reach the walled-off box`, async context => {
+  test(`CB2m: the digging mutant ${label} breaches or pillars over Walter's wall to reach the walled-off box`, async context => {
     const lib = clearboxWith([['reached = await reachCell(S, b)\n      if (reached) ok = await S.digBlock(b)', `reached = true; ok = await ${call}`]])
     const s = await cb2World(context, { lib })
     s.bot.food = 20
     assert.match(s.chat('clear box'), /Clearing the box now/)
     const run = await s.runQueued(40000)
     const broken = s.intact()
-    context.diagnostic(`CB2m ${JSON.stringify({ label, broken, outside: s.sim.dug.filter(d => !inBox(B2)(d.at)).length, digs: s.sim.dug.length, err: run.error && run.error.message })}`)
-    assert.ok(broken.length > 0, 'the mutant breaks Walter\'s wall')
-    assert.ok(s.sim.dug.some(d => !inBox(B2)(d.at)), 'the mutant digs outside the box')
+    const outsideDig = s.sim.dug.filter(d => !inBox(B2)(d.at))
+    const placed = s.sim.placed || []
+    context.diagnostic(`CB2m ${JSON.stringify({ label, broken, outside: outsideDig.length, placed: placed.length, digs: s.sim.dug.length, err: run.error && run.error.message })}`)
+    // After #825 fixed dig-mode 1x1 tower clicks, the escalating mutant may pillar over Walter's ring instead of digging through it; either violates CB2's 0-dig/0-place rule.
+    assert.ok((broken.length > 0 && outsideDig.length > 0) || placed.length > 0, 'the mutant breaches Walter\'s wall or places unauthorised pillar blocks')
   })
 }
 
