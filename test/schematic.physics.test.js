@@ -110,11 +110,10 @@ function stepLog(sim, bot) {
 const walkedOf = steps => steps.reduce((sum, step) => sum + step.distance, 0)
 
 // every dig and place allowed by `digOk` / `placeOk` (default: none), nothing refused; every walk plain; every tick a physics step
-// known: refusals of a kind that belongs to brain/autopilot (out of this wave's files): they are counted and reported, never hidden, and a KNOWN todo test pins them
-function playedFairly(sim, walks, steps, { digOk = () => false, placeOk = () => false, plain = true, known = [] } = {}) {
+function playedFairly(sim, walks, steps, { digOk = () => false, placeOk = () => false, plain = true } = {}) {
   assert.deepEqual(sim.dug.filter(dig => !digOk(dig)), [], 'no unauthorised dig')
   assert.deepEqual(sim.placed.filter(place => !placeOk(place)), [], 'no unauthorised placement')
-  assert.deepEqual(sim.refused.filter(r => !known.includes(r.why)), [], 'nothing refused (reach, line of sight, a face turned away, an occupied cell)')
+  assert.deepEqual(sim.refused, [], 'nothing refused (reach, line of sight, a face turned away, an occupied cell)')
   assert.deepEqual(sim.dug.filter(dig => !dig.onGround), [], 'every dig with the feet on the ground')
   if (plain) for (const walk of walks) assert.deepEqual([walk.escalate, !!walk.startAtDig], [false, false], 'a plain walk: ' + JSON.stringify(walk))
   const moved = steps.filter(step => step.distance > 1e-6)
@@ -122,7 +121,7 @@ function playedFairly(sim, walks, steps, { digOk = () => false, placeOk = () => 
   const biggest = Math.max(0, ...physics.map(step => step.distance))
   assert.ok(biggest < 0.35, JSON.stringify(physics.filter(step => step.distance >= 0.35)))
   assert.ok(snaps.every(step => step.distance < 0.85), JSON.stringify(snaps))
-  return { ticks: steps.length, knownRefused: sim.refused.length, walked: +walkedOf(steps).toFixed(1), maxPhysicsStep: +biggest.toFixed(3), snaps: snaps.length, walks: walks.length, digs: sim.dug.length, places: sim.placed.length, uses: sim.used.length,
+  return { ticks: steps.length, refused: sim.refused.length, walked: +walkedOf(steps).toFixed(1), maxPhysicsStep: +biggest.toFixed(3), snaps: snaps.length, walks: walks.length, digs: sim.dug.length, places: sim.placed.length, uses: sim.used.length,
     maxDigReach: +Math.max(0, ...sim.dug.map(d => d.d)).toFixed(2), maxPlaceReach: +Math.max(0, ...sim.placed.map(p => p.d)).toFixed(2), maxUseReach: +Math.max(0, ...sim.used.map(u => u.d)).toFixed(2) }
 }
 function tmpDir(context, prefix) {
@@ -473,24 +472,79 @@ test('SC1: the chamber is built to 100% on real physics: rock dug, walls and roo
   assert.deepEqual(sim.usedInstead, [], 'never clicked an interactive block without sneaking')
   const placedCells = sim.placed.map(p => cellKey(p.at))
   assert.deepEqual(placedCells.filter((c, i) => placedCells.indexOf(c) !== i), [], 'no cell placed twice')
-  // every item accounted for: bag + what lies about = what it carried + what the digs dropped - what it placed
+  // every item accounted for, IN THE BAG (K2 fixed, Wave 11B: before it, 2 cobblestone lay under the hatch): what it carried + what the digs dropped - what it placed
+  assert.deepEqual(hands.lying(), [], 'no item left lying (rule 4)')
   const expect = { ...CH_OWN, ...CH_KIT }
   for (const d of sim.dug) if (DROPS[d.name]) expect[DROPS[d.name]] = (expect[DROPS[d.name]] || 0) + 1
   for (const p of sim.placed) expect[p.item] -= 1
-  const have = { ...sim.inv() }; for (const l of hands.lying()) have[l.name] = (have[l.name] || 0) + l.count
-  for (const [k, n] of Object.entries(expect)) assert.equal(have[k] || 0, n, `${k}: bag + ground`)
+  const have = sim.inv()
+  for (const [k, n] of Object.entries(expect)) assert.equal(have[k] || 0, n, `${k}: in the bag`)
   s.ownKept()
   const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at), placeOk: p => inChamber(p.at) })
-  context.diagnostic(`SC1 lying (K2, out of scope) ${JSON.stringify(hands.lying())}`)
-  context.diagnostic(`SC1 metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
+  context.diagnostic(`SC1 metrics ${JSON.stringify({ runTicks: run.ticks, pickups: hands.pickups.length, ...fair })}`)
 })
 
-test('KNOWN-K2 (brain/autopilot/mobfarmbuild.js mine(), out of scope): the build picks up what its digs drop (no item piles, rule 4)', { todo: 'K2: mine() digs with S.digBlock and never collects the drops; collect them after the dig (brain/autopilot, not this wave)' }, async context => {
-  const s = await chamber(context)
-  await s.runStep(60000)
-  const lying = s.hands.lying()
-  context.diagnostic(`KNOWN-K2 ${JSON.stringify(lying)}`)
-  assert.deepEqual(lying, [], 'nothing lies about after the build')
+// SC1t: the chamber cut tight into the rock (the way a farm is dug underground): the cavern round its east, north and south walls is rock again, so
+// the only open space outside the chamber is west of its west wall, and its two east corners can only be put down from inside the room.
+// Wave 11B note on F2 (Wave 10A: a corner before the two walls that meet at it): once K1 was fixed, taking F2 back no longer spoils the OUTCOME of SC1 or
+// of this tighter SC1t. The step now refuses a blind click, places what it can see and comes back (and F5 leaves the last cell of a ring to the end), so it
+// reaches the corner anyway. F2 is defence in depth now; what it still guarantees, and what its mutation test checks, is the order in the world: each
+// corner of a wall layer goes down before both walls that meet at it.
+const TIGHT = sim => {
+  for (let y = 64; y <= 65; y++) {
+    for (let x = 6; x <= 8; x++) for (let z = -2; z <= 6; z++) sim.set(x, y, z, 'stone')
+    for (let x = 1; x <= 5; x++) for (const z of [-2, -1, 5, 6]) sim.set(x, y, z, 'stone')
+  }
+}
+// corners of the chamber's top wall layer (y 65) put down after one of the two wall cells beside them: [corner, the wall cell placed first]. Only y 65: in y 64
+// the stairs and the slab inside the room are placements too, so F2's corner rule (placement neighbours on both axes) also takes in the wall cells beside them
+function cornersLate(sim) {
+  const at = new Map(sim.placed.map((p, i) => [cellKey(p.at), i])), late = []
+  for (const y of [65]) for (const [x, z, nx] of [[1, 0, 1], [5, 0, -1], [1, 4, 1], [5, 4, -1]]) {
+    const c = cellKey([x, y, z]); if (!at.has(c)) continue
+    for (const n of [[x + nx, y, z], [x, y, z === 0 ? 1 : 3]]) if (at.has(cellKey(n)) && at.get(cellKey(n)) < at.get(c)) late.push([c, cellKey(n)])
+  }
+  return late
+}
+test('SC1t: the chamber cut tight into the rock is built to 100% from inside: every corner before the walls that meet at it, nothing refused, nothing left lying', async context => {
+  const s = await chamber(context, { extra: TIGHT })
+  const { sim, walks, steps, hands } = s
+  const run = await s.runStep(60000)
+  const after = s.progress()
+  context.diagnostic(`SC1t ${JSON.stringify({ error: run.error && String(run.error.stack).slice(0, 300), pct: after.pct, counts: after.counts, wrong: after.work.slice(0, 6).map(w => `${w.x},${w.y},${w.z} ${w.kind}`), refused: sim.refused.slice(0, 3), notes: s.notes.slice(-3), lying: hands.lying(), tries: s.G.state.schematicBuild && s.G.state.schematicBuild.tries, late: cornersLate(sim) })}`)
+  assert.equal(run.error, undefined, String(run.error && run.error.stack))
+  assert.equal(after.complete, true, `100% complete: ${after.pct}% ${JSON.stringify(after.counts)}`)
+  assert.equal(sim.blockName(...CH.stairs), 'oak_stairs'); assert.equal(sim.blockProps(...CH.stairs).facing, 'east')
+  assert.deepEqual(cornersLate(sim), [], 'every corner before both walls that meet at it')
+  assert.deepEqual(hands.lying(), [], 'no item left lying')
+  s.ownKept()
+  const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at), placeOk: p => inChamber(p.at) })
+  context.diagnostic(`SC1t metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
+})
+
+// K2 (Wave 11B, brain/autopilot/mobfarmbuild.js mine()): the digs' drops are collected where they fall. The dig-heavy case: the alcove of SC3b (16 cells
+// of rock behind the cavern's south edge, no lava this time); before the fix 15 cobblestone lay in it at the end.
+async function alcove(context, { libs } = {}) {
+  const s = makeSchematic({ id: 'lab-safe-alcove', origin: HZ.origin, size: HZ.size, cell: SAFE_ALCOVE })
+  const w = await world(context, { prefix: 'alcove-', pos: [1.5, 64, 2.5], bounds: { x0: -10, x1: 12, y0: 54, y1: 74, z0: -6, z1: 12 }, inv: { stone_pickaxe: 1, bread: 12 }, schematics: [s], libs,
+    build: sim => buildCavern(sim, sim => sim.fill(-8, 56, 7, 10, 72, 11, 'stone')) })
+  const started = w.schem.startJob({ id: 'lab-safe-alcove', kind: 'alcove', explicit: true, at: HZ.origin, reason: 'lab: dig the alcove' })
+  assert.equal(started.ok, true, JSON.stringify(started))
+  return { ...w, progress: () => w.schem.progress('lab-safe-alcove', HZ.origin, { attribute: false }) }
+}
+test('K2: every drop of the build\'s digs is picked up where it fell (no item piles, rule 4): the alcove dug out, all 16 cobblestone in the bag, nothing lying, every pickup walk plain', async context => {
+  const s = await alcove(context)
+  const { sim, walks, steps, hands } = s
+  const run = await s.runStep(60000)
+  const p = s.progress()
+  context.diagnostic(`K2 ${JSON.stringify({ error: run.error && String(run.error.stack).slice(0, 300), pct: p.pct, digs: sim.dug.length, pickups: hands.pickups.length, lying: hands.lying(), cobblestone: sim.count('cobblestone'), notes: s.notes.slice(-2) })}`)
+  assert.equal(run.error, undefined, String(run.error && run.error.stack))
+  assert.equal(p.complete, true, `the alcove is dug out: ${p.pct}%`)
+  assert.equal(sim.dug.length, 16)
+  assert.deepEqual(hands.lying(), [], 'nothing lies about after the build')
+  assert.equal(sim.count('cobblestone'), 16, 'every drop in the bag')
+  const fair = playedFairly(sim, walks, steps, { digOk: d => inHz(d.at) })
+  context.diagnostic(`K2 metrics ${JSON.stringify({ runTicks: run.ticks, pickups: hands.pickups.length, ...fair })}`)
 })
 
 // ---------------------------------------------------------------- SC2: Walter's wall between the bot and the site ----------------------------------------------------------------
@@ -545,20 +599,26 @@ test('SC2b: Walter\'s blocks inside the footprint are never dug (the ledger says
   assert.equal(run.error, undefined, String(run.error && run.error.stack))
   assert.ok(wallStands(sim, HIS), 'Walter\'s blocks stand')
   assert.deepEqual(after.work.map(w => [w.x, w.y, w.z, w.kind]).sort(), HIS.map(c => [...c, 'dig']).sort(), 'only his cells are left')
-  // K1 (brain/autopilot/schematicbuild.js reachSee): with Walter's two blocks in the room the step takes its view of the block it clicks ON as a view of
-  // the face it clicks: here it aims floor and wall faces through his blocks. The lab refuses those clicks (the bot retries from elsewhere and gets there);
-  // a vanilla server would take them. Counted here, pinned by the KNOWN-K1 todo below.
-  const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at) && !HIS.some(c => cellKey(c) === cellKey(d.at)), placeOk: p => inChamber(p.at), known: ['place-face-not-in-view'] })
+  // K1 fixed (Wave 11B): before, the step aimed 6 floor and wall clicks through his blocks here (the lab refused them; a vanilla server would have taken
+  // them) and Wave 10A let those through as "known". Now nothing is refused at all, and the digs' drops are picked up (K2).
+  assert.deepEqual(s.hands.lying(), [], 'no item left lying (rule 4)')
+  const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at) && !HIS.some(c => cellKey(c) === cellKey(d.at)), placeOk: p => inChamber(p.at) })
   context.diagnostic(`SC2b metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
 })
 
-test('KNOWN-K1 (brain/autopilot/schematicbuild.js, out of scope): every placement is aimed at a face the bot can see (reachSee checks the block clicked on, not its face)', { todo: 'K1: fix reachSee in brain/autopilot/schematicbuild.js to check the clicked face (los to the face point), not canSee(ref)' }, async context => {
+// K1 (Wave 11B, brain/autopilot/schematicbuild.js reachSee): a placement is clicked only on a face the eye is in front of, in reach, with a clear ray to it.
+// Before: `S.canSee(ref)` (any part of the block clicked ON in view), so SC2b aimed 6 clicks through Walter's blocks. Each click is checked here against
+// the lab's own rules from where the bot stood (eye on the outer side of the face, the ray to the click point meets the block clicked on first).
+test('K1: with Walter\'s blocks in the room every placement is aimed at a face the bot is in front of and sees: none refused as out of view', async context => {
   const s = await chamber(context)
   s.walterPlaces(HIS)
   await s.runStep(60000)
-  const blind = s.sim.refused.filter(r => r.why === 'place-face-not-in-view')
-  context.diagnostic(`KNOWN-K1 ${JSON.stringify({ blind: blind.length, first: blind.slice(0, 2) })}`)
-  assert.deepEqual(blind, [], 'no placement aimed at a face out of view')
+  const blind = s.sim.refused.filter(r => /^place-face-/.test(r.why))
+  const behind = s.sim.placed.filter(p => { const e = [p.from[0], p.from[1] + 1.62, p.from[2]], c = [p.ref[0] + 0.5 + p.face[0] * 0.5, p.ref[1] + 0.5 + p.face[1] * 0.5, p.ref[2] + 0.5 + p.face[2] * 0.5]; return (e[0] - c[0]) * p.face[0] + (e[1] - c[1]) * p.face[1] + (e[2] - c[2]) * p.face[2] <= 0 })
+  context.diagnostic(`K1 ${JSON.stringify({ blind: blind.length, first: blind.slice(0, 2), behind: behind.length, places: s.sim.placed.length })}`)
+  assert.deepEqual(blind, [], 'no placement aimed at a face out of view or turned away')
+  assert.deepEqual(behind, [], 'every click from in front of its face')
+  assert.equal(s.sim.placed.length, 34)
 })
 
 // brain/schematic with production files changed (index.js compiled from its changed text)
@@ -623,6 +683,7 @@ test('SC3: lava wanted, lava behind a dig, water in an open cell: no lava is pla
   const after = s.progress(), job = s.schem.job()
   context.diagnostic(`SC3 ${JSON.stringify({ ran, pct: after.pct, counts: after.counts, wrong: after.work.map(w => `${w.x},${w.y},${w.z} ${w.kind}`), job: { state: job.state, workedMs: job.workedMs, sinceProgressMs: job.sinceProgressMs }, notes: s.notes, lessons: s.lessons(), stuck: s.G.state.schematicBuild && s.G.state.schematicBuild.stuck, lying: s.hands.lying() })}`)
   assert.deepEqual(s.held, [], 'the lava bucket was never in the hand')
+  assert.deepEqual(s.hands.lying(), [], 'no item left lying (rule 4; 8 cobblestone before K2 was fixed)')
   assert.equal(sim.blockName(...HZ.lava), 'lava', 'the lava pocket is where it was')
   assert.equal(sim.blockName(...HZ.hot), 'stone', 'the rock in front of the lava was not dug')
   assert.equal(sim.blockName(...HZ.water), 'water', 'the water is where it was')
@@ -673,13 +734,14 @@ test('SC4: cancelled after some digs and placements, then resumed: the abort lea
   assert.equal(sim.blockName(...CH.stairs), 'oak_stairs'); assert.deepEqual([props(CH.stairs).facing, props(CH.stairs).half], ['east', 'bottom'])
   assert.equal(sim.blockName(...CH.hatch), 'oak_trapdoor'); assert.deepEqual([props(CH.hatch).facing, props(CH.hatch).half, props(CH.hatch).open], ['north', 'top', false])
   assert.equal(sim.blockName(...CH.torch), 'torch')
-  // every item accounted for: what the bag holds and what lies about = what it carried + what the digs dropped - what it placed
+  // every item accounted for, in the bag (K2 fixed, Wave 11B): what it carried + what the digs dropped - what it placed
   const dropOf = (d) => DROPS[d.name]
   const expect = { ...CH_OWN, ...CH_KIT, oak_trapdoor: 0 }
   for (const d of sim.dug) if (dropOf(d)) expect[dropOf(d)] = (expect[dropOf(d)] || 0) + 1
   for (const p of sim.placed) expect[p.item] -= 1
-  const have = { ...sim.inv() }; for (const l of hands.lying()) have[l.name] = (have[l.name] || 0) + l.count
-  for (const [k, n] of Object.entries(expect)) assert.equal(have[k] || 0, n, `${k}: bag + ground`)
+  assert.deepEqual(hands.lying(), [], 'no item left lying (rule 4)')
+  const have = sim.inv()
+  for (const [k, n] of Object.entries(expect)) assert.equal(have[k] || 0, n, `${k}: in the bag`)
   s.ownKept()
   const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at), placeOk: p => inChamber(p.at) })
   context.diagnostic(`SC4 metrics ${JSON.stringify({ firstTicks: first.ticks, resumeTicks: second.ticks, placedBefore, dugBefore, ...fair })}`)
@@ -703,6 +765,7 @@ test('SC3b: a job that sites itself never picks a site whose digs touch lava: it
   context.diagnostic(`SC3b ${JSON.stringify({ at, cost: started.job.siteCost, pct: p.pct, counts: p.counts, state: w.schem.job().state, notes: w.notes.slice(-3), lying: w.hands.lying().length })}`)
   assert.equal(run.error, undefined, String(run.error && run.error.stack))
   assert.equal(w.sim.blockName(...POCKET), 'lava', 'the lava pocket is where it was')
+  assert.deepEqual(w.hands.lying(), [], 'no item left lying (rule 4; 15 cobblestone before K2 was fixed)')
   assert.equal(p.complete, true, `the alcove is finished at ${at}: ${p.pct}% ${JSON.stringify(p.counts)}`)
   assert.equal(w.schem.job().state, 'complete')
   const near = (c) => Math.max(Math.abs(c[0] - POCKET[0]), Math.abs(c[1] - POCKET[1]), Math.abs(c[2] - POCKET[2])) <= 1
@@ -725,9 +788,77 @@ test('SC5: a closed chamber is finished from the outside: 100%, the torch and th
   assert.equal(run.error, undefined, String(run.error && run.error.stack))
   assert.equal(p.complete, true, `100% complete: ${p.pct}% ${JSON.stringify(p.counts)}`)
   assert.equal(sim.blockName(...CH.torch), 'torch'); assert.equal(sim.blockName(...CH.slab), 'stone_slab')
+  assert.deepEqual(s.hands.lying(), [], 'no item left lying (rule 4)')
   assert.ok(!(at.x >= 1 && at.x < 6 && at.z >= 0 && at.z < 5), 'the bot is outside the chamber: ' + at)
   const fair = playedFairly(sim, walks, steps, { digOk: d => inChamber(d.at), placeOk: q => inChamber(q.at) })
   context.diagnostic(`SC5 metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
+})
+
+// ================================================================ SC6: a free-standing wall two blocks high ================================================================
+// Open air over a stone floor (y 63). The design (a yard, 12x3x4 = 144 checked cells: over the loop's 120-cell bar; "wall" alone is an everyday job
+// the loop never follows a schematic for) is a straight wall, one thick and two high, along x at z 1 (x 0..11, y 64..65), with open space wanted on
+// both sides of it (z 0, 2 and 3). The bot starts in line with the wall, west of its end. Every top-row block is placed on the TOP face of the block
+// under it (y 65.0): a face an eye on the floor (y 65.62) sees only from close by, at a shallow angle, past the top-row blocks already placed.
+// Nothing to dig.
+const WL = { origin: [0, 63, 0], size: [12, 3, 4], start: [-3.5, 64, 1.5] }
+const wallCell = (x, y, z) => y === 0 ? { role: 'solid', block: 'stone' } : z === 1 ? { role: 'solid', block: 'stone' } : { role: 'air' }
+const inWall = ([x, y, z]) => x >= 0 && x <= 11 && y >= 63 && y <= 65 && z >= 0 && z <= 3
+async function tallWall(context, { libs } = {}) {
+  const s = makeSchematic({ id: 'lab-wall', kind: 'yard', origin: WL.origin, size: WL.size, cell: wallCell })
+  const w = await world(context, { prefix: 'wall-', pos: WL.start, bounds: { x0: -10, x1: 16, y0: 54, y1: 74, z0: -8, z1: 10 }, inv: { ...CH_OWN, cobblestone: 32 }, schematics: [s], libs,
+    build: sim => sim.fill(-8, 56, -6, 14, 63, 8, 'stone') })
+  const started = w.schem.startJob({ id: 'lab-wall', kind: 'yard', explicit: true, at: WL.origin, reason: 'lab: a wall two high' })
+  assert.equal(started.ok, true, JSON.stringify(started))
+  return { ...w, progress: () => w.schem.progress('lab-wall', WL.origin, { attribute: false }) }
+}
+test('SC6: a free-standing wall two blocks high is built to 100%: every top-row block clicked on a top face the eye is above and sees, nothing refused, no item left lying', async context => {
+  const s = await tallWall(context)
+  const { sim, walks, steps, hands } = s
+  const before = s.progress()
+  context.diagnostic(`SC6 before ${JSON.stringify({ pct: before.pct, counts: before.counts })}`)
+  const run = await s.runStep(60000)
+  const after = s.progress()
+  const blind = sim.refused.filter(r => r.why === 'place-face-not-in-view' || r.why === 'place-face-turned-away')
+  context.diagnostic(`SC6 ${JSON.stringify({ error: run.error && String(run.error.stack).slice(0, 300), pct: after.pct, counts: after.counts, wrong: after.work.slice(0, 6).map(w => `${w.x},${w.y},${w.z} ${w.kind}`), blind: blind.length, refused: sim.refused.slice(0, 3), notes: s.notes.slice(-4), stuck: s.G.state.schematicBuild && s.G.state.schematicBuild.stuck, lying: hands.lying() })}`)
+  assert.equal(run.error, undefined, String(run.error && run.error.stack))
+  assert.equal(after.complete, true, `100% complete: ${after.pct}% ${JSON.stringify(after.counts)}`)
+  assert.deepEqual(blind, [], 'no click on a face turned away or out of view')
+  for (const p of sim.placed.filter(q => q.at[1] === 65)) assert.ok(p.from[1] + 1.62 > 65, 'a top face clicked from above: ' + JSON.stringify(p))
+  assert.deepEqual(hands.lying(), [], 'no item left lying')
+  const fair = playedFairly(sim, walks, steps, { placeOk: p => inWall(p.at) })
+  context.diagnostic(`SC6 metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
+})
+
+// ================================================================ SC7: eaves on the far side of a wall ================================================================
+// Open air over a stone floor (y 63). A wall two high already stands along x at z 1 (x 0..9, y 64..65). The design (10x3x4 = 120 checked cells) keeps it
+// and wants a row of eaves on its SOUTH side (x 2..7, y 65, z 2) with open space under them: no block below an eave to put it on, so each is clicked on
+// the south face of the wall block beside it. The bot starts NORTH of the wall. From there the wall block is in plain view, its south face never: the
+// stand spot has to be picked by the face (round the end of the wall), not by the block.
+const EV = { origin: [0, 63, 0], size: [10, 3, 4], start: [4.5, 64, -2.5] }
+const eaveCell = (x, y, z) => y === 0 ? { role: 'solid', block: 'stone' } : z === 1 ? { role: 'solid', block: 'stone' } : (z === 2 && y === 2 && x >= 2 && x <= 7) ? { role: 'solid', block: 'stone' } : { role: 'air' }
+async function eaves(context, { libs } = {}) {
+  const s = makeSchematic({ id: 'lab-eaves', kind: 'yard', origin: EV.origin, size: EV.size, cell: eaveCell })
+  const w = await world(context, { prefix: 'eaves-', pos: EV.start, bounds: { x0: -10, x1: 20, y0: 54, y1: 74, z0: -10, z1: 12 }, inv: { ...CH_OWN, cobblestone: 16 }, schematics: [s], libs,
+    build: sim => { sim.fill(-8, 56, -8, 18, 63, 10, 'stone'); for (let x = 0; x <= 9; x++) for (let y = 64; y <= 65; y++) sim.set(x, y, 1, 'stone') } })
+  const started = w.schem.startJob({ id: 'lab-eaves', kind: 'yard', explicit: true, at: EV.origin, reason: 'lab: eaves on the far side' })
+  assert.equal(started.ok, true, JSON.stringify(started))
+  return { ...w, progress: () => w.schem.progress('lab-eaves', EV.origin, { attribute: false }) }
+}
+test('SC7: eaves hung on the far face of a wall are put up from the side that face looks to: 100%, every click from in front of its face, nothing refused', async context => {
+  const s = await eaves(context)
+  const { sim, walks, steps } = s
+  const before = s.progress()
+  const run = await s.runStep(60000)
+  const after = s.progress()
+  context.diagnostic(`SC7 ${JSON.stringify({ error: run.error && String(run.error.stack).slice(0, 300), before: before.pct, pct: after.pct, counts: after.counts, refused: sim.refused.slice(0, 3), stuck: s.G.state.schematicBuild && s.G.state.schematicBuild.stuck, from: sim.placed.map(p => p.from), notes: s.notes.slice(-3) })}`)
+  assert.equal(run.error, undefined, String(run.error && run.error.stack))
+  assert.equal(after.complete, true, `100% complete: ${after.pct}% ${JSON.stringify(after.counts)}`)
+  assert.equal(sim.placed.length, 6)
+  for (const p of sim.placed) { assert.deepEqual([p.ref[2], p.face.join()], [1, '0,0,1'], 'clicked on the wall\'s south face'); assert.ok(p.from[2] > 2, 'from south of the face: ' + JSON.stringify(p)) }
+  // the cost a wrong stand spot adds is walking: before the spots were picked by the face it took ~100 walks (976 ticks) to stumble round the wall
+  assert.ok(walks.length <= 12, 'at most two walks a click: ' + walks.length)
+  const fair = playedFairly(sim, walks, steps, { placeOk: p => p.at[1] === 65 && p.at[2] === 2 })
+  context.diagnostic(`SC7 metrics ${JSON.stringify({ runTicks: run.ticks, ...fair })}`)
 })
 
 // ---------------------------------------------------------------- SC2c: the job left with only Walter's blocks ----------------------------------------------------------------
@@ -769,10 +900,12 @@ test('mutation F1 (stairs and chests before the walls of their layer, looksFirst
   context.diagnostic(`F1 mutant ${JSON.stringify({ pct: r.p.pct, stairs: r.stairs, wrong: r.p.work.slice(0, 3).map(w => `${w.x},${w.y},${w.z} ${w.kind}`), refused: r.refused.length })}`)
   assert.ok(!(r.p.complete && r.stairs === 'east' && !r.refused.length), 'the F1 mutant must fail SC1')
 })
-test('mutation F2 (a corner before the two walls that meet at it): taken back, SC1 is not built right', async context => {
-  const r = await chamberWith(context, MUTANTS.F2)
-  context.diagnostic(`F2 mutant ${JSON.stringify({ pct: r.p.pct, stairs: r.stairs, wrong: r.p.work.slice(0, 3).map(w => `${w.x},${w.y},${w.z} ${w.kind}`), refused: r.refused.slice(0, 2) })}`)
-  assert.ok(!(r.p.complete && r.stairs === 'east' && !r.refused.length), 'the F2 mutant must fail SC1')
+// Wave 11B: with K1 fixed the F2 mutant builds SC1 and SC1t to 100% (see SC1t's note): the outcome is reported, the order in the world is what fails
+test('mutation F2 (a corner before the two walls that meet at it): taken back, SC1t puts corners down after their walls', async context => {
+  const r = await chamberWith(context, MUTANTS.F2, { extra: TIGHT })
+  const late = cornersLate(r.s.sim)
+  context.diagnostic(`F2 mutant ${JSON.stringify({ pct: r.p.pct, stairs: r.stairs, refused: r.refused.length, late: late.length, first: late.slice(0, 3) })}`)
+  assert.ok(late.length > 0 || !(r.p.complete && r.stairs === 'east' && !r.refused.length), 'the F2 mutant must fail SC1t')
 })
 test('mutation F3 (only hazard work left: stuck now, a lesson for a person): taken back, SC3 stays "building"', async context => {
   const s = await hazards(context, { libs: fixReverted(MUTANTS.F3) })
@@ -802,4 +935,56 @@ test('mutation F6 (only cells never ours to dig left: stuck now): taken back, SC
   const ran = await revisit(s, 2)
   context.diagnostic(`F6 mutant ${JSON.stringify({ ran, state: s.schem.job().state })}`)
   assert.notEqual(s.schem.job().state, 'stuck', 'the F6 mutant must fail SC2c')
+})
+
+// ================================================================ Wave 11B: the K1 and K2 fixes, each taken back alone ================================================================
+// The step's hands (schematicbuild.js) and the dig routine they borrow (mobfarmbuild.js mine()) compiled from changed text on the final code; the
+// scenario that pins each fix must fail again.
+const SB = '../brain/autopilot/schematicbuild', MFB = '../brain/autopilot/mobfarmbuild'
+const MUTANTS_11B = {
+  // the click check back to "some part of the block clicked on is in view" (the stand spots are still picked by the face)
+  K1_CHECK: { [SB]: [[': faceSeen(ref, face, half))', ': S.eye().distanceTo(clickPoint(ref, face, half)) <= REACH && S.canSee(refB))']] },
+  // the stand spots back to los.viewpoints (spots that see the BLOCK), the face check kept
+  K1_STAND: { [SB]: [[': faceViewpoints(cell, ref, face, half)', ': los.viewpoints(bot, cellV(ref), { reach: 4.9, max: 10 })']] },
+  // mine() without collecting its drops
+  K2: { [MFB]: [['    await collectDrops(p, before)                   // a failed gravel dig dropped things too\n', '']] }
+}
+const libs11B = (k) => k === 'K2' ? { mobfarmbuild: loadMutated(MFB, MUTANTS_11B.K2) } : { schematicbuild: loadMutated(SB, MUTANTS_11B[k]) }
+// SC6 (the wall two high) built by a mutant: is it all right? (100%, no blind click, no top face clicked from below)
+async function wallWith(context, k) {
+  const s = await tallWall(context, { libs: libs11B(k) })
+  const run = await s.runStep(60000)
+  const p = s.progress(), blind = s.sim.refused.filter(r => /^place-face-/.test(r.why))
+  return { s, run, p, blind, ok: !run.error && p.complete && !blind.length && !s.sim.refused.length }
+}
+test('mutation K1 check (the clicked face in view, not the block): taken back, SC6 clicks faces it cannot see', async context => {
+  const r = await wallWith(context, 'K1_CHECK')
+  context.diagnostic(`K1 check mutant SC6 ${JSON.stringify({ pct: r.p.pct, blind: r.blind.length, first: r.blind.slice(0, 2), stuck: Object.keys((r.s.G.state.schematicBuild || {}).stuck || {}).length })}`)
+  assert.ok(!r.ok, 'the K1 check mutant must fail SC6')
+  // and the K1 test's own scenario (Walter's blocks in the room)
+  const s = await chamber(context, { libs: libs11B('K1_CHECK') })
+  s.walterPlaces(HIS)
+  await s.runStep(60000)
+  const blind = s.sim.refused.filter(q => /^place-face-/.test(q.why))
+  context.diagnostic(`K1 check mutant SC2b ${JSON.stringify({ blind: blind.length })}`)
+  assert.ok(blind.length > 0, 'the K1 check mutant must fail the K1 test')
+})
+// (SC1, SC1t, SC2b, SC4, SC5 and SC6 all still build cleanly with this mutant: there the nearest spots that see the block include one that sees the face.
+// Only a face turned away from the bot, as in SC7, needs the spots picked by the face; there the mutant still gets there, by ~100 walks of trial.)
+test('mutation K1 stand spots (spots that see the clicked face): taken back, SC7 hops between spots that see only the near side of the wall', async context => {
+  const s = await eaves(context, { libs: libs11B('K1_STAND') })
+  const run = await s.runStep(60000)
+  const p = s.progress()
+  context.diagnostic(`K1 stand mutant SC7 ${JSON.stringify({ error: run.error && String(run.error).slice(0, 200), pct: p.pct, counts: p.counts, refused: s.sim.refused.length, stuck: Object.values((s.G.state.schematicBuild || {}).stuck || {}).slice(0, 2), placed: s.sim.placed.length, walks: s.walks.length, ticks: run.ticks })}`)
+  assert.ok(!(p.complete && !s.sim.refused.length && s.walks.length <= 12), 'the K1 stand-spot mutant must fail SC7')
+})
+test('mutation K2 (mine() collects its drops): taken back, the alcove and the chamber leave item piles', async context => {
+  const s = await alcove(context, { libs: libs11B('K2') })
+  await s.runStep(60000)
+  const lying = s.hands.lying()
+  const c = await chamber(context, { libs: libs11B('K2') })
+  await c.runStep(60000)
+  context.diagnostic(`K2 mutant ${JSON.stringify({ alcoveLying: lying.length, alcovePct: s.progress().pct, chamberLying: c.hands.lying() })}`)
+  assert.ok(lying.length > 0, 'the K2 mutant must fail the K2 test (items lie in the alcove)')
+  assert.ok(c.hands.lying().length > 0, 'the K2 mutant must fail SC1 (items lie in the chamber)')
 })

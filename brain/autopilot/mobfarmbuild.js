@@ -170,6 +170,7 @@ module.exports = function mobfarmbuild(G, S, M, api, log) {
       return havePick()
     }
     if (S.freeSlots() < 2) { lastWhy = 'the bag is full'; return 'bagfull' }
+    const before = itemIds()
     let dug = false
     for (let attempt = 0; attempt < 3 && !dug; attempt++) {
       // a pickaxe can break in the middle of a block: look again each time
@@ -183,14 +184,45 @@ module.exports = function mobfarmbuild(G, S, M, api, log) {
     }
     if (!dug) return 'fail'
     // a gravel or sand column above refills the cell as it falls: keep digging until it stays open
-    for (let i = 0; i < 12; i++) {
+    let r = null
+    for (let i = 0; i < 12 && !r; i++) {
       await sleep(300)
       const nb = S.block(p)
-      if (!nb || S.passable(nb)) return 'ok'
-      if (!/gravel|sand|concrete_powder|suspicious/.test(nb.name)) return 'ok'
-      if (!(await S.digBlock(nb, { force: true }))) return 'fail'
+      if (!nb || S.passable(nb)) r = 'ok'
+      else if (!/gravel|sand|concrete_powder|suspicious/.test(nb.name)) r = 'ok'
+      else if (!(await S.digBlock(nb, { force: true }))) r = 'fail'
     }
-    return S.passable(S.block(p)) ? 'ok' : 'fail'
+    if (!r) r = S.passable(S.block(p)) ? 'ok' : 'fail'
+    await collectDrops(p, before)                   // a failed gravel dig dropped things too
+    return r
+  }
+  // K2 (lab test/schematic.physics.test.js SC1, SC3, SC3b): mine() left every drop where it fell (2 cobblestone in the chamber's floor hatch, 15 in a dug
+  // alcove), and rule 4 says no item piles. The drops of a dig are the item entities that were not there before it and lie within 3 of the cell; each is
+  // walked to by S.pickup (a plain walk: no digging, no escalation, the zone rules) unless the bot already touches it, then the bot stays put through
+  // vanilla's 10-tick pickup delay. Bounded: about 5 s a drop at most, and a full bag stops it (said in lastWhy, never a pile left without a word).
+  // Transferable: an action that makes a by-product owns cleaning it up, at the place it makes it; a periodic sweep elsewhere misses what is buried
+  // or built over in between (the hatch was placed on top of its own drops).
+  const itemIds = () => { const s = new Set(); if (typeof S.itemEntities === 'function') for (const e of S.itemEntities(16)) s.add(e.id); return s }
+  const touches = (e) => { const a = e.position, b = bot.entity.position; return !!a && Math.abs(a.x - b.x) <= 1.3 && Math.abs(a.z - b.z) <= 1.3 && a.y + 0.25 >= b.y - 0.5 && a.y <= b.y + 2.3 }
+  async function collectDrops(p, before) {
+    if (typeof S.itemEntities !== 'function' || typeof S.pickup !== 'function') return 0
+    const c = p.offset(0.5, 0.5, 0.5)
+    const fresh = () => S.itemEntities(16).filter(e => !before.has(e.id) && e.position && e.position.distanceTo(c) <= 3)
+    let drops = fresh()
+    for (let t = 0; t < 6 && !drops.length; t++) { await sleep(100); drops = fresh() }    // the server's spawn packet can trail the block change
+    let got = 0
+    for (const e of drops) {
+      const live = () => bot.entities[e.id] === e
+      if (!live()) { got++; continue }
+      if (S.freeSlots() < 1) { lastWhy = 'the bag is full: a drop left at ' + S.flo(e.position); break }
+      if (!touches(e)) {
+        try { await S.pickup(6, 4000, { entity: e, allowed: () => live() && e.position.distanceTo(c) <= 4 }) } catch (err) { if (S.isAbort(err) || err.name === 'StepTimeout') throw err }
+      }
+      for (let t = 0; t < 10 && live() && touches(e); t++) await sleep(100)
+      if (!live()) got++
+      else lastWhy = 'a drop could not be reached at ' + S.flo(e.position)
+    }
+    return got
   }
   async function open(c) {
     if (air(c)) return true

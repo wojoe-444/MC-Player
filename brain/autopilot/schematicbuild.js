@@ -40,22 +40,71 @@ module.exports = function schematicbuild(G, S, M, api, log) {
   const why = (m) => { lastWhy = m; return false }
 
   // ------------------------------------------------------------------ reaching and seeing
-  // the reach is measured to the face that is clicked (a pit one block wide and two deep is reached from the top: the block's centre is 4.6 away, its top face 3.6)
-  const faceTo = (ref, face) => S.eye().distanceTo(cellV(ref).offset(0.5 + (face ? face[0] * 0.5 : 0), 0.5 + (face ? face[1] * 0.5 : 0), 0.5 + (face ? face[2] * 0.5 : 0)))
+  // A click is judged at the point mineflayer clicks: the centre of the clicked face, a quarter up or down on a side face for `half` (a slab, stairs, a
+  // trapdoor). The reach is measured to that point (a pit one block wide and two deep is reached from the top: the block's centre is 4.6 away, its top face 3.6).
+  const REACH = 4.3                                               // the hands' 4.5, less the slack of standing off a cell's centre
+  const los = require('../los')
+  const clickPoint = (ref, face, half) => {
+    let dy = 0.5 + face[1] * 0.5
+    if (face[1] === 0) { if (half === 'top') dy += 0.25; else if (half === 'bottom') dy -= 0.25 }
+    return cellV(ref).offset(0.5 + face[0] * 0.5, dy, 0.5 + face[2] * 0.5)
+  }
+  const rayWorld = () => { try { const w = los.fastRayWorld(bot); if (w && typeof w.raycast === 'function') return w } catch { /* the plain world */ } return bot.world }
+  // K1 (lab test/schematic.physics.test.js SC2b, SC6): `canSee(ref)` says that SOME part of the block clicked on is in view, not the face that is clicked. The
+  // step clicked the floor's top face through the wall block it had just put beside it, and top faces from below. A face is in view from `eye` when
+  //   the eye is on its outer side ((eye - point) . face > 0: never a top face from below, never a hidden back face),
+  //   the click point is in reach, and
+  //   the first block on the ray from the eye to just inside the face is the block clicked on (nothing else in the way, Walter's blocks included; the ray runs
+  //   on a little so the top of a bottom slab, below its cell's face, counts as seen).
+  // The same rule as brain/schematic/follow.js eyeSees and brain/lighting/torches.js topInView. Transferable: judge an action by the exact thing it acts on
+  // (this face, this point), never by a looser proxy (the block); the proxy passes where the act fails.
+  function faceSeen(ref, face, half, eye = S.eye()) {
+    const pt = clickPoint(ref, face, half)
+    if ((eye.x - pt.x) * face[0] + (eye.y - pt.y) * face[1] + (eye.z - pt.z) * face[2] <= 0) return false
+    if (eye.distanceTo(pt) > REACH) return false
+    const aim = pt.offset(-face[0] * 0.01, -face[1] * 0.01, -face[2] * 0.01), d = aim.minus(eye), len = d.norm()
+    if (len < 1e-6) return true
+    let hit = null
+    try { hit = rayWorld().raycast(eye, d.scaled(1 / len), len + 0.6) } catch { return false }
+    return !!hit && !!hit.position && hit.position.x === ref[0] && hit.position.y === ref[1] && hit.position.z === ref[2]
+  }
   const inCell = (c) => { const p = bot.entity.position, x = Math.floor(p.x), z = Math.floor(p.z), y = Math.floor(p.y); return x === c[0] && z === c[2] && (y === c[1] || y + 1 === c[1]) }
   async function walkTo(c, ms = 20000) {
     if (here().equals(cellV(c))) return true
     if ((await S.goto(new goals.GoalBlock(c[0], c[1], c[2]), { dig: false, ms, escalate: false })).ok) return true
     return S.dist(cellV(c).offset(0.5, 0, 0.5)) < 1.2
   }
-  // a spot from which `ref` (a cell holding a block) is in reach and in view, and the bot is not inside `cell` (a block cannot be placed where the player stands)
-  async function reachSee(cell, ref, face, standHint) {
+  // Standable cells (open feet and head, a block with a collision box under the feet) whose eye, at the cell's centre, has the clicked face in view, the
+  // placement's own cell not in its column; nearest to the bot first. (los.viewpoints answers "the block is in view", the K1 question; this answers the click's.)
+  function faceViewpoints(cell, ref, face, half, max = 10) {
+    const pt = clickPoint(ref, face, half), me = bot.entity.position, out = []
+    const open = (b) => !!b && b.boundingBox === 'empty' && !/^(lava|water|fire|soul_fire)$/.test(b.name)
+    for (let dx = -5; dx <= 5; dx++) for (let dz = -5; dz <= 5; dz++) {
+      const x = Math.floor(pt.x) + dx, z = Math.floor(pt.z) + dz
+      if (Math.hypot(x + 0.5 - pt.x, z + 0.5 - pt.z) > REACH) continue
+      for (let dy = -5; dy <= 3; dy++) {
+        const y = Math.floor(pt.y) + dy
+        if (x === cell[0] && z === cell[2] && (y === cell[1] || y + 1 === cell[1])) continue
+        const eye = v(x + 0.5, y + los.EYE, z + 0.5)
+        if (eye.distanceTo(pt) > REACH) continue
+        const feet = S.block(v(x, y, z)), head = S.block(v(x, y + 1, z)), floor = S.block(v(x, y - 1, z))
+        if (!open(feet) || !open(head) || !floor || floor.boundingBox !== 'block') continue
+        if (!faceSeen(ref, face, half, eye)) continue
+        out.push({ f: v(x, y, z), d: Math.hypot(x + 0.5 - me.x, y - me.y, z + 0.5 - me.z) })
+      }
+    }
+    return out.sort((a, b) => a.d - b.d).slice(0, max).map(o => o.f)
+  }
+  // A spot from which the clicked face of `ref` is in reach and in view, and the bot is not inside `cell` (a block cannot be placed where the player
+  // stands). `half`: the click's height on a side face. `use`: the block itself is used (a trapdoor toggled: bot.activateBlock aims at its centre), so the
+  // block in view is the question there.
+  async function reachSee(cell, ref, face, standHint, { half, use = false } = {}) {
     const refB = S.block(cellV(ref)); if (!refB) return false
-    const ok = () => faceTo(ref, face) <= 4.3 && S.canSee(refB) && !inCell(cell)
+    const ok = () => !inCell(cell) && (use ? S.eye().distanceTo(cellV(ref).offset(0.5, 0.5, 0.5)) <= REACH && S.canSee(refB) : faceSeen(ref, face, half))
     if (standHint) { const sb = S.block(cellV(standHint)), hb = S.block(cellV([standHint[0], standHint[1] + 1, standHint[2]])); if (sb && hb && sb.boundingBox === 'empty' && hb.boundingBox === 'empty') { await walkTo(standHint, 15000); if (ok()) return true } }
     if (ok()) return true
-    const los = require('../los')
-    for (const f of los.viewpoints(bot, cellV(ref), { reach: 4.9, max: 10 })) {
+    const spots = use ? los.viewpoints(bot, cellV(ref), { reach: REACH, max: 10 }) : faceViewpoints(cell, ref, face, half)
+    for (const f of spots) {
       if (f.x === cell[0] && f.z === cell[2] && (f.y === cell[1] || f.y + 1 === cell[1])) continue
       const r = await S.goto(new goals.GoalBlock(f.x, f.y, f.z), { dig: false, ms: 15000, escalate: false })
       if ((r.ok || S.dist(f.offset(0.5, 0, 0.5)) < 1.2) && ok()) return true
@@ -100,7 +149,7 @@ module.exports = function schematicbuild(G, S, M, api, log) {
       if (!item) { out.missing[s.item] = (out.missing[s.item] || 0) + 1; return }
     }
     // standing in the cell itself is the common reason a placement does nothing: reachSee never picks such a spot
-    if (!(await reachSee([s.x, s.y, s.z], s.ref, s.face, s.stand))) { if (markTry(s, 'no spot with a view of ' + s.ref.join(','))) out.skipped++; return }
+    if (!(await reachSee([s.x, s.y, s.z], s.ref, s.face, s.stand, { half: s.half }))) { if (markTry(s, 'no spot with a view of ' + s.ref.join(','))) out.skipped++; return }
     const sneak = INTERACTIVE.test(refB.name)
     if (sneak) bot.setControlState('sneak', true)
     let placed = false
@@ -144,7 +193,7 @@ module.exports = function schematicbuild(G, S, M, api, log) {
 
   async function toggleStep(s, out) {
     const b = bot.blockAt(cellV([s.x, s.y, s.z]), false); if (!b || !/_trapdoor$/.test(b.name)) return
-    if (!(await reachSee([s.x, s.y, s.z], [s.x, s.y, s.z], [0, 1, 0], null))) { if (markTry(s, 'no spot to reach the trapdoor')) out.skipped++; return }
+    if (!(await reachSee([s.x, s.y, s.z], [s.x, s.y, s.z], [0, 1, 0], null, { use: true }))) { if (markTry(s, 'no spot to reach the trapdoor')) out.skipped++; return }
     try { await bot.activateBlock(b); await sleep(250) } catch { if (markTry(s, 'cannot use the trapdoor')) out.skipped++; return }
     out.placed++
   }
