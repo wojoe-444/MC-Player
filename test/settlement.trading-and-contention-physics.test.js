@@ -569,9 +569,10 @@ test('scenario 2c: the food plot chest behind a player\'s cobblestone wall is re
   context.diagnostic(`scenario 2c ${JSON.stringify({ ticks: run.ticks, ...fair })}`)
 })
 
-test('scenario 2c (mutation check): brain/foodplot/engine.js walking with the raw tryGoto digs through the closet wall', async context => {
+test('scenario 2c (mutation check): brain/foodplot/engine.js walking with an escalating tryGoto digs through the closet wall', async context => {
   const w = await walled(context)
-  const lib = mutant('../brain/foodplot/engine', 'makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })', 'makeMover({ bot, goals, tryGoto, safehand, stopNav })')
+  // After #808 also enforced escalate: false in brain/routines/move.js, strip both layers to prove the lab catches an escalating walk.
+  const lib = mutant('../brain/foodplot/engine', 'makeMover({ bot, goals, tryGoto: plainGoto, safehand, stopNav })', 'makeMover({ bot, goals, tryGoto: (g, l, ms, o) => tryGoto(g, l, ms, { ...(o || {}), escalate: true }), safehand, stopNav })')
   await runPlot(w, lib)
   assert.ok(w.sim.dug.some(d => d.name === 'cobblestone' && d.at[2] === 4), JSON.stringify(w.sim.dug))
 })
