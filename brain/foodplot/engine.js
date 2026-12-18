@@ -83,8 +83,12 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (sum.actions >= C.maxActionsPerRun) throw new Capped(`${sum.actions} actions`)
     if (now() - sum.t0 > C.maxRunMs) throw new Capped('the time budget')
   }
-  async function reach(ctx, c, y) {
-    const r = await mover.goto(ctx, new goals.GoalNear(c.x, y, c.z, 2), 'the food plot', 20000)
+  // Next to a cell (within 2). The goal is at the SOIL layer: a bot standing on farmland (15/16 high) has its feet floored into the soil cell while
+  // the planner puts it a node higher, so a goal at the crop layer was "reached" for the planner (an empty path) and never for the arrival check:
+  // the walk stood still for its 20 s and the cell was skipped as unreachable (test/foodplot-and-charcoal-physics.test.js F1). At the soil layer
+  // the planner is the stricter of the two, so the walk ends where both agree.
+  async function reach(ctx, c) {
+    const r = await mover.goto(ctx, new goals.GoalNear(c.x, Y(), c.z, 2), 'the food plot', 20000)
     return !!(r && r.ok)
   }
   const standingIn = (c) => Math.floor(bot.entity.position.x) === c.x && Math.floor(bot.entity.position.z) === c.z
@@ -254,7 +258,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (!g || !P.TILLABLE.has(g.name)) return false
       const hoe = find(it => /_hoe$/.test(it.name))
       if (!hoe) { sum.needs.add('a hoe'); return false }
-      if (!(await reach(ctx, c, y + 1))) { sum.unreachable++; return false }
+      if (!(await reach(ctx, c))) { sum.unreachable++; return false }
       if (!(await los.ensure(ctx, g, 'the food plot'))) { sum.noSight++; return false }
       try { await bot.equip(hoe, 'hand'); await bot.lookAt(v(c.x + 0.5, y + 1, c.z + 0.5), true); await bot.activateBlock(at(c.x, y, c.z), UP) } catch (e) { log(`till ${c.k}: ${e.message}`) }
       sum.actions++
@@ -273,7 +277,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (!g || g.name !== 'farmland' || !a || !AIRISH.test(a.name)) return false
       const seed = find(it => it.name === P.CROP.item)
       if (!seed) { sum.needs.add('carrots'); return false }
-      if (!(await reach(ctx, c, y + 1))) { sum.unreachable++; return false }
+      if (!(await reach(ctx, c))) { sum.unreachable++; return false }
       if (!(await los.ensure(ctx, g, 'the food plot'))) { sum.noSight++; return false }
       try { await bot.equip(seed, 'hand'); await bot.placeBlock(g, UP) } catch (e) { log(`plant ${c.k}: ${e.message}`) }   // a timeout often means it worked: the world decides
       sum.actions++
@@ -301,20 +305,44 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       await deposit(ctx, sum, capacity)
       if (bot.inventory.emptySlotCount() < C.minFreeSlots) throw new Full()
     }
-    if (!(await reach(ctx, c, y + 1))) { sum.unreachable++; return }
+    if (!(await reach(ctx, c))) { sum.unreachable++; sum.ripeMissed++; return }
     const crop = at(c.x, y + 1, c.z)
-    if (!(await los.ensure(ctx, crop, 'a carrot'))) { sum.noSight++; return }
+    if (!(await los.ensure(ctx, crop, 'a carrot'))) { sum.noSight++; sum.ripeMissed++; return }
     const before = have(P.CROP.item)
     try { await bot.dig(at(c.x, y + 1, c.z), true) } catch (e) { ctx.checkpoint(); log(`harvest ${c.k}: ${e.message}`); return }
     sum.actions++
-    addPending(c.k); save()                       // needs a carrot until it is really replanted: a stop or restart cannot lose the spot
+    addPending(c.k)                               // needs a carrot until it is really replanted: a stop or restart cannot lose the spot
+    state.harvesting = { k: c.k, bag: before }    // until its drop is counted: a stop before then is settled by the next run (settleHarvest)
+    save()
     await ctx.sleep(C.dropWaitMs)
     await collectNear(ctx, v(c.x + 0.5, y + 1, c.z + 0.5))
     const gained = Math.max(0, have(P.CROP.item) - before)
     L().harvested += gained; L().harvests++; state.harvestsAtSize++
+    state.harvesting = null
     sum.harvested++; sum.gained += gained
     save()
     if (await plant(ctx, c, sum)) clearPending(c.k)
+    save()
+  }
+
+  // A run stopped between a harvest's dig and the count of its drop: the bot picks up whatever lies in its reach while it does something else
+  // (as any player does), and that pickup was never counted as harvested, so the plot's net food read low and the carrots counted as supplied
+  // stock that is never banked (test/foodplot-and-charcoal-physics.test.js F3: 33 of 36). The next run counts what the bag gained since the
+  // dig, at most one plant's drop, before it walks anywhere else. A drop still lying by the cell is picked up first: any other walk that passes
+  // it takes it into the bag uncounted (test/foodplot.test.js: the restarted engine walked past it on its way to the seed chest).
+  async function settleHarvest(ctx, sum) {
+    const h = state.harvesting
+    if (!h) return
+    const [x, z] = String(h.k).split(',').map(Number)
+    const spot = v(x + 0.5, Y() + 1, z + 0.5)
+    if (Number.isFinite(x) && Number.isFinite(z) && bot.nearestEntity && bot.nearestEntity(e => common.isItem(e) && e.position.distanceTo(spot) < 4)) {
+      guard(ctx, sum)
+      if (await reach(ctx, { x, z })) await collectNear(ctx, spot)
+    }
+    state.harvesting = null
+    const got = Math.max(0, Math.min(P.CROP.maxDrop, have(P.CROP.item) - (Number(h.bag) || 0)))
+    L().harvested += got; L().harvests++; state.harvestsAtSize++; sum.gained += got
+    log(`counted the interrupted harvest at ${h.k}: +${got} carrots`)
     save()
   }
 
@@ -324,14 +352,15 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     if (!state.plot) { if (manual) say('I have no food plot yet. Say "food plot from x1 y z1 to x2 z2" (y = the soil layer) or "food plot here".'); return { status: 'done' } }
     if (common.dimOf(bot) !== 'overworld') return { status: 'retry', afterMs: 120000 }
     running = true; stopFlag = false
-    const sum = { t0: now(), harvested: 0, gained: 0, planted: 0, filled: 0, tilled: 0, built: 0, lost: 0, deposited: 0, withdrawn: 0, water: false, unreachable: 0, noSight: 0,
+    const sum = { t0: now(), harvested: 0, gained: 0, planted: 0, filled: 0, tilled: 0, built: 0, lost: 0, deposited: 0, withdrawn: 0, water: false, unreachable: 0, noSight: 0, ripeMissed: 0,
       actions: 0, needs: new Set(), capped: null, expandedTo: null, expandWhy: null, chestFull: false, fetched: false, capacity: 0, counts: {} }
     rulesCache = rulesFn()
+    const offWater = keepOffWater()
     try {
       if (P.outsideWorkZone(rulesCache, zone())) return { status: 'done' }
       await safehand.stow()
       state.lastRun = now(); save()
-      await within({ id: state.plot.id, kind: 'farm', label: 'Food plot' }, () => cycle(ctx, sum, { expand }))
+      await within({ id: state.plot.id, kind: 'farm', label: 'Food plot' }, async () => { await settleHarvest(ctx, sum); return cycle(ctx, sum, { expand }) })
       ctx.state && (ctx.state.dangerRetries = 0)
       return finish(sum, manual)
     } catch (e) {
@@ -353,10 +382,24 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       say(`Food plot stopped: ${e && e.message}`.slice(0, 200))
       return { status: 'done' }
     } finally {
+      offWater()
       running = false; rulesCache = null
       save()
       try { await safehand.stow() } catch {}
     }
+  }
+
+  // The plot's water source is a 1-deep hole between the beds. A walk across it drops into the water and climbs out onto farmland with a fall of
+  // about 0.6 blocks, and in vanilla a landing on farmland after a fall of more than half a block tramples it (chance fall - 0.5): two such landings a
+  // cycle in test/foodplot-and-charcoal-physics.test.js F1. While a run goes on, the planner treats the water cell as a wall (the pathfinder's own
+  // step-exclusion hook, as brain/nav/movements.js uses it); the hook is taken out again when the run ends.
+  function keepOffWater() {
+    const mv = bot.pathfinder && bot.pathfinder.movements
+    if (!mv || !Array.isArray(mv.exclusionAreasStep) || !state.plot || !Array.isArray(state.plot.water)) return () => {}
+    const [wx, wy, wz] = state.plot.water
+    const wall = (b) => (b && b.position && b.position.x === wx && b.position.z === wz && b.position.y >= wy - 1 && b.position.y <= wy + 2 ? 100 : 0)
+    mv.exclusionAreasStep.push(wall)
+    return () => { const i = mv.exclusionAreasStep.lastIndexOf(wall); if (i >= 0) mv.exclusionAreasStep.splice(i, 1) }
   }
 
   async function cycle(ctx, sum, { expand }) {
@@ -378,7 +421,7 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (state.pending.includes(c.k) && c.status !== 'unloaded') {
         // a run stopped between the harvest and the pickup: the carrots may still lie there (no item piles), and they are harvested food
         guard(ctx, sum)
-        if (await reach(ctx, c, Y() + 1)) {
+        if (await reach(ctx, c)) {
           const before = have(P.CROP.item)
           await collectNear(ctx, v(c.x + 0.5, Y() + 1, c.z + 0.5))
           const got = Math.max(0, have(P.CROP.item) - before)
@@ -426,10 +469,12 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
     const needs = [...sum.needs]
     state.lastResult = { at: now(), harvested: sum.harvested, gained: sum.gained, planted: sum.planted, built: sum.built, lost: sum.lost, deposited: sum.deposited,
       withdrawn: sum.withdrawn, water: waterStatus, active: state.active.length, target: state.target, capacity: sum.capacity, pending: state.pending.length,
-      capped: sum.capped, expandedTo: sum.expandedTo, expandWhy: sum.expandWhy, needs, produced: made, chestGain, counts: sum.counts }
+      capped: sum.capped, expandedTo: sum.expandedTo, expandWhy: sum.expandWhy, needs, produced: made, chestGain, counts: sum.counts,
+      unreachable: sum.unreachable, noSight: sum.noSight, ripeMissed: sum.ripeMissed }
     note(`FOODPLOT ${JSON.stringify(state.lastResult)}`)
     save()
     if (needs.length) sayOnce('needs:' + needs.join(','), `The food plot needs ${needs.join(' and ')} to go on (${state.active.length}/${state.target} cells growing).`)
+    if (sum.ripeMissed && !manual) sayOnce('unreachable', `I could not get to ${sum.ripeMissed} ripe carrot plant(s) of the food plot: no plain way there or no clear line. I do not dig my way in.`)
     if (waterStatus === 'missing' || waterStatus === 'blocked') sayOnce('water', `The food plot has no water${waterStatus === 'blocked' ? ` (something solid stands in its middle cell ${state.plot.water.join(' ')})` : ''}: carrots still grow, slowly. ${waterStatus === 'blocked' ? 'Clearing that cell' : 'A water bucket in my bag'} fixes it.`)
     if (sum.capacity === 0) { if (manual) say('No cell of the food plot zone can be farmed: it needs soil (or air over a floor and dirt), room above, light and no other crops.'); return { status: 'done' } }
     if (manual) {
@@ -438,7 +483,9 @@ module.exports = function createEngine({ bot, say, goals, tryGoto, safehand, sto
       if (sum.built) parts.push(`built ${sum.built} new cell(s)`)
       if (sum.planted) parts.push(`planted ${sum.planted}`)
       if (sum.deposited) parts.push(`stored ${sum.deposited} in the chest`)
-      const head = parts.length ? `Food plot: ${parts.join(', ')}.` : 'Food plot: nothing ripe yet.'
+      // ripe carrots it could not get to are not "nothing ripe": a walled-off plot said "nothing ripe yet" (test/foodplot-and-charcoal-physics.test.js F2a)
+      const missed = sum.ripeMissed ? `I could not get to ${sum.ripeMissed} ripe carrot plant(s) (no plain way there or no clear line)` : ''
+      const head = parts.length ? `Food plot: ${parts.join(', ')}.${missed ? ` ${missed}.` : ''}` : missed ? `Food plot: ${missed}.` : 'Food plot: nothing ripe yet.'
       say(`${head} ${state.active.length}/${state.target} cells growing; net food made: ${made}${chestGain !== null ? `, chest ${chestGain >= 0 ? '+' : ''}${chestGain}` : ''}.${sum.capped ? ' More next run.' : ''}`.slice(0, 230))
     }
     return { status: 'done' }

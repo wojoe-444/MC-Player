@@ -136,13 +136,16 @@ test('a refused fetch (private chest, no permission) stops without smelting', as
   assert.ok(!w.calls.some(c => c[0] === 'smelt'))
 })
 
-test('no configured furnace in view: stops, never smelts, and the fetched logs are tracked', async () => {
+test('no configured furnace in view: stops, never smelts, and the fetched logs go back to the log chest', async () => {
   const w = world({ bag: { charcoal: 2 }, furnace: false })
   const st = {}
   const r = await runCharcoal(w.io, cfg({ target: 14 }), st)
   assert.strictEqual(r.status, 'no-furnace')
   assert.ok(!w.calls.some(c => c[0] === 'smelt'))
-  assert.strictEqual(st.logsHeld, 8)
+  // every stop returns the borrowed logs (they used to stay in the bag, counted as held: test/foodplot-and-charcoal-physics.test.js C2)
+  assert.strictEqual(st.logsHeld, 0)
+  assert.strictEqual(w.bag.oak_log || 0, 0)
+  assert.strictEqual(w.logsLeft(), 64)
 })
 
 test('the bot\'s own logs are never smelted; logs fetched and no longer needed go back', async () => {

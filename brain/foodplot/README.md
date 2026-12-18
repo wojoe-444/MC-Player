@@ -82,9 +82,41 @@ with and without a bucket, missing inputs, foreign crops, torches, stone and dar
 the pickup followed by a restarted engine. Then the action budget, danger, the opt-in routine running seven unattended cycles through the
 scheduler, the farm routine leaving owned carrots alone, and loading through the real `brain/index.js`.
 
+## Real-physics evidence (`test/foodplot-and-charcoal-physics.test.js`, F1 to F3)
+
+These run on the ladder lab: real prismarine-physics, real mineflayer-pathfinder and the production Navigator with `escalate: true`, in
+virtual time. A 5 x 5 plot of carrots (12 ripe) sits round a water source in room A. The produce chest is in room B, behind a pillar and a
+one-wide corridor. The model adds vanilla rules: drops with a 10-tick pickup delay and a pickup box grown by 1 x 0.5 x 1, crop digs and
+plants that need reach of 4.5 or less and a clear line, and containers that refuse (and hang, as mineflayer's `openBlock` does) when out of
+reach or out of view by `brain/los`. Every landing on farmland from more than 0.5 tramples it (a worst case: vanilla tramples with a chance).
+
+- **F1, happy path**: 12 harvested, 12 replanted, 12 pickups, net carrots stored behind the pillar, food and tools kept. 0 digs outside the
+  crops, 0 trampled, 0 farmland landings, largest physics step 0.281, no teleport-sized jump (`movedFairly`).
+- **F2a, the corridor walled by a player**: nothing dug or placed, and the report says the ripe carrots could not be reached instead of
+  "nothing ripe yet". Mutation control: the same engine with a digging `tryGoto` cuts through the wall.
+- **F2b, the chest boxed in**: harvest and replant go ahead, nothing is stored or dug. Mutation control: digging movement breaks the box.
+- **F3, stopped mid-harvest, then the corridor shut while carrying 23 carrots, then reopened**: every carrot is in the ledger
+  exactly once; the carried carrots are kept and stored after the reopening.
+
+Bugs found and fixed (each fix was reverted to check that its test then fails):
+1. **The reach goal was one block too high on farmland.** Feet on farmland (15/16 high) floor into the soil cell, while the planner's start
+   node is one higher. A `GoalNear` at crop height made an empty path, with no `goal_reached` and a 20 s timeout per cell, and a ripe cell
+   was skipped. The goal is now at the soil layer (F1).
+2. **The bot walked through the water source and climbed out onto farmland**: two landings of 0.57 that trample. The water cell is now
+   off-limits to the pathfinder during a run (`exclusionAreasStep`, removed in `finally`) (F1).
+3. **A walled plot was reported as "nothing ripe yet"**: the run now counts ripe cells it could not reach or see (`ripeMissed`), says so
+   once, and returns `unreachable`, `noSight` and `ripeMissed` (F2a).
+4. **A stop between a dig and its pickup lost the harvest from the ledger** (33 of 36 harvested, 11 of 12 harvests). The dig is now noted
+   in `state.harvesting`. Before it walks anywhere else, the next start picks up a drop still lying by the cell, then counts what the
+   bag gained since the dig, capped at the most a plant drops (F3; `test/foodplot.test.js` "stopped between a harvest and the pickup"
+   catches a settle that counts before picking up: the restarted bot otherwise walks past the drop on its way to the seed chest).
+
 ## Not proven
 
-Everything above is offline (mock world, no server). Not yet checked on a server: `bot.activateBlock` with a hoe turning dirt into farmland,
-`activateItem` with a water bucket aimed at the floor's top face, real carrot drop counts and pickup, `block.light` underground, trampling while
-walking the beds, and how long a lit underground plot takes to ripen. Certification (#725: a bounded unattended demonstration in an approved
+The real-physics tests are not a server: no lag, no server-side reach or line checks, no random trample chance, no real crop growth,
+light or drop scatter. They do not cover building a plot (till, fill, water pour). `stepBeside`'s `GoalBlock` next to farmland may have the
+same floor mismatch as bug 1. Picking up a drop that lies on farmland uses `GoalNear(item, 0.7)`, which the planner cannot always reach
+exactly; it works through the partial path that brings the bot into the pickup box. Not yet checked on a server: `bot.activateBlock` with a
+hoe turning dirt into farmland, `activateItem` with a water bucket aimed at the floor's top face, real carrot drop counts and pickup,
+`block.light` underground, and how long a lit underground plot takes to ripen. Certification (#725: a bounded unattended demonstration in an approved
 isolated trial) is still pending.

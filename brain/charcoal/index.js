@@ -21,7 +21,8 @@ function makeIo({ bot, S, ctx }) {
     const d = S.eye().distanceTo(vec(pos).offset(0.5, 0.5, 0.5))
     return d <= 4.5 && S.canSee(b) ? b : null
   }
-  const openBox = async (b) => { let t; try { return await Promise.race([bot.openContainer(b), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+  const openWith = async (open) => { let t; try { return await Promise.race([open, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('open timeout')), 8000) })]) } finally { clearTimeout(t) } }
+  const openBox = (b) => openWith(bot.openContainer(b))
   return {
     checkpoint: () => ctx.checkpoint(),
     count: (name) => S.count(name),
@@ -47,6 +48,31 @@ function makeIo({ bot, S, ctx }) {
     fetch: (pos, name, n) => S.inZone(vec(pos)) ? S.fetch(pos, [{ name, count: n }], { allowed: true }) : 0,
     store: (pos, name, n) => S.inZone(vec(pos)) ? S.store(pos, [{ name, count: n }]) : 0,
     smelt: (name, n, o) => S.smelt(name, n, o),
+    // a batch a stop left in the configured furnace: take its charcoal, the unsmelted logs of that kind and the coal/charcoal fuel back, each
+    // measured from the bag; anything else in the furnace is not the job's and stays
+    drainFurnace: async (pos, log) => {
+      const b = near(pos)
+      if (!b) return { error: 'not in reach or not in view' }
+      if (b.name !== 'furnace') return { error: `expected a furnace, found ${b.name}` }
+      S.closeWindows()
+      let f
+      try { f = await openWith(bot.openFurnace(b)) } catch (e) { return { error: e.message } }
+      const back = { output: 0, input: 0, fuel: 0, coal: 0 }
+      const take = async (peek, takeIt, ok, slot) => {
+        let it = null
+        try { it = peek() } catch {}
+        if (!it || !ok(it.name)) return
+        const before = S.count(it.name)
+        await takeIt()
+        back[slot(it.name)] += Math.max(0, S.count(it.name) - before)
+      }
+      try {
+        await take(() => f.outputItem(), () => f.takeOutput(), n => n === 'charcoal', () => 'output')
+        await take(() => f.inputItem(), () => f.takeInput(), n => n === log, () => 'input')
+        await take(() => f.fuelItem(), () => f.takeFuel(), n => n === 'charcoal' || n === 'coal', n => (n === 'coal' ? 'coal' : 'fuel'))
+      } catch (e) { if (S.isAbort(e)) throw e; back.error = e.message } finally { try { f.close() } catch {} }
+      return back
+    },
     atFurnace: async (pos) => {
       if (!S.inZone(vec(pos))) return false
       try { await S.goto(S.lookAtGoal(vec(pos), 3.5), { dig: false, escalate: false, ms: 60000 }) } catch (e) { if (S.isAbort(e)) throw e }
