@@ -171,22 +171,41 @@ module.exports = function makeGoals(S, M, api, log) {
     // and failed in about 15 ms on every try (work order step-wood, after #409: "no log in sight"). So walk to the nearest loaded log, twice at most, and chop
     // there. A walk that does not reach the tree, or reaches it and cuts nothing, bans the logs within four blocks of it for 30 minutes, so no run repeats it.
     const walks = []
+    // One candidate per trunk, at its lowest log (the wood-stock fix of #806 in plan.js, here for the wood step). The scan lists the logs
+    // nearest to the bot first, so from a hillside the first log of a valley tree was its top: GoalNear(top, 3) never arrives from the
+    // ground and ended as a partial walk or a timeout (live LAN 62616, Wave 11C). A trunk whose base a failed walk banned is not walked to
+    // again through one of its higher logs: the ban covers the logs within four of the base, and the top of a tall trunk is further up.
+    const baseOf = (p) => { let q = p; for (let i = 0; i < 40; i++) { const b = S.block(q.offset(0, -1, 0)); if (!b || !LOG_RE.test(b.name)) break; q = q.offset(0, -1, 0) } return q }
+    const trunksOf = (cands) => {
+      const seenBase = new Set(), out = []
+      for (const p of cands) {
+        const q = baseOf(p), k = `${q.x},${q.y},${q.z}`
+        if (seenBase.has(k) || S.banned(`b${k}`)) continue
+        seenBase.add(k); out.push(q)
+      }
+      return out
+    }
     for (let w = 0; !got && w < 2; w++) {
       // A remembered protected tree can also suppress scouting. While short
       // of tool wood, try another loaded log within the same walk budget.
       if (S.chopWhy !== 'no log in sight' && !(refused.size && S.chopWhy === 'no unprotected tree in sight')) break
       if (refused.size && (!S.chopNatural || inField() || woodForTools(5))) break
       const cands = logsToWalkTo()
-      const t = refused.size ? cands.find(p => {
+      const trunks = trunksOf(cands)
+      const t = refused.size ? trunks.find(p => {
         // Aim only at a trunk base, never a higher log over a refused or banned base.
         if (refused.has(S.key(p)) || !S.inZone(p) || !isSoil(S.block(p.offset(0, -1, 0)))) return false
         const b = S.block(p)
         return b && LOG_RE.test(b.name) && !S.noDigAt(p, b.name) && !S.isEstablished?.(b) &&
           (!compareWood || require('./wood-choice').permitted(S, b))
-      }) : cands[0]
+      }) : trunks[0]
       if (!t) break
+      const from = bot.entity.position.clone()
       const r = await S.goto(new goals.GoalNear(t.x, t.y, t.z, 3), { dig: false, ms: 45000, escalate: false })
-      if (r && r.ok) got = await chop(90000)
+      // A walk that moved and ended beside the trunk without meeting its goal (a trunk on a ledge) still has the wood in reach: the chopper
+      // finds its own sightline. Not after a walk that did not move: the first chop above already looked from there.
+      const moved = bot.entity.position.distanceTo(from) > 1
+      if ((r && r.ok) || (moved && bot.entity.position.distanceTo(t) <= 5)) got = await chop(90000)
       if (!got) {
         for (const p of cands) if (p.distanceTo(t) <= 4) S.ban(`b${p.x},${p.y},${p.z}`, 30 * 60000)
         walks.push(`walk to the log at ${t.x},${t.y},${t.z} ${r && r.ok ? 'reached it and cut none' : 'ended: ' + ((r && (r.err || r.why)) || 'no path')}`)
@@ -214,6 +233,39 @@ module.exports = function makeGoals(S, M, api, log) {
     if (units < sticks) return false
     return units >= sticks + 4 || S.has('crafting_table') || !!knownTable(48)
   }
+
+  // ---------- bag room (live LAN 62616, Wave 11C: 0 of 36 slots free) ----------
+  // With a full bag, stone-tools put its portable table down (one slot free), crafted the stone pickaxe into that very slot, and S.reclaim
+  // broke the table and could not pick it up: the table was left on the ground, the next run asked for a new one with no log to make it, and
+  // the step ping-ponged with coal, which failed at once ('the bag is full'). So a craft step is due only when the bag has room for what
+  // one craft leaves in it, and a gather step only when what it gathers has a slot to go to.
+  // The slots one craft of a tool (or a furnace) can fill: the item itself (tools and furnaces do not stack); a new stack of sticks when they
+  // are made and the bag has none (two planks make four, the tool takes one or two); a new table when none is in the bag or known within
+  // 48 (S.reclaim takes it back into the bag after this craft or a later one); a new stack of planks when they are cut from a log and the bag has none (a log makes four).
+  // A portable table already in the bag needs no slot of its own: putting it down frees its slot, and that slot is free again to take it back
+  // as long as nothing else filled it. A craft that uses up a whole stack frees a slot; that is not counted, so this errs toward room.
+  function craftSlots({ sticks = 0, planks = 0 } = {}) {
+    const newTable = !S.has('crafting_table') && !knownTable(48)
+    const makeSticks = S.count('stick') < sticks
+    const plankUse = planks + (makeSticks ? 2 : 0) + (newTable ? 4 : 0)
+    let n = 1
+    if (makeSticks && !S.has('stick')) n++
+    if (newTable) n++
+    if (plankUse > S.planks() && !S.planks()) n++
+    return n
+  }
+  // the free bag slots; a bag that cannot be read holds no step back (fails open: the steps ran as before these guards)
+  const bagFree = () => { try { const n = S.freeSlots(); return typeof n === 'number' && n >= 0 ? n : Infinity } catch { return Infinity } }
+  // four free slots cover any one craft, so the table scan in craftSlots runs only for a nearly full bag
+  const roomToCraft = (o) => { const free = bagFree(); return free >= 4 || free >= craftSlots(o) }
+  // A full bag (no free slot) takes no log: the wood steps failed in 0 ms there (wood-stock 3 times in 8 min). S.chopTree also keeps one slot
+  // spare (skills.js: it stops at freeSlots() <= 1), but a bag with exactly one free slot is left to the step's cooldown and the retry policy:
+  // the tests autopilot-movement-waste ('early timber ... full') and autopilot.retry.wood ('full', 'storage freeing the second slot') pin it.
+  const roomForLogs = () => bagFree() >= 1
+  // coal stacks: a partial stack of coal in the bag takes more even with no free slot
+  const roomForCoal = () => bagFree() >= 1 || S.items().some(i => i.name === 'coal' && i.count < 64)
+  // the tool recipes (planks and sticks each craft takes)
+  const TOOL_COST = { pickaxe: { planks: 3, sticks: 2 }, axe: { planks: 3, sticks: 2 }, sword: { planks: 2, sticks: 1 } }
 
   async function goDownMine(targetY, ores, len = 40, stopFn = null) {
     // staircase to targetY, then a tunnel mining visible ores; returns true if anything was mined or length done
@@ -271,14 +323,20 @@ module.exports = function makeGoals(S, M, api, log) {
       return true } },
 
     // --- wood & wooden tools ---
-    { id: 'wood', need: () => tier('pickaxe') < 1 && S.logs() * 4 + S.planks() < 24, cool: 20000, run: async () => { const ok = await ensureWoodForTools(); return ok } },   // no random exploring for wood: wood-stock walks to remembered trees },
-    { id: 'wooden-tools', need: () => { const first = tier('pickaxe') < 1 || tier('axe') < 1; return (first || !S.items().some(i => /_sword$/.test(i.name))) && woodForTools(first ? 5 : 4) }, run: async () => {
+    { id: 'wood', need: () => tier('pickaxe') < 1 && S.logs() * 4 + S.planks() < 24 && roomForLogs(), cool: 20000, run: async () => { const ok = await ensureWoodForTools(); return ok } },   // no random exploring for wood: wood-stock walks to remembered trees },
+    { id: 'wooden-tools', need: () => { const first = tier('pickaxe') < 1 || tier('axe') < 1; return (first || !S.items().some(i => /_sword$/.test(i.name))) && woodForTools(first ? 5 : 4) &&
+      roomToCraft(TOOL_COST[tier('pickaxe') < 1 ? 'pickaxe' : tier('axe') < 1 ? 'axe' : 'sword']) }, run: async () => {
       let ok = true
       // why a run failed (G.stepWhy, the journal's result line): the tool that was not made and the wood the bag held. The journal had only "fail" (work order step-wooden-tools)
       const short = []
-      if (tier('pickaxe') < 1) { const c = await S.craft('wooden_pickaxe', 1); if (!c) short.push('wooden pickaxe'); ok = c && ok }
-      if (tier('axe') < 1) { const c = await S.craft('wooden_axe', 1); if (!c) short.push('wooden axe'); ok = c && ok }
-      if (!S.items().some(i => /_sword$/.test(i.name))) { const c = await S.craft('wooden_sword', 1); if (!c) short.push('wooden sword'); ok = c && ok }
+      // each craft checks the bag room again: the tool made before it took a slot (Wave 11C: the table left on the ground)
+      const make = async (kind) => {
+        if (!roomToCraft(TOOL_COST[kind])) { short.push(`wooden ${kind} (no bag room: ${S.freeSlots()} free, ${craftSlots(TOOL_COST[kind])} needed)`); return false }
+        const c = await S.craft('wooden_' + kind, 1); if (!c) short.push('wooden ' + kind); return c
+      }
+      if (tier('pickaxe') < 1) { const c = await make('pickaxe'); ok = c && ok }
+      if (tier('axe') < 1) { const c = await make('axe'); ok = c && ok }
+      if (!S.items().some(i => /_sword$/.test(i.name))) { const c = await make('sword'); ok = c && ok }
       if (!ok) G.stepWhy = `wooden tools not made: ${short.join(', ')}; bag ${S.logs()} logs, ${S.planks()} planks, ${S.count('stick')} sticks, table in bag ${S.has('crafting_table')}, table known within 48 ${!!S.knownTable(48)}`
       if (tier('pickaxe') >= 1) milestone('wood-pick', 'Got my first pickaxe.')
       return ok } },
@@ -296,15 +354,24 @@ module.exports = function makeGoals(S, M, api, log) {
       return S.count(cobbleRe) >= 8 ? true : 'explore' } },
     { id: 'stone-tools', need: () => {
       const stock = largestStoneSupply(3)
-      return ((stock >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2)) || (stock >= 2 && needsSword())) && stoneForTools()
+      return ((stock >= 3 && (tier('pickaxe') < 2 || tier('axe') < 2)) || (stock >= 2 && needsSword())) && stoneForTools() &&
+        roomToCraft({ sticks: tier('pickaxe') < 2 || tier('axe') < 2 ? 2 : 1 })
     }, run: async () => {
       let ok = true
-      if (tier('pickaxe') < 2) ok = (await S.craft('stone_pickaxe', 1)) && ok
-      if (tier('axe') < 2) ok = (await S.craft('stone_axe', 1)) && ok
-      if (needsSword()) ok = (await S.craft('stone_sword', 1)) && ok
+      // each craft checks the bag room again: the tool made before it took a slot, and the next craft put the portable table down into
+      // a bag with no slot left to pick it up (Wave 11C: the stone pickaxe filled the table's slot and the table stayed on the ground)
+      const noRoom = []
+      const make = async (kind) => {
+        if (!roomToCraft({ sticks: TOOL_COST[kind].sticks })) { noRoom.push(`stone ${kind}`); return false }
+        return S.craft('stone_' + kind, 1)
+      }
+      if (tier('pickaxe') < 2) ok = (await make('pickaxe')) && ok
+      if (tier('axe') < 2) ok = (await make('axe')) && ok
+      if (needsSword()) ok = (await make('sword')) && ok
+      if (noRoom.length) G.stepWhy = `not made for want of bag room: ${noRoom.join(', ')} (${S.freeSlots()} free)`
       if (tier('pickaxe') >= 2) milestone('stone-pick', 'Stone tools done.')
       return ok } },
-    { id: 'furnace', need: () => !S.has('furnace') && largestStoneSupply(8) >= 8 && !furnaceNear(48), run: async () => (await S.craft('furnace', 1)) } ,
+    { id: 'furnace', need: () => !S.has('furnace') && largestStoneSupply(8) >= 8 && !furnaceNear(48) && roomToCraft(), run: async () => (await S.craft('furnace', 1)) } ,
 
     // --- food ---
     { id: 'food', need: () => S.foodPoints() + S.rawFood() * 3 < 14 && bot.food < 17, cool: 45000, run: async () => {
@@ -321,7 +388,7 @@ module.exports = function makeGoals(S, M, api, log) {
 
     // --- coal ---
     // with a home, fuel is charcoal and the coal the iron tunnels pass; this step dug its own holes down next to home into the flooded caves
-    { id: 'coal', need: () => !st.home && tier('pickaxe') >= 1 && S.count(/^(coal|charcoal)$/) < 6 && !S.skipCoal, cool: 120000, run: async () => {
+    { id: 'coal', need: () => !st.home && tier('pickaxe') >= 1 && S.count(/^(coal|charcoal)$/) < 6 && !S.skipCoal && roomForCoal(), cool: 120000, run: async () => {
       // plain walks only: a visible ore no plain path reaches was walked to by nav's escalation, which digs and pillars for up to two minutes
       // per go-to and idled the step (work order step-coal). Such ore is left to the underground fallback below
       let got = await S.gather(/^coal_ore$/, 6, { radius: 40, ms: 100000, escalate: false })
