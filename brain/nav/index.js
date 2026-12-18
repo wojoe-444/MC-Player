@@ -24,12 +24,31 @@ const DEFAULTS = {
 
 function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) } catch { return fallback } }
 
+// Walter's Xaero reader (xaero.js) lives in the CODE folder next to join.js. In the split live layout api.dir is the RUNTIME folder (Minecraft-Survival:
+// logs, state, waypoints) and holds no code, so a runtime copy is tried first (an override) and the code folder second. Only a missing module falls
+// through; a xaero.js that is there but throws is reported as such. Logs one line when neither has it.
+const CODE_DIR = path.resolve(__dirname, '..', '..')
+function loadXaero(runtimeDir, log = () => {}) {
+  const dirs = [...new Set([runtimeDir, CODE_DIR].filter(Boolean).map(d => path.resolve(d)))]
+  const missing = []
+  for (const d of dirs) {
+    const file = path.join(d, 'xaero')
+    try { return require(file) } catch (e) {
+      // only xaero.js itself missing (first line names it); a module xaero.js needs lists xaero.js in its require stack instead
+      if (e && e.code === 'MODULE_NOT_FOUND' && String(e.message).split('\n')[0].includes(`'${file}'`)) { missing.push(d); continue }
+      log(`xaero.js in ${d} failed to load: ${e.message}`); return null
+    }
+  }
+  log(`xaero.js unavailable: not found in ${missing.join(' or ')}`)
+  return null
+}
+
 function register(api) {
   const bot = api.bot
   const cfg = { ...DEFAULTS, ...loadJson(path.join(__dirname, 'config.json'), {}), ...(api.navConfig || {}) }
   const log = (m) => { try { api.log('nav', m) } catch { /* ignore */ } }
   let xaero = api.xaero || null          // tests inject a fake; normally Walter's reader next to join.js
-  if (!xaero) { try { xaero = require(path.join(api.dir || path.resolve(__dirname, '..', '..'), 'xaero')) } catch (e) { log('xaero.js unavailable: ' + e.message) } }
+  if (!xaero) xaero = loadXaero(api.dir, log)
   const book = new WaypointBook({ dir: api.dir, xaero, world: cfg.xaeroWorld, log, now: api.now })
   const stateFile = api.statePath('nav-state.json')
   const saved = loadJson(stateFile, {})
@@ -341,3 +360,4 @@ module.exports.Navigator = Navigator
 module.exports.WaypointBook = WaypointBook
 module.exports.route = route
 module.exports.convert = convert
+module.exports.loadXaero = loadXaero

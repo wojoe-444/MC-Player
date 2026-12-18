@@ -10,7 +10,7 @@
 const fs = require('fs')
 const { PROFILES, FLYING } = require('./profiles')
 const { assess, Tracker, DEFAULTS, d3 } = require('./assess')
-const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood } = require('./health')
+const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood, lastResortFood, canRegen } = require('./health')
 const { PathReach, entityVisible, findVisibleSpot, seenBy, findHiddenSpot } = require('./reach')
 const { FuseTracker } = require('./creeper')
 const bow = require('./bow')
@@ -323,10 +323,13 @@ module.exports = function install({
     if (d.action !== 'flee' && d.action !== 'fight') fleeingSince = null
     if (d.action !== 'flee') fleeGoal = 'none'
     for (const w of d.warnings) speak(w.key, w.text, 20000, w.key.startsWith('bot:creeper') || w.key.startsWith('far:creeper'))
-    if (recovering && !was) { holdStart = snap.now; if (!announcedLow) { announcedLow = true; say(`Health ${Math.round(snap.health)}/20. Pausing my tasks until I recover.`) } }
+    const regen = !recovering || regenPossible()
+    if (recovering && !was) { holdStart = snap.now; if (!announcedLow) { announcedLow = true; if (regen) say(`Health ${Math.round(snap.health)}/20. Pausing my tasks until I recover.`) } }
     if (!recovering) { announcedLow = false; noFoodSaid = false }
+    // no way to heal by waiting: do not hold the other tasks (the autopilot's food step goes looking); said at most every 5 minutes
+    if (!regen && speak('no-regen', noRegenText(), 300000, true)) slog(`recovery hold skipped: health ${Math.round(snap.health)}, food ${bot.food}, no food that reaches 18`)
     if (recovering && holdCooldownUntil && snap.now >= holdCooldownUntil && holdStart < holdCooldownUntil) holdStart = snap.now   // new hold window after a cooldown
-    const holding = recovering && snap.now >= holdCooldownUntil
+    const holding = recovering && regen && snap.now >= holdCooldownUntil
     // Height history: a drop of bigFallBlocks or more within fallWatchMs is a "big fall" (05:06 incident: 41 blocks into a cave).
     ySamples.push({ t: snap.now, y: snap.me.pos.y })
     while (ySamples.length && snap.now - ySamples[0].t > C.fallWatchMs) ySamples.shift()
@@ -371,6 +374,15 @@ module.exports = function install({
     eating = true; lastEatAt = now()
     try {
       if (eatNow) { await eatNow(); return true }
+      // last resort (rotten flesh): only with no other food at all, hurt, food < 18, no Hunger effect on. auto-eat bans it, so it is eaten here directly.
+      const last = lastResortFood(bot.inventory.items(), (bot.registry && bot.registry.foodsByName) || {}, { food: bot.food, emergency, recovering, hungerActive: hungerActive() })
+      if (last) {
+        if (bot._eatBlocked && bot._eatBlocked()) return false   // a mob in reach: fight first (brain/plugins)
+        slogOnce('last-resort-food', `eating ${last.name} as a last resort: health ${Math.round(bot.health)}, food ${bot.food}, no other food`, 30000)
+        await bot.equip(last, 'hand'); swappedForFood = true
+        if (typeof bot.consume === 'function') await Promise.race([bot.consume(), new Promise((_, rej) => setTimeout(() => rej(new Error('eat timeout')), C.eatTimeoutMs))])
+        return true
+      }
       // brain/plugins loaded mineflayer-auto-eat: one eater only, it picks the food
       if (bot.autoEat && typeof bot.autoEat.eat === 'function') {
         if (bot._eatBlocked && bot._eatBlocked()) return false   // a mob in reach: fight first (brain/plugins)
@@ -391,6 +403,16 @@ module.exports = function install({
     const l = latest && now() - latest.at < 1500 ? latest : null
     return l && l.threats.length ? Math.min(...l.threats.map(m => m.dist)) : Infinity
   }
+  // Hunger effect on (rotten flesh 80% of the time): no second rotten flesh until it is over.
+  function hungerActive() {
+    try { const byName = (bot.registry && bot.registry.effectsByName) || {}, h = byName.Hunger || byName.hunger; return !!(h && bot.entity && bot.entity.effects && bot.entity.effects[h.id]) } catch { return false }
+  }
+  // Can waiting heal us? Natural regen needs food >= 18; with less food and nothing in the bag that gets there, holding the other tasks only burns
+  // the clock (live LAN 62616, 2026-12-17: hp 5, food 13, only 2 rotten flesh: 120 s pause, 120 s work, pause again, half the session standing still).
+  function regenPossible() {
+    try { return canRegen(bot.inventory.items(), (bot.registry && bot.registry.foodsByName) || {}, { food: bot.food, hungerActive: hungerActive() }).ok } catch { return true }
+  }
+  const noRegenText = () => `Health ${Math.round(bot.health)}/20, food ${Math.round(bot.food)}/20 and no food on me: not recovering by waiting (that needs food 18+). Resuming tasks to find food.`
   async function maybeEat(walledIn = false) {
     if (eating || bot.isSleeping || now() - lastEatAt < C.eatGapMs) return
     const q = shouldEat({ health: bot.health, food: bot.food, nearestThreat: walledIn ? Infinity : nearestThreatDist(), recovering }, healthCfg)
@@ -429,8 +451,9 @@ module.exports = function install({
           await entombedTick(L, t)
           await ctx.sleep(250); continue
         }
-        const holding = recovering && t < holdStart + C.holdMaxMs
-        if (recovering && !holding && t >= holdCooldownUntil) {          // cannot recover (no food?): stop blocking the other tasks
+        const canHeal = !recovering || regenPossible()                  // no food that reaches 18: the scan already said so, nothing to hold for
+        const holding = recovering && canHeal && t < holdStart + C.holdMaxMs
+        if (recovering && canHeal && !holding && t >= holdCooldownUntil) {          // food enough, still not healing after holdMaxMs: stop blocking the other tasks
           holdCooldownUntil = t + C.holdCooldownMs
           say(`Still at ${Math.round(bot.health)}/20 and not recovering. Resuming tasks; I need food.`)
         }
@@ -638,10 +661,16 @@ module.exports = function install({
     const hostileNear = latest && t - latest.at < 1500 && latest.threats.some(m => m.dist <= 8 || (m.dist <= 16 && /^(ranged|explosive)$/.test((PROFILES[m.name] || {}).kind || '')))
     if (hostileNear) entombCalmAt = 0; else if (!entombCalmAt) entombCalmAt = t
     const healed = bot.health >= C.recoverHealth
-    if ((healed && entombCalmAt && t - entombCalmAt > 5000) || t - holdStart > C.entombHoldMs) {
-      say(healed ? 'Healed. Digging out.' : 'Waited long enough. Digging out.')
+    // walls up with nothing to eat (food < 18): waiting cannot heal, so once nothing hostile is about it digs out to find food instead of sitting out
+    // entombHoldMs (2.5 min). Stricter than the healed exit: still hurt, so any hostile within 16 blocks straight-line keeps the walls up, also one the
+    // path filter dropped as a threat because our own walls block its path (the zombie at the wall, work order death-ozogo444-was-slain-by-zombie)
+    const hostileAround = () => Object.values(bot.entities).some(e => e && e !== bot.entity && e.position && e.name && ((PROFILES[e.name] || {}).kind || 'neutral') !== 'neutral' && d3(bot.entity.position, e.position) <= 16)
+    const futile = !healed && !regenPossible() && !hostileAround()
+    const timedOut = t - holdStart > C.entombHoldMs
+    if (((healed || futile) && entombCalmAt && t - entombCalmAt > 5000) || timedOut) {
+      say(healed ? 'Healed. Digging out.' : timedOut ? 'Waited long enough. Digging out.' : 'No food to heal with. Digging out to find some.')
       // telemetry: why it came out, and the nearest threat then (a timeout exit with a zombie at the wall is the walled-in death's unknown)
-      { const nd = nearestThreatDist(); slog(`entomb exit reason: ${healed ? 'healed' : 'waited'}, health ${Math.round(bot.health)}, food ${bot.food}, nearest threat ${Number.isFinite(nd) ? nd.toFixed(1) + ' blocks' : 'none'}`) }
+      { const nd = nearestThreatDist(); slog(`entomb exit reason: ${healed ? 'healed' : timedOut ? 'waited' : 'no-regen'}, health ${Math.round(bot.health)}, food ${bot.food}, nearest threat ${Number.isFinite(nd) ? nd.toFixed(1) + ' blocks' : 'none'}`) }
       const out = env.shelter ? env.shelter.pos : null
       const ok = await entomber.digOut(out).catch(() => false)
       slog(`entomb exit: ${ok}`)

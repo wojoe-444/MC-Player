@@ -27,8 +27,18 @@ const NORMALIZE_FILLER = /\b(hey|yo|claude|bot|ozogo444|please|pls|plz|can you|c
 // same normalisation as handleCommand() in join.js
 const normalize = (text) => String(text).toLowerCase().replace(/[^\w\s',.-]/g, ' ').replace(NORMALIZE_FILLER, ' ').replace(/\s+/g, ' ').trim()
 
+// Listener budget on the bot. Every module that cares about 'death', 'spawn' or 'physicsTick' subscribes once (14 distinct 'death' handlers from 12 files
+// after a full attach, none added twice: test/live-stalls-safety-xaero.test.js), plus mineflayer's own. Node's default of 10 then prints a false
+// MaxListenersExceededWarning on every start (live LAN 62616, 2026-12-17). A real leak (a handler added per event or per task) still crosses 64 fast.
+const BOT_MAX_LISTENERS = 64
+// A module that takes 1 s or more to register is named in idle.log with the host's free memory (loadModules), so a slow start on a swapping host and a slow
+// module read differently. (loadModules is also run alone in a vm by test/offline.client-startup.test.js: it references nothing new on its fast path.)
+const freeMb = () => { try { return Math.round(require('os').freemem() / 1048576) } catch { return -1 } }
+
 module.exports = function attach(deps, startup) {
   const { bot, say, goals, tryGoto, stopNav = () => {}, farm, excavation } = deps
+  try { const cur = bot.getMaxListeners(); if (cur !== 0 && cur < BOT_MAX_LISTENERS) bot.setMaxListeners(BOT_MAX_LISTENERS) } catch { /* not an EventEmitter (test stubs) */ }
+  const attachStarted = Date.now()
   const dir = deps.dir || path.resolve(__dirname, '..')
   const stateDir = deps.stateDir || path.join(__dirname, 'state')
   try { fs.mkdirSync(stateDir, { recursive: true }) } catch {}
@@ -406,6 +416,7 @@ module.exports = function attach(deps, startup) {
     for (const { name, path: p } of entries) {
       if (off.includes(name)) { log('MODULE', `${name} disabled`); continue }
       if (!fs.existsSync(p)) continue
+      const loadStarted = Date.now()
       try {
         loadingModule = name
         const measure = startup?.measure
@@ -422,6 +433,8 @@ module.exports = function attach(deps, startup) {
           if (h.provides && h.provides.some(p => p === 'routines' || p === 'sleep')) dropBuiltin(c => c.name === 'sleep-now')
         }
       } catch (e) { log('BRAIN_MODULE_ERROR', `${name}: ${e.stack || e.message}`); console.log('BRAIN_MODULE_ERROR', name, e.message) }
+      const loadMs = Date.now() - loadStarted
+      if (loadMs >= 1000) log('MODULE', `${name} slow to register: ${loadMs} ms (free RAM ${freeMb()} MB)`)
     }
   }
   const each = (fn, what) => { for (const h of handles) { try { if (h[what]) { const r = fn(h); if (r) return true } } catch (e) { log('BRAIN_MODULE_ERROR', `${h.name}.${what}: ${e.stack || e.message}`) } } return false }
@@ -592,6 +605,8 @@ module.exports = function attach(deps, startup) {
   }
 
   start()
+  // outside start(): test/offline.client-startup.test.js runs start()'s body alone in a vm
+  log('BRAIN', `startup took ${Date.now() - attachStarted} ms (free RAM ${freeMb()} MB)`)
   return { route, navigate, userStop: () => scheduler.userStop(), scheduler, safehand, furnace, commands, api, status: statusAll, stop, normalize }
 }
 module.exports.normalize = normalize
