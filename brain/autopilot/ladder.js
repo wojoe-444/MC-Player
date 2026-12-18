@@ -38,8 +38,10 @@ module.exports = function ladder(bot, S, goals, v, log) {
   const fillRefs = (wb) => FILL_SIDES.map(([dx, dy, dz]) => ({ b: S.block(wb.offset(dx, dy, dz)), face: v(-dx, -dy, -dz) })).filter(r => r.b && r.b.boundingBox === 'block' && !S.isLiquid(r.b))
   const clickable = (ref) => !S.canClickFace || S.canClickFace(ref.b, ref.face)
   const wallFill = async (wb, name, onError = () => false) => {
-    for (const ref of fillRefs(wb)) {
-      if (!clickable(ref)) continue
+    const below = S.block(wb.offset(0, -1, 0)), above = S.block(wb.offset(0, 1, 0))
+    const first = below && below.boundingBox === 'block' ? { b: below, face: v(0, 1, 0) } : above && above.boundingBox === 'block' ? { b: above, face: v(0, -1, 0) } : null
+    for (const ref of [first, ...fillRefs(wb).filter(r => !first || !r.b.position.equals(first.b.position))]) {
+      if (!ref || S.isLiquid(ref.b) || !clickable(ref)) continue
       if (await S.placeAgainst(ref.b, ref.face, name).catch(onError)) return true
     }
     return false

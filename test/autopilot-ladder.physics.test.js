@@ -672,7 +672,7 @@ const SCENARIOS = {
 }
 const MUTANTS = [
   { id: 'L1 wallFill: only a face in reach and view is clicked', scenario: 'LD1B', expected: /nothing refused/,
-    changes: [['      if (!clickable(ref)) continue\n      if (await S.placeAgainst(ref.b, ref.face, name)', '      if (await S.placeAgainst(ref.b, ref.face, name)']] },
+    changes: [['      if (!ref || S.isLiquid(ref.b) || !clickable(ref)) continue', '      if (!ref || S.isLiquid(ref.b)) continue']] },
   { id: 'L2 dig: a wall gap sealed in the rock is filled from inside the next cell', scenario: 'LD1A', expected: /the shaft reaches y50|the gap in the ladder wall is filled/,
     changes: [['        if (!(await wallFill(wb, f.name))) fillLater = f.name', "        if (!(await wallFill(wb, f.name))) { why = 'no ladder wall'; break }"]] },
   { id: 'L3 dig (home): a drop held up on a side pocket\'s floor steps into the opening', scenario: 'LD1A', expected: /the shaft reaches y50/,
