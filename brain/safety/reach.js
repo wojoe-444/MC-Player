@@ -116,6 +116,13 @@ function findHiddenSpot(bot, e, { radius = 8, keepAway = [], reachable = null, m
   return null
 }
 
+// Run a synchronous path search on `mv` with digging and placing off (a walk), whatever mode the shared Movements are in; the flags are put back.
+function walkingOnly(mv, search) {
+  const saved = { canDig: mv.canDig, allow1by1towers: mv.allow1by1towers, scafoldingBlocks: mv.scafoldingBlocks }
+  if (!saved.canDig && !saved.allow1by1towers && !(saved.scafoldingBlocks && saved.scafoldingBlocks.length)) return search()
+  try { mv.canDig = false; mv.allow1by1towers = false; mv.scafoldingBlocks = []; return search() } finally { Object.assign(mv, saved) }
+}
+
 class PathReach {
   constructor({ bot, goals, now = Date.now, log = () => {}, cfg = {}, clock = () => performance.now() }) {
     this.bot = bot; this.goals = goals; this.now = now; this.log = log; this.clock = clock
@@ -139,12 +146,15 @@ class PathReach {
   los(mob) { return this._los(mob) }
 
   // Walking path from the bot to a fixed position (a shelter). { status, len, ok } where ok = found within maxLen. Same pure generator as _search.
+  // WALKING: the shared Movements are the Navigator's dig mode (canDig, 1x1 towers, scaffolding) while another task's go-to escalates, and a shelter
+  // Walter walled shut then had a "path" through his wall (lab S2c: hurt mid-errand, "recovering: walking to house" to a house with its doorway
+  // bricked up). The search runs synchronously, so digging and placing are switched off for it and put back.
   pathTo(pos, { radius = 2, timeout = 150, searchRadius = 160, maxLen = 120 } = {}) {
     const bot = this.bot, mv = bot.pathfinder && bot.pathfinder.movements
     if (!mv || typeof bot.pathfinder.getPathFromTo !== 'function') return { status: 'unavailable', len: 0, ok: true }
     try {
       const goal = new this.goals.GoalNear(pos.x, pos.y, pos.z, radius)
-      const r = bot.pathfinder.getPathFromTo(mv, bot.entity.position, goal, { timeout, tickTimeout: timeout, searchRadius, optimizePath: false, resetEntityIntersects: false }).next().value.result
+      const r = walkingOnly(mv, () => bot.pathfinder.getPathFromTo(mv, bot.entity.position, goal, { timeout, tickTimeout: timeout, searchRadius, optimizePath: false, resetEntityIntersects: false }).next().value.result)
       const len = r.path ? r.path.length : 0
       return { status: r.status, len, ok: r.status === 'success' && len <= maxLen }
     } catch (e) { return { status: 'error', len: 0, ok: true } }
