@@ -41,14 +41,39 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   const otherOwner = (p) => { try { return !!(bot._foodplot && bot._foodplot.owns(p)) } catch { return false } }
 
   // ---------- small steps ----------
+  // Walk to within 2 blocks of the cell at p, unless the block is already within arm's reach (4 blocks from the eye to its centre). Standing on
+  // farmland (15/16 high) the planner's start node already counts as "there" for a crop two cells away while the navigator, reading the floored
+  // feet one block lower, never sees the arrival: such a walk waited out its whole timeout and the crop was left as unreachable.
+  const inReach = (p, reach = F.reach ?? 4) => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0).distanceTo(p.offset(0.5, 0.5, 0.5)) <= reach
+  async function approach(ctx, p, label, ms = 15000, walkTo = p) {
+    if (inReach(p)) { ctx.checkpoint(); return { ok: true } }
+    return mover.goto(ctx, new goals.GoalNear(walkTo.x, walkTo.y, walkTo.z, 2), label, ms)
+  }
+  // vanilla picks an item up when it touches the player's box grown by 1 x 0.5 x 1 (after a 10-tick delay)
+  const inPickup = (e) => { const a = bot.entity.position, q = e.position; return Math.abs(q.x - a.x) <= 1.3 && Math.abs(q.z - a.z) <= 1.3 && q.y >= a.y - 0.6 && q.y <= a.y + 2.3 }
   async function collectNear(ctx, p) {
     for (let i = 0; i < 6; i++) {
       ctx.checkpoint()
       if (bot.inventory.emptySlotCount() < 1) return
       const it = bot.nearestEntity(e => common.isItem(e) && e.position.distanceTo(p) < 5)
       if (!it) return
-      await mover.goto(ctx, new goals.GoalNear(it.position.x, it.position.y, it.position.z, 0.7), 'a drop', 4000)
+      // the goal is the cell the item lies in: an item on farmland (y + 0.94) floors to the farmland block itself, a cell no one can stand in
+      const cell = [it.position.x, Math.floor(it.position.y + 0.5), it.position.z]
+      const r = await mover.goto(ctx, new goals.GoalNear(...cell, 0.7), 'a drop', 4000)
+      // an item in a cell no one can stand in (cut bamboo falls round the stalk's bottom block): stand in the free neighbouring cell nearest to it,
+      // whose middle is within the pickup box (a looser "within 1.5 of the cell" is already met two blocks away from the item)
+      if (!r.ok && !inPickup(it)) { const spot = besideDrop(it, cell[1]); if (spot) await mover.goto(ctx, new goals.GoalBlock(spot.x, spot.y, spot.z), 'a drop', 4000) }
     }
+  }
+  function besideDrop(it, y) {
+    const standable = (x, z) => {
+      const f = bot.blockAt(new Vec3(x, y - 1, z)), a = bot.blockAt(new Vec3(x, y, z)), b = bot.blockAt(new Vec3(x, y + 1, z))
+      return !!f && f.boundingBox === 'block' && !!a && a.boundingBox === 'empty' && !isLiquidish(a) && !!b && b.boundingBox === 'empty' && !isLiquidish(b)
+    }
+    const cx = Math.floor(it.position.x), cz = Math.floor(it.position.z), out = []
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) if (standable(cx + dx, cz + dz)) out.push(new Vec3(cx + dx, y, cz + dz))
+    out.sort((a, b) => Math.hypot(a.x + 0.5 - it.position.x, a.z + 0.5 - it.position.z) - Math.hypot(b.x + 0.5 - it.position.x, b.z + 0.5 - it.position.z))
+    return out[0] || null
   }
 
   // Plant `seed` on the farmland at p's column and check the crop really is there (placeBlock often reports a timeout even when it worked).
@@ -139,8 +164,8 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   // ---------- replanting what an earlier run could not ----------
   async function replantPending(ctx, sum) {
     if (!farmState.pending.length) return
-    const missing = [...new Set(farmState.pending.map(e => seedFor(e.crop)).filter(s => have(s) === 0))]
-    if (missing.length) await fetchSeeds(ctx, missing)
+    const fetched = new Set()          // one trip to the house chest a run at most, for every kind of seed still missing at that moment
+    const open = () => farmState.pending.filter(e => { const c = bot.blockAt(new Vec3(e.x, e.y, e.z)); return c && c.boundingBox === 'empty' })
     for (const e of [...farmState.pending]) {
       ctx.checkpoint()
       const p = new Vec3(e.x, e.y, e.z)
@@ -148,9 +173,17 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
       const drop = () => { farmState.pending = farmState.pending.filter(x => x !== e) }
       if (!cur || !floor || floor.name !== 'farmland' || cur.boundingBox !== 'empty') { drop(); continue }   // already planted, or no farmland any more
       const seed = seedFor(e.crop)
-      const r = await mover.goto(ctx, new goals.GoalNear(p.x, p.y, p.z, 2), 'a crop', 15000)
+      let r = await approach(ctx, p, 'a crop')
       if (!r.ok) continue
-      await collectNear(ctx, p.offset(0.5, 0, 0.5))      // the seed may still be lying there (a run that was interrupted before it picked it up)
+      // the spot first: the seed may still lie there (a run that was stopped before it picked the drop up). The house chest only when it does not.
+      await collectNear(ctx, p.offset(0.5, 0, 0.5))
+      if (!have(seed) && !fetched.has(seed)) {
+        const missing = [...new Set(open().map(x => seedFor(x.crop)).filter(s => have(s) === 0 && !fetched.has(s)))]
+        for (const s of missing) fetched.add(s)
+        await fetchSeeds(ctx, missing)
+        if (have(seed)) r = await approach(ctx, p, 'a crop')
+        if (!r.ok) continue
+      }
       if (!have(seed)) { sum.noSeed++; continue }
       if (await plant(ctx, p, seed)) { sum.replanted[e.crop] = (sum.replanted[e.crop] || 0) + 1; drop() } else sum.noSeed++
       save()
@@ -162,7 +195,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     const b = bot.blockAt(p)
     if (!crops.isRipe(b, bot.blockAt(p.offset(0, -1, 0)))) return
     const name = b.name
-    const r = await mover.goto(ctx, new goals.GoalNear(p.x, p.y, p.z, 2), 'a crop', 15000)
+    const r = await approach(ctx, p, 'a crop')
     if (!r.ok) { sum.unreachable++; return }
     if (!(await los.ensure(ctx, bot.blockAt(p), 'a crop'))) { sum.noSight++; return }     // not harvested: no clear line to it
     try { await bot.dig(bot.blockAt(p), true) } catch (e) { ctx.checkpoint(); log(`dig crop ${key(p)}: ${e.message}`); return }
@@ -205,7 +238,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     const target = stalk.base.offset(0, 1, 0)          // the second block: everything above it comes down with it, the bottom block stays
     let b = bot.blockAt(target)
     if (!isCane(b) || !isCane(bot.blockAt(stalk.base))) return
-    const r = await mover.goto(ctx, new goals.GoalNear(stalk.base.x, stalk.base.y, stalk.base.z, 2), 'sugar cane', 15000)
+    const r = await approach(ctx, target, 'sugar cane', 15000, stalk.base)
     if (!r.ok) { sum.unreachable++; return }
     b = bot.blockAt(target)
     if (!isCane(b)) return
@@ -255,7 +288,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     if (added) { st.fixed = true; save(); log(`bamboo patch: ${added} new cell(s), ${st.cells.length} in all (around ${anchor.x},${anchor.y},${anchor.z})`) }
     return added
   }
-  // one visit to the patch: walk there if it is far, take in Walter's stalks, replant gaps from the bag, cut the tall ones (bottom block stays)
+  // one visit to the patch: walk there if it is far, take in Walter's stalks, cut the tall ones (bottom block stays), then replant the gaps from the bag
   async function bambooRun(ctx, sum) {
     const anchor = anchorOf()
     if (!BB.stalks && !anchor) return
@@ -269,8 +302,8 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
       }
       discoverPatch(anchor)
     }
+    await cutBambooPatch(ctx, sum)            // cut first: what the tall stalks drop is what the gaps get planted with (no trip to the house chest for it)
     await plantBamboo(ctx, site, sum)
-    await cutBambooPatch(ctx, sum)
   }
 
   const plantableFloor = (b) => !!b && (BB.floors || []).includes(b.name)
@@ -316,7 +349,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
       ctx.checkpoint()
       const item = bot.inventory.items().find(i => i.name === 'bamboo'); if (!item) break
       const cell = new Vec3(x, y, z), floor = bot.blockAt(cell.offset(0, -1, 0))
-      const r = await mover.goto(ctx, new goals.GoalNear(x, y, z, 2), 'the bamboo patch', 15000)
+      const r = await approach(ctx, cell, 'the bamboo patch')
       if (!r.ok) continue
       if (!(await los.ensure(ctx, floor, 'the bamboo patch'))) { sum.noSight++; continue }
       try { await bot.equip(item, 'hand'); await bot.placeBlock(floor, new Vec3(0, 1, 0)) } catch (e) { log(`plant bamboo ${x},${y},${z}: ${e.message}`) }
@@ -357,7 +390,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     const target = stalk.base.offset(0, 1, 0)
     let b = bot.blockAt(target)
     if (!isBamboo(b) || !isBamboo(bot.blockAt(stalk.base))) return
-    const r = await mover.goto(ctx, new goals.GoalNear(stalk.base.x, stalk.base.y, stalk.base.z, 2), 'the bamboo', 15000)
+    const r = await approach(ctx, target, 'the bamboo', 15000, stalk.base)
     if (!r.ok) { sum.unreachable++; return }
     b = bot.blockAt(target)
     if (!isBamboo(b)) return
@@ -398,6 +431,8 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
       if (!air(x, y, z) || !air(x, y + 1, z) || !solid(x, y - 1, z)) continue
       const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]]
       if (!sides.some(([dx, dz]) => solid(x + dx, y, z + dz))) continue                       // against a wall
+      // never in a 1-wide passage (a doorway, a gap in a hedge or fence): walled on two opposite sides, a chest there shuts the way through
+      if ((solid(x + 1, y, z) && solid(x - 1, y, z)) || (solid(x, y, z + 1) && solid(x, y, z - 1))) continue
       const st = sides.find(([dx, dz]) => air(x + dx, y, z + dz) && air(x + dx, y + 1, z + dz) && solid(x + dx, y - 1, z + dz))
       if (!st) continue
       const d = c.distanceTo(new Vec3(x, y, z)) + me.distanceTo(new Vec3(x, y, z)) * 0.01       // as close to the field as it gets, then close to me
@@ -412,7 +447,8 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
     bot, goals, mover, los, say, state: farmState, save, now, log, label: 'the work-site chest',
     chooseSpot: farmSpot, stashList: wsStash, forwardable: wsForwardable,
     forward: async (ctx) => { const r = await storeCrops(ctx); return { full: !!r.full } },
-    craftChest: (ctx) => craftVia(ctx, 'craft chest', () => bot.inventory.items().some(i => i.name === 'chest'), 'a work-site chest')
+    craftChest: (ctx) => craftVia(ctx, 'craft chest', () => bot.inventory.items().some(i => i.name === 'chest'), 'a work-site chest'),
+    equipBest: (b) => equipFor(b, '_axe$')          // Walter: the right tool; an axe breaks the chest in a fraction of the time a hand takes
   })
   // ask the crafting module for a chest (it knows the table and the planks); at most 2 asks per run
   async function craftVia(ctx, text, done, what) {
@@ -483,7 +519,7 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   async function run(ctx, { manual = false, store = true } = {}) {
     if (running) return { status: 'done' }
     running = true; stopFlag = false
-    const sum = { got: {}, replanted: {}, noSeed: 0, failedPlant: 0, unreachable: 0, unreachableSites: [], noSight: 0, found: 0, cane: 0, caneFound: 0, actions: 0, capped: false, stoppedFull: false }
+    const sum = { got: {}, replanted: {}, noSeed: 0, failedPlant: 0, unreachable: 0, unreachableSites: [], noSight: 0, found: 0, cane: 0, caneFound: 0, bamboo: 0, bambooPlanted: 0, actions: 0, capped: false, stoppedFull: false }
     try {
       if (common.dimOf(bot) !== 'overworld') return { status: 'retry', afterMs: 120000 }
       await safehand.stow()
@@ -524,18 +560,20 @@ module.exports = function createFarm({ bot, say, goals, tryGoto, safehand, stopN
   function finish(sum, manual) {
     const g = Object.entries(sum.got).map(([n, c]) => `${c} ${n}`).join(', ')
     const rp = Object.entries(sum.replanted).map(([n, c]) => `${c} ${n}`).join(', ') || 'nothing'
-    farmState.lastResult = { at: now(), got: sum.got, cane: sum.cane, replanted: sum.replanted, noSeed: sum.noSeed, pending: farmState.pending.length, found: sum.found }
+    farmState.lastResult = { at: now(), got: sum.got, cane: sum.cane, bamboo: sum.bamboo, bambooPlanted: sum.bambooPlanted, replanted: sum.replanted, noSeed: sum.noSeed, pending: farmState.pending.length, found: sum.found }
     note(`FARM ${JSON.stringify(farmState.lastResult)}`)
     const unreach = (sum.unreachableSites.length ? ` I could not walk to: ${sum.unreachableSites.join(', ')}.` : '') + (sum.noSight ? ` ${sum.noSight} crop(s) had no clear line to them, so I left them.` : '')
-    if (!g && !sum.cane) {
-      if (manual && !unreach) say(sum.found || sum.caneFound ? 'I found ripe crops but could not get to them.' : 'I do not see any ripe crops near the farm.')
+    if (!g && !sum.cane && !sum.bamboo && !sum.bambooPlanted) {
+      const replantedOnly = Object.keys(sum.replanted).length ? `No ripe crops yet; I replanted ${rp} left over from the last run.` : null
+      if (manual && !unreach) say(replantedOnly || (sum.found || sum.caneFound ? 'I found ripe crops but could not get to them.' : 'I do not see any ripe crops near the farm.'))
       if (unreach) say(unreach.trim().slice(0, 200))
       return { status: 'done' }
     }
     const left = farmState.pending.length
     const caneText = sum.cane ? `${g ? ' ' : ''}Cut ${sum.cane} sugar cane (the bottom block of each stalk stays).` : ''
     const cropText = g ? `Picked ${g}; replanted ${rp}${left ? `; ${left} spot(s) still need seeds` : ''}.` : ''
-    say(`Harvest done. ${cropText}${caneText} Food on me: ${foodCount()}.${unreach}`.slice(0, 230))
+    const bambooText = sum.bamboo || sum.bambooPlanted ? ` Bamboo: cut ${sum.bamboo}${sum.bambooPlanted ? `, planted ${sum.bambooPlanted}` : ''}.` : ''
+    say((['Harvest done.', cropText, caneText.trim(), bambooText.trim(), `Food on me: ${foodCount()}.`].filter(Boolean).join(' ') + unreach).slice(0, 230))
     return { status: 'done' }
   }
 

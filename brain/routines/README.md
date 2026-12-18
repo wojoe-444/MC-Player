@@ -89,7 +89,26 @@ inventory unload / both full / no drops, hostile, lava in hand, preempt and stop
 48000 rule, forced sleep, no bed once per day, next bed, monsters, stop in bed), driver-state import, loading through the real `brain/index.js` (routines
 replaced, chat routed to this module not to the legacy ones, routine harvesting/sleeping by itself).
 
+**Real-physics lab** (Wave 12C): `node --test --test-concurrency=1 test/routines.physics.test.js` (17 tests, ~4 s): the farm, cane, bamboo, the work-site chest and the sleep
+routine on the real pathfinder + prismarine-physics + the real navigator with escalation ON (production default), reach 4.5 and a clear ray for every dig, placement, chest
+and bed, item entities with the 10-tick pickup delay, farmland trampled on every landing after a fall of more than half a block. What it fixed (each fix is
+mutation-checked: revert it alone and a scenario fails):
+- Every walk is a plain walk (`move.js`: `escalate: false` for `goto` and `near`). Before, a walled-off house chest, bed or crop made the navigator dig through the
+  player's wall (R3a/R3b/R3c); even on an open farm every drop walk went through the digging planner.
+- No walk when the target is already within reach (`approach` in `farm.js`): standing on farmland, a walk to a crop two cells away waited out its 15 s timeout
+  (the planner's start node counts as arrived, the navigator's floored feet do not) and the crop was skipped.
+- Drop walks aim at the cell the item lies in (an item on farmland floored into the farmland block: "no path"), and when the item lies where nobody can stand
+  (cut bamboo round its bottom stalk) the bot stands in the free neighbouring cell nearest to it (before: the bamboo stayed on the ground; on main the escalating
+  walk dug out the bottom stalks of the patch to reach it).
+- A pending replant looks at the spot first (the seed may lie there) and only then fetches seeds from the house chest (one trip a run).
+- Bamboo: cut first, then replant gaps from what was cut (before: a trip to the house chest for bamboo, and the gap stayed empty). The run summary counts bamboo
+  (the counters were never initialised) and a replant-only run says so.
+- The work-site chest never goes in a 1-wide passage (it was put in the house doorway, R5c) and is broken with the axe (it was broken by hand).
+
 ## Not proven live / open
+
+Offline-physics only (not yet seen on the live server): item motion (drops lie still where they spawn), the exact window protocol and lag, double chests, mobs,
+the night actually skipping, sunken plots (a plot one block below the walkway needs a 1-block drop onto farmland to pick drops up: a trample risk the lab does not cover).
 
 `bot.findBlocks({ point })`, `bot.sleep` error texts and `bot.time.age` are mineflayer behaviour the mock only imitates. Wood-farm / sapling upkeep (Walter's idea)
 is not part of this module. Bread crafting is not done (wheat is stored).
