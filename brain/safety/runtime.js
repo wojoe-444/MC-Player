@@ -12,7 +12,8 @@ const path = require('path')
 const { PROFILES, FLYING } = require('./profiles')
 const { assess, Tracker, DEFAULTS, d3 } = require('./assess')
 const { HEALTH_DEFAULTS, nextRecovering, shouldEat, chooseFood, lastResortFood, canRegen } = require('./health')
-const { PathReach, entityVisible, findVisibleSpot, seenBy, findHiddenSpot } = require('./reach')
+const { Vec3 } = require('vec3')
+const { PathReach, entityVisible, findVisibleSpot, seenBy, findHiddenSpot, lineOfSight } = require('./reach')
 const { FuseTracker } = require('./creeper')
 const bow = require('./bow')
 const gear = require('./gear')
@@ -25,7 +26,7 @@ const createTorches = require('../lighting/torches')
 
 const RUNTIME_DEFAULTS = {
   scanMs: 300, holdMaxMs: 120000, holdCooldownMs: 120000, eatGapMs: 3000, eatTimeoutMs: 4500, eatStuckFails: 3, eatStuckMs: 60000, hitWindowMs: 6000, calmMs: 2500,
-  defaultMode: 'fight', creeperStrike: true /* back off from a creeper, then hit it: Walter wants fighting, not fleeing (2026-10-26 17:00) */, emergencyEntomb: true /* places/digs blocks; Walter approved it (2026-10-26 15:29), 'do not wall yourself in' turns it off */, shelterCloseMax: 30, maxDropDown: 4, bigFallBlocks: 12, fallEntombHealth: 14, fallWatchMs: 90000, shelterPathMax: 70, entombHoldMs: 150000, entombMinFiller: 14, pathFilter: true, leashRange: 16, chaseRange: 7, rangedChase: 12, armor: true, strikeReach: 3.1
+  defaultMode: 'fight', creeperStrike: true /* back off from a creeper, then hit it: Walter wants fighting, not fleeing (2026-10-26 17:00) */, emergencyEntomb: true /* places/digs blocks; Walter approved it (2026-10-26 15:29), 'do not wall yourself in' turns it off */, shelterCloseMax: 30, maxDropDown: 4, bigFallBlocks: 12, fallEntombHealth: 14, fallWatchMs: 90000, shelterPathMax: 70, entombHoldMs: 150000, entombMinFiller: 14, entombExitCoolMs: 20000, entombExitNoRegenMs: 90000, entombRehitMs: 10000, cornerReach: 2.2, pathFilter: true, leashRange: 16, chaseRange: 7, rangedChase: 12, armor: true, strikeReach: 3.1
 }
 
 module.exports = function install({
@@ -88,7 +89,36 @@ module.exports = function install({
     threats: () => Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && e.name && ((PROFILES[e.name] || {}).kind || 'neutral') !== 'neutral' && d3(bot.entity.position, e.position) <= 24).map(e => e.position)
   })
   const ySamples = []                                  // recent heights, to notice a big fall
-  let roofTried = false, entombBusy = false, entombed = false, wantEntomb = false, entombFailedAt = 0, entombCalmAt = 0, shelterPathCache = new Map()
+  let roofTried = false, entombBusy = false, entombed = false, wantEntomb = false, entombCalmAt = 0, threatCalmAt = 0, shelterPathCache = new Map()
+  // No new wall-in before noEntombUntil. After a dig-out (entombExitAt) a hit taken since lifts it once entombRehitMs have passed. Both are stamped
+  // with now() AFTER the dig: a dig-out by hand takes 18-20 s, and a cooldown counted from the tick that started it was already over the moment it
+  // returned (live LAN 62616, 7dc2757: "entomb exit: true", then "entomb wanted" 0.109 s later, the same two cells sealed again, forever).
+  let noEntombUntil = 0, entombExitAt = 0
+  const holdOffEntomb = (until, exitAt = 0) => { noEntombUntil = until; entombExitAt = exitAt }
+  const entombAllowed = (t) => t >= noEntombUntil || (entombExitAt > 0 && lastHurtAt > entombExitAt && t - entombExitAt >= C.entombRehitMs)
+  // Can this hostile hurt us now? Hit us within hitWindowMs, a melee mob within cornerReach (brain/combat/threat.js: a corner needs no line), or a
+  // clear line from our eye to it past our OWN shell: the cells a seal fills (the four sides at feet and head level, the roof) count as air, whoever
+  // placed them (after a restart there is no record). Ignoring the shell gives the same answer walled in and walled out, so the wall-in trigger and
+  // the walled-in wait agree: a zombie in the open cave outside our walls is a threat both ways, a skeleton in the next cave pocket behind solid rock
+  // is none either way (live LAN 62616, 7dc2757). Corner cells are never part of a seal: rock there still blocks the line.
+  function seesPastShell(e) {
+    const p = bot.entity.position, fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z)
+    const eye = { x: p.x, y: p.y + 1.62, z: p.z }
+    const shell = (x, y, z) => (Math.abs(x - fx) + Math.abs(z - fz) === 1 && (y === fy || y === fy + 1)) || (x === fx && z === fz && y === fy + 2)
+    const solid = (x, y, z) => {
+      if (shell(x, y, z)) return false
+      const b = bot.blockAt(new Vec3(x, y, z)); return !!b && b.boundingBox === 'block'
+    }
+    const h = e.height || 1.8, q = e.position
+    return [0.15, 0.5, 0.9].some(f => lineOfSight(eye, { x: q.x, y: q.y + h * f, z: q.z }, solid))
+  }
+  function activeThreat(e, t) {
+    try {
+      if (lastHurtAt > 0 && t - lastHurtAt < C.hitWindowMs) return true
+      if ((PROFILES[e.name] || {}).kind === 'melee' && d3(bot.entity.position, e.position) <= C.cornerReach) return true
+      return seesPastShell(e)
+    } catch { return true }
+  }
   // when a wall-in that was wanted was held back for a melee mob in reach (doEntomb): the death record says so (work order death-smeo444-was-slain-by-spider)
   let entombHeldAt = 0
   let envAt = 0, env = { night: false, outdoors: false, narrow: false, shelter: null }, shelterListAt = 0, shelterList = [], firstScan = true
@@ -346,13 +376,19 @@ module.exports = function install({
     const losTo = (m) => { try { const eye = bot.entity.position.offset(0, 1.62, 0), tg = m.pos.offset(0, 1, 0), dv = tg.minus(eye), dist = dv.norm(); return !bot.world.raycast(eye, dv.scaled(1 / dist), dist) } catch { return true } }
     let cavePreempt = false
     try { cavePreempt = !entombed && light.underground() && (snap.mobs.some(m => (PROFILES[m.name] || {}).kind !== 'neutral' && d3(snap.me.pos, m.pos) <= 15 && losTo(m)) || (snap.now - lastHurtAt < 3000 && snap.mobs.some(m => (PROFILES[m.name] || {}).kind !== 'neutral' && d3(snap.me.pos, m.pos) <= 24))) } catch { cavePreempt = false }
-    if (C.emergencyEntomb && !entombed && !entombBusy && !wantEntomb && !(bot._nearMobFarm && bot._nearMobFarm()) && snap.now - entombFailedAt > 60000 && (snap.health <= C.minFightHealth || recovering || cavePreempt || (fell && snap.health <= C.fallEntombHealth))) {
-      const hostile = snap.mobs.some(m => d3(snap.me.pos, m.pos) <= (fell || cavePreempt ? 16 : 12) && (PROFILES[m.name] || {}).kind !== 'neutral')
-      if (hostile && !snap.shelter && entombMod.countFiller(bot.inventory.items()) >= C.entombMinFiller) { wantEntomb = true; slog(`entomb wanted: health ${Math.round(snap.health)}${fell ? ', after a big fall' : ''}${cavePreempt ? ', cave hostile in sight (preempt)' : ''}, no reachable shelter, hostile close`) }
+    if (C.emergencyEntomb && !entombed && !entombBusy && !wantEntomb && !(bot._nearMobFarm && bot._nearMobFarm()) && entombAllowed(snap.now) && (snap.health <= C.minFightHealth || recovering || cavePreempt || (fell && snap.health <= C.fallEntombHealth))) {
+      const near = snap.mobs.filter(m => d3(snap.me.pos, m.pos) <= (fell || cavePreempt ? 16 : 12) && (PROFILES[m.name] || {}).kind !== 'neutral')
+      // walls heal nothing without food that reaches 18: then only a hostile that can hurt us now (activeThreat, the same test that keeps the
+      // walled-in wait going) is worth sealing in for, not a skeleton in the next cave pocket behind rock (live LAN 62616, 7dc2757)
+      const canHeal = near.length ? regenPossible() : true
+      const hostile = canHeal ? near.length > 0 : near.some(m => activeThreat(m.entity || m, snap.now))
+      if (!hostile && near.length) slogOnce('entomb-no-threat', `entomb not wanted: no food to heal with and no hostile can hurt us (${near.slice(0, 3).map(m => `${m.name} ${d3(snap.me.pos, m.pos).toFixed(1)}`).join(', ')}: no line past our own walls)`, 30000)
+      if (hostile && !snap.shelter && entombMod.countFiller(bot.inventory.items()) >= C.entombMinFiller) { wantEntomb = true; slog(`entomb wanted: health ${Math.round(snap.health)}${fell ? ', after a big fall' : ''}${cavePreempt ? ', cave hostile in sight (preempt)' : ''}${canHeal ? '' : ', no food to heal with but a hostile can hurt us'}, no reachable shelter, hostile close`) }
     }
     // Narrow ground / a bridge: do not run (the bot fell 40 blocks off the y26 mining bridge). Wall in on the spot when allowed, else stand and hold.
-    if (C.emergencyEntomb && !entombed && !entombBusy && !wantEntomb && env.narrow && !(bot._nearMobFarm && bot._nearMobFarm()) && d.action === 'flee' && snap.now - entombFailedAt > 60000 &&
-        entombMod.countFiller(bot.inventory.items()) >= C.entombMinFiller) { wantEntomb = true; slog(`entomb wanted: fleeing on narrow ground (${d.reason})`) }
+    if (C.emergencyEntomb && !entombed && !entombBusy && !wantEntomb && env.narrow && !(bot._nearMobFarm && bot._nearMobFarm()) && d.action === 'flee' && entombAllowed(snap.now) &&
+        entombMod.countFiller(bot.inventory.items()) >= C.entombMinFiller &&
+        (regenPossible() || snap.mobs.some(m => (PROFILES[m.name] || {}).kind !== 'neutral' && d3(snap.me.pos, m.pos) <= 16 && activeThreat(m.entity || m, snap.now)))) { wantEntomb = true; slog(`entomb wanted: fleeing on narrow ground (${d.reason})`) }
     // post-mortem material: what we were doing, with what, how hurt
     try {
       const feet = bot.entity.position.floored(), here = bot.blockAt(feet)
@@ -382,9 +418,20 @@ module.exports = function install({
   async function eat(emergency, walledIn = false) {
     if (eating) return false
     eating = true; lastEatAt = now()
-    const ok = await eatInner(emergency, walledIn)
-    noteEat(ok)
-    return ok
+    const r = await eatInner(emergency, walledIn)
+    // no food on us is not "eating keeps failing" (regenPossible already says no food): live LAN 62616, 7dc2757 logged "auto-eat: No food specified"
+    // every 3 s and called it "eating failed 3 times in a row" with an empty bag
+    if (r !== NO_FOOD) noteEat(r === true)
+    return r === true
+  }
+  const NO_FOOD = 'no-food'
+  // mineflayer-auto-eat throws "No food specified" when nothing in the bag passes its bannedFood (brain/plugins sets it; this copy is the fallback)
+  const AUTO_EAT_BANNED = ['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'chorus_fruit', 'suspicious_stew', 'golden_apple', 'enchanted_golden_apple']
+  function autoEatHasFood() {
+    const foods = (bot.registry && bot.registry.foodsByName) || {}
+    let banned = AUTO_EAT_BANNED
+    try { const b = bot.autoEat.opts && bot.autoEat.opts.bannedFood; if (Array.isArray(b)) banned = b } catch { /* fallback list */ }
+    return bot.inventory.items().some(i => foods[i.name] && !banned.includes(i.name))
   }
   const eatHeldBack = (walledIn) => {
     if (walledIn || !bot._eatBlocked || !bot._eatBlocked()) return false
@@ -409,12 +456,18 @@ module.exports = function install({
         if (typeof bot.consume === 'function') await Promise.race([bot.consume(), new Promise((_, rej) => setTimeout(() => rej(new Error('eat timeout')), C.eatTimeoutMs))])
         return true
       }
-      // brain/plugins loaded mineflayer-auto-eat: one eater only, it picks the food
-      if (bot.autoEat && typeof bot.autoEat.eat === 'function') {
+      // brain/plugins loaded mineflayer-auto-eat: one eater only, it picks the food. Only asked when the bag holds something it may eat: with nothing
+      // it threw "No food specified" every 3 s (live LAN 62616, 7dc2757); then the plain choice below runs (it says "no food" once).
+      if (bot.autoEat && typeof bot.autoEat.eat === 'function' && autoEatHasFood()) {
         if (eatHeldBack(walledIn)) return false   // a mob in reach: fight first (brain/plugins)
-        try { await bot.autoEat.eat() } catch (e) { log('auto-eat: ' + e.message); return false } return true }
+        try { await bot.autoEat.eat() } catch (e) {
+          if (/no food/i.test(e.message)) { slogOnce('auto-eat-nofood', `auto-eat found nothing to eat: health ${Math.round(bot.health)}, food ${bot.food}`, 60000); return NO_FOOD }
+          log('auto-eat: ' + e.message); return false
+        }
+        return true
+      }
       const food = chooseFood(bot.inventory.items(), bot.registry.foodsByName || {}, { food: bot.food, emergency })
-      if (!food) { if (!noFoodSaid) { noFoodSaid = true; say(emergency ? 'Hurt and no food on me.' : 'No food to eat.') } return false }
+      if (!food) { if (!noFoodSaid) { noFoodSaid = true; say(emergency ? 'Hurt and no food on me.' : 'No food to eat.') } return NO_FOOD }
       await bot.equip(food, 'hand'); swappedForFood = true
       if (typeof bot.consume === 'function') await Promise.race([bot.consume(), new Promise((_, rej) => setTimeout(() => rej(new Error('eat timeout')), C.eatTimeoutMs))])
       return true
@@ -636,8 +689,8 @@ module.exports = function install({
     say('Hurt, hostiles close and no safe way to shelter: sealing myself in with blocks until I heal.')
     const res = await entomber.seal().catch(e => ({ ok: false, why: e.message }))
     slog(`entomb result: ${JSON.stringify(res)}`)
-    if (res.ok) { entombed = true; roofTried = false; entombCalmAt = 0; holdStart = now(); say('Sealed in. Eating and healing.') }
-    else { entombFailedAt = now(); say(`Could not seal myself in (${res.why || (res.lava ? 'lava next to me' : res.open + ' sides open')}).`) }
+    if (res.ok) { entombed = true; roofTried = false; entombCalmAt = 0; threatCalmAt = 0; holdStart = now(); say('Sealed in. Eating and healing.') }
+    else { holdOffEntomb(now() + 60000); say(`Could not seal myself in (${res.why || (res.lava ? 'lava next to me' : res.open + ' sides open')}).`) }
   }
   // every ranged mob within 24 blocks of `feet`, seeing it or not (a spot is cover only out of the sight of all of them: work order death-smeo444-was-shot-by-skeleton)
   function archersNear(feet) {
@@ -662,7 +715,7 @@ module.exports = function install({
       const me = bot.entity.position.floored()
       // A side is open when something can walk in: the feet cell is passable AND has a floor. A void beside a bridge (nothing to stand on) needs no wall (seal() leaves it alone), and a passable head cell over a solid feet cell lets no mob in.
       const open = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => { const f = bot.blockAt(me.offset(dx, 0, dz)), fl = bot.blockAt(me.offset(dx, -1, dz)); return f && f.boundingBox === 'empty' && !(fl && fl.boundingBox === 'empty') })
-      if (open) { entombed = false; entombFailedAt = t; return }
+      if (open) { entombed = false; holdOffEntomb(t + 60000); return }
     } catch {}
     // an archer that sees us through a gap (an open roof, a side over a void, a ledge above) shoots through the walls, which then hide nothing: the wait
     // ends. Dig out on the side away from it and the flight takes cover from its sight (work order death-ozogo444-was-shot-by-skeleton: shot dead
@@ -672,7 +725,7 @@ module.exports = function install({
       const me = bot.entity.position, q = archer.position
       slog(`entomb: ${archer.name}#${archer.id} sees us through the walls: digging out away from it`)
       await entomber.digOut({ x: me.x + (me.x - q.x), y: me.y, z: me.z + (me.z - q.z) }).catch(() => false)
-      entombed = false; entombFailedAt = t
+      entombed = false; holdOffEntomb(now() + 60000)                 // stamped after the dig (by hand it can take 20 s)
       return
     }
     // telemetry only (walled-in death 09:01, work order death-ozogo444-was-slain-by-zombie): the four sides are closed, but a melee mob on a corner cell
@@ -692,20 +745,35 @@ module.exports = function install({
     if (hostileNear) entombCalmAt = 0; else if (!entombCalmAt) entombCalmAt = t
     const healed = bot.health >= C.recoverHealth
     // walls up with nothing to eat (food < 18): waiting cannot heal, so once nothing hostile is about it digs out to find food instead of sitting out
-    // entombHoldMs (2.5 min). Stricter than the healed exit: still hurt, so any hostile within 16 blocks straight-line keeps the walls up, also one the
-    // path filter dropped as a threat because our own walls block its path (the zombie at the wall, work order death-ozogo444-was-slain-by-zombie)
-    const hostileAround = () => Object.values(bot.entities).some(e => e && e !== bot.entity && e.position && e.name && ((PROFILES[e.name] || {}).kind || 'neutral') !== 'neutral' && d3(bot.entity.position, e.position) <= 16)
-    const futile = !healed && !regenPossible() && !hostileAround()
+    // entombHoldMs (2.5 min). Any hostile within 16 blocks that can hurt us (activeThreat: hit us lately, a melee mob at the wall, a line to us past
+    // our own walls) keeps the walls up, also one the path filter dropped because our own walls block its path (the zombie at the wall, work order
+    // death-ozogo444-was-slain-by-zombie). The wall-in trigger asks the same question, so a mob in the next pocket behind rock neither seals us in nor
+    // keeps us there (live LAN 62616, 7dc2757: it did both, and the bot walled in, waited 150 s, dug out and walled in again on a loop)
+    // Its 5 s of quiet (threatCalmAt) count from the last such threat, not from the last hostile in the straight-line list (hostileNear): a skeleton
+    // 3.5 blocks off in the next pocket kept entombCalmAt at 0 and the futile exit never came.
+    const hostileAround = () => Object.values(bot.entities).some(e => e && e !== bot.entity && e.position && e.name && ((PROFILES[e.name] || {}).kind || 'neutral') !== 'neutral' && d3(bot.entity.position, e.position) <= 16 && activeThreat(e, t))
+    const noRegen = !healed && !regenPossible()
+    const around = noRegen && hostileAround()
+    if (!noRegen || around) threatCalmAt = 0; else if (!threatCalmAt) threatCalmAt = t
+    const futile = noRegen && !around
     const timedOut = t - holdStart > C.entombHoldMs
-    if (((healed || futile) && entombCalmAt && t - entombCalmAt > 5000) || timedOut) {
+    if ((healed && entombCalmAt && t - entombCalmAt > 5000) || (futile && threatCalmAt && t - threatCalmAt > 5000) || timedOut) {
       say(healed ? 'Healed. Digging out.' : timedOut ? 'Waited long enough. Digging out.' : 'No food to heal with. Digging out to find some.')
       // telemetry: why it came out, and the nearest threat then (a timeout exit with a zombie at the wall is the walled-in death's unknown)
       { const nd = nearestThreatDist(); slog(`entomb exit reason: ${healed ? 'healed' : timedOut ? 'waited' : 'no-regen'}, health ${Math.round(bot.health)}, food ${bot.food}, nearest threat ${Number.isFinite(nd) ? nd.toFixed(1) + ' blocks' : 'none'}`) }
       const out = env.shelter ? env.shelter.pos : null
       const ok = await entomber.digOut(out).catch(() => false)
+      const doneAt = now()                                            // after the dig: by hand it takes 18-20 s (live LAN 62616, 7dc2757)
       slog(`entomb exit: ${ok}`)
-      // a clean dig-out may wall in again after 10 s (the old 60 s lock left it in the open while the next creeper came, 17:45); a failed one waits the full minute
-      entombed = false; entombFailedAt = ok ? t - 50000 : t
+      // A clean dig-out gets time to walk off, fight or find food before any new wall-in: entombExitCoolMs, or entombExitNoRegenMs when waiting
+      // cannot heal (walls without food only burn cobblestone). A hit taken after the exit allows one again after entombRehitMs (the old 60 s lock
+      // left it in the open while the next creeper came, 17:45). A failed dig-out waits the full minute.
+      entombed = false
+      if (ok) {
+        const cool = healed || regenPossible() ? C.entombExitCoolMs : C.entombExitNoRegenMs
+        holdOffEntomb(doneAt + cool, doneAt)
+        slog(`entomb: no new wall-in for ${Math.round(cool / 1000)} s (${Math.round(C.entombRehitMs / 1000)} s if hit)`)
+      } else holdOffEntomb(doneAt + 60000)
       // a failed dig-out used to re-enter the hold forever (the safety task ran 29 min at 19:30): leave it to the autopilot, which digs its own way
     }
   }

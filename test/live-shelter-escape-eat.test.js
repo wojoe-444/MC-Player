@@ -203,4 +203,251 @@ test('brain/plugins _eatBlocked: an exposed zombie 2.5 blocks off blocks eating;
   } finally { plugins.stop() }
 })
 
+// ================================================================================================ live LAN 62616, 7dc2757: the 0.1 s re-entomb loop
+// #792 worked (rotten flesh eaten, bare-hand dig-out), then: 02:00:29 "entomb exit reason: waited, health 8, food 17", 18 s of digging stone by hand,
+// 02:00:47.391 "entomb exit: true", 02:00:47.500 "entomb wanted" (0.109 s later), 02:00:48 the same two cells sealed again, on a loop. Four causes:
+// the cooldown was stamped before the 18 s dig, a skeleton and a creeper in the next pocket behind rock counted as "hostile close", digOut left the
+// bot standing in its pocket, and auto-eat's "No food specified" counted as "eating keeps failing".
+const { Scheduler, PRIORITY } = require('../brain/scheduler')
+const safehand = require('../brain/safehand')
+const install = require('../brain/safety/runtime')
+const { FAST } = require('./safety.combat.helpers')
+
+// The safety runtime on a clock the test can move: clock.off is added to Date.now() (bot.dig below adds 9 s a cell, like stone by hand).
+function clockRig({ health = 8, food = 17, items = ['wooden_sword', 'wooden_axe', 'ladder'], config = {}, world = null } = {}) {
+  const bot = mockBot({ pos: [0.5, 64, 0.5], health, food })
+  for (const i of items) bot.give(i)
+  for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) bot.setBlock(x, 63, z, 'stone')
+  if (world) world(bot)
+  bot.look = (yaw, pitch) => { bot.entity.yaw = yaw; bot.entity.pitch = pitch; return Promise.resolve() }
+  bot.entity.effects = {}
+  digOps(bot)
+  const clock = { off: 0, digMs: 0 }
+  const plainDig = bot.dig
+  bot.dig = async (b) => { await plainDig(b); clock.off += clock.digMs }
+  bot.consume = async () => { const h = bot.heldItem; bot.actions.push(['eat', h && h.name]); if (h) { bot.take(h.name, 1); bot.food = Math.min(20, bot.food + ((bot.registry.foodsByName[h.name] || {}).foodPoints || 0)) } }
+  const now = () => Date.now() + clock.off
+  const sched = new Scheduler({ graceMs: 100 })
+  const said = [], slog = [], logs = []
+  const rt = install({ bot, say: (t) => said.push(t), goals: bot.goals, scheduler: sched, PRIORITY, safehand: safehand({ bot }), slog: (m) => slog.push(m), log: (m) => logs.push(m), now, config: { ...FAST, ...config } })
+  return { bot, sched, said, slog, logs, rt, clock, now }
+}
+async function endRig({ bot, sched, rt }) { rt.stop(); for (const k of Object.keys(bot.entities)) delete bot.entities[k]; bot.health = 20; await until(() => { rt.scan(); return !sched.running }, 4000) }
+const wanted = (slog) => slog.filter(m => /^entomb wanted/.test(m)).length
+// scan for `ms` of real time: the scan timer of the live bot runs every 300 ms, the test one every 25 ms
+async function scanFor(rt, ms) { const t = Date.now(); while (Date.now() - t < ms) { rt.scan(); await wait(15) } }
+
+// The live pocket, carved in solid stone (y 64-66, roof at 67): the bot's 1x1 cell at 0,64,0, a west tunnel it walked in by (or dug out to),
+// a skeleton pocket east (cell 3,64,0: 3.0 blocks off, stone at x=2 between) and a creeper pocket south (cells 0,64,3-4: 3.6 blocks off, stone at z=2).
+function livePocket({ westOpen = true } = {}) {
+  return (bot) => {
+    for (let x = -6; x <= 6; x++) for (let z = -6; z <= 6; z++) for (let y = 64; y <= 67; y++) bot.setBlock(x, y, z, 'stone')
+    for (const y of [64, 65]) {
+      bot.setBlock(0, y, 0, 'air')
+      for (let x = -5; x <= -1; x++) bot.setBlock(x, y, 0, x === -1 && !westOpen ? 'cobblestone' : 'air')
+      bot.setBlock(3, y, 0, 'air')
+      bot.setBlock(0, y, 3, 'air'); bot.setBlock(0, y, 4, 'air')
+    }
+  }
+}
+const liveMobs = (bot) => { addMob(bot, 7, 'skeleton', 3.5, 0.5); addMob(bot, 8, 'creeper', 0.5, 4.1) }
+
+// ------------------------------------------------------------------------------------------------ A: the cooldown is stamped after the dig
+test('A: a dig-out that takes 18 s by hand (stone, no pickaxe): no wall-in 0.1 s or 5 s after "entomb exit: true"; a visible zombie still gets one after the 20 s cooldown', async () => {
+  // food in the bag (regen possible): the plain 20 s cooldown, the one an 18 s stale stamp leaves only 2 s of
+  const r = clockRig({ health: 8, food: 13, items: ['wooden_sword', 'wooden_axe'], config: { entombHoldMs: 300 } })
+  const { bot, slog, rt, clock } = r
+  bot.give('cobblestone', 30); bot.give('bread', 4)
+  addMob(bot, 9, 'zombie', 6.5, 0.5)                                       // in the open, in sight: a real threat all along
+  try {
+    assert.ok(await until(() => { rt.scan(); return rt.status().entombed }, 6000), 'walled in: ' + slog.join(' | '))
+    clock.digMs = 9000                                                     // from now on every cell dug takes 9 s of game time
+    assert.ok(await until(() => { rt.scan(); return slog.includes('entomb exit: true') }, 8000), slog.filter(m => /entomb/.test(m)).join(' | '))
+    assert.equal(bot.dug.length, 2, JSON.stringify(bot.dug))
+    const before = wanted(slog)
+    await scanFor(rt, 250)                                                 // 0.1 s later (and a bit more): the live loop sealed in here
+    assert.equal(wanted(slog), before, 'walled in again right after the exit: ' + slog.filter(m => /entomb/.test(m)).join(' | '))
+    assert.ok(slog.some(m => /entomb: no new wall-in for 20 s/.test(m)), slog.join(' | '))
+    clock.off += 5000                                                      // 5 s after the dig ended (23 s after the tick that started it)
+    await scanFor(rt, 150)
+    assert.equal(wanted(slog), before, '5 s after the exit the cooldown must still hold (a stamp from before the 18 s dig ran out 2 s after it)')
+    clock.off += 16000                                                     // 21 s after the exit: hurt, the zombie in sight, no shelter
+    assert.ok(await until(() => { rt.scan(); return wanted(slog) > before }, 2000), 'the cooldown must end: ' + slog.slice(-8).join(' | '))
+  } finally { await endRig(r) }
+})
+
+test('A2: no food (waiting cannot heal): 90 s without a wall-in after the exit, unless a hit lands after it (then 10 s)', async () => {
+  const r = clockRig({ health: 8, food: 17, config: { entombHoldMs: 300 } })
+  const { bot, slog, rt, clock } = r
+  bot.give('cobblestone', 30)
+  addMob(bot, 9, 'zombie', 6.5, 0.5)                                       // in sight: it can hurt us, so the wall-in is still allowed without food
+  try {
+    assert.ok(await until(() => { rt.scan(); return rt.status().entombed }, 6000), 'walled in: ' + slog.join(' | '))
+    assert.ok(slog.some(m => /entomb wanted: .*no food to heal with but a hostile can hurt us/.test(m)), slog.join(' | '))
+    clock.digMs = 9000
+    assert.ok(await until(() => { rt.scan(); return slog.includes('entomb exit: true') }, 8000), slog.filter(m => /entomb/.test(m)).join(' | '))
+    assert.ok(slog.some(m => /entomb exit reason: waited, health 8, food 17/.test(m)), 'the zombie in sight kept it in until the wait ran out: ' + slog.join(' | '))
+    assert.ok(slog.some(m => /entomb: no new wall-in for 90 s \(10 s if hit\)/.test(m)), slog.join(' | '))
+    const before = wanted(slog)
+    clock.off += 60000
+    await scanFor(rt, 150)
+    assert.equal(wanted(slog), before, '60 s after a no-food exit: still no wall-in')
+    bot.emit('entityHurt', bot.entity)                                     // the zombie lands a hit
+    assert.ok(await until(() => { rt.scan(); return wanted(slog) > before }, 2000), 'hit after the exit: a wall-in is allowed again: ' + slog.slice(-6).join(' | '))
+  } finally { await endRig(r) }
+})
+
+// ------------------------------------------------------------------------------------------------ B: mobs behind solid rock, no food
+test('B: just out of the pocket, hp 8 / food 17, nothing to eat, a skeleton 3.0 and a creeper 3.6 blocks off behind solid rock: no wall-in', async () => {
+  const r = clockRig({ world: livePocket({ westOpen: true }) })
+  const { bot, slog, rt } = r
+  bot.give('cobblestone', 30)
+  liveMobs(bot)
+  try {
+    await scanFor(rt, 700)
+    assert.equal(wanted(slog), 0, 'walled in against mobs that cannot see or reach it: ' + slog.join(' | '))
+    assert.ok(slog.some(m => /entomb not wanted: no food to heal with and no hostile can hurt us \(skeleton 3\.0, creeper 3\.6/.test(m)), slog.join(' | '))
+    assert.equal(rt.status().entombed, false)
+  } finally { await endRig(r) }
+})
+
+test('B2: walled in with nothing to eat and only those two behind the rock (the zombie that sent it in is gone): the no-food exit comes, not the 150 s wait', async () => {
+  const r = clockRig({ world: livePocket({ westOpen: true }), config: { entombHoldMs: 600000 } })
+  const { bot, slog, rt } = r
+  bot.give('cobblestone', 30)
+  addMob(bot, 9, 'zombie', -3.5, 0.5)                                      // down the west tunnel, in sight: walls up
+  liveMobs(bot)
+  try {
+    assert.ok(await until(() => { rt.scan(); return rt.status().entombed }, 6000), 'walled in: ' + slog.join(' | '))
+    delete bot.entities[9]
+    assert.ok(await until(() => { rt.scan(); return slog.some(m => /entomb exit: /.test(m)) }, 9000), 'stayed in behind walls with no food: ' + slog.filter(m => /entomb/.test(m)).join(' | '))
+    assert.ok(slog.some(m => /entomb exit reason: no-regen, health 8, food 17/.test(m)), slog.join(' | '))
+    assert.ok(slog.includes('entomb exit: true'), slog.join(' | '))
+    const before = wanted(slog)
+    await scanFor(rt, 300)
+    assert.equal(wanted(slog), before, 'and it does not wall in again')
+  } finally { await endRig(r) }
+})
+
+// ------------------------------------------------------------------------------------------------ C: real threats still get the wall-in
+test('C: control, same pocket, same hp 8 and no food: a skeleton in sight down the tunnel, or a hit from behind the rock, still seals it in', async () => {
+  const r = clockRig({ world: livePocket({ westOpen: true }) })
+  const { bot, slog, rt } = r
+  bot.give('cobblestone', 30)
+  addMob(bot, 7, 'skeleton', -4.5, 0.5)                                    // west tunnel: a clear line
+  try {
+    assert.ok(await until(() => { rt.scan(); return wanted(slog) > 0 }, 2000), 'an archer in sight must still get the wall-in: ' + slog.join(' | '))
+  } finally { await endRig(r) }
+  const r2 = clockRig({ world: livePocket({ westOpen: true }) })
+  r2.bot.give('cobblestone', 30)
+  liveMobs(r2.bot)
+  try {
+    await scanFor(r2.rt, 200)
+    assert.equal(wanted(r2.slog), 0)
+    r2.bot.emit('entityHurt', r2.bot.entity)                               // something hit us (a hidden archer, a mob round the corner): hitWindowMs
+    assert.ok(await until(() => { r2.rt.scan(); return wanted(r2.slog) > 0 }, 2000), 'a fresh hit must still get the wall-in: ' + r2.slog.join(' | '))
+  } finally { await endRig(r2) }
+  const r3 = clockRig({ world: (bot) => { livePocket({ westOpen: true })(bot); bot.setBlock(1, 64, 1, 'air'); bot.setBlock(1, 65, 1, 'air') } })
+  r3.bot.give('cobblestone', 30)
+  addMob(r3.bot, 9, 'zombie', 1.5, 1.5)                                    // the corner cell, 1.4 blocks off: melee reach without a side open
+  try {
+    assert.ok(await until(() => { r3.rt.scan(); return wanted(r3.slog) > 0 }, 2000), 'a zombie at the corner must still count: ' + r3.slog.join(' | '))
+  } finally { await endRig(r3) }
+})
+
+// ------------------------------------------------------------------------------------------------ D: no food is not "eating keeps failing"
+test('D: auto-eat loaded, nothing to eat in the bag at hp 8 / food 17: auto-eat is not asked, no "No food specified" spam, no "eating keeps failing"', async () => {
+  const r = clockRig()
+  const { bot, said, slog, logs, rt } = r
+  let asked = 0
+  bot.autoEat = { opts: { bannedFood: ['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'chorus_fruit', 'suspicious_stew', 'golden_apple', 'enchanted_golden_apple'] }, eat: async () => { asked++; throw new Error("No food specified and couldn't find a choice in inventory!") } }
+  try {
+    for (let i = 0; i < 5; i++) assert.equal(await rt.eat(true), false)
+    await scanFor(rt, 400)                                                 // the safety task's own maybeEat, every scan (eatGapMs 0)
+    assert.equal(asked, 0, 'auto-eat asked with nothing it may eat')
+    assert.ok(!logs.some(m => /auto-eat: No food specified/.test(m)), logs.join(' | '))
+    assert.ok(!slog.some(m => /eating failed \d+ times in a row/.test(m)), slog.join(' | '))
+    assert.ok(said.some(t => /no food on me: not recovering by waiting/.test(t)), said.join(' | '))
+    assert.ok(!said.some(t => /eating keeps failing/.test(t)), said.join(' | '))
+    assert.equal(said.filter(t => /no food on me\.$/i.test(t)).length <= 1, true, 'said once: ' + said.join(' | '))
+    // only banned food (a spider eye) and no opts on the plugin: the fallback list keeps auto-eat out too
+    delete bot.autoEat.opts
+    bot.give('spider_eye')
+    assert.equal(await rt.eat(true), false)
+    assert.equal(asked, 0)
+    // bread in the bag: auto-eat is the eater again
+    bot.autoEat.eat = async () => { asked++ }
+    bot.give('bread')
+    assert.equal(await rt.eat(true), true)
+    assert.equal(asked, 1)
+  } finally { await endRig(r) }
+})
+
+test('D2: auto-eat that still throws "No food" (its list disagrees with ours) is logged once a minute and is not counted as a failed eat', async () => {
+  const r = clockRig()
+  const { bot, slog, logs, rt } = r
+  bot.give('bread')
+  bot.autoEat = { opts: { bannedFood: [] }, eat: async () => { throw new Error("No food specified and couldn't find a choice in inventory!") } }
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await rt.eat(true), false)
+    assert.ok(!slog.some(m => /eating failed/.test(m)), slog.join(' | '))
+    assert.equal(slog.filter(m => /auto-eat found nothing to eat/.test(m)).length, 1, slog.join(' | '))
+    assert.ok(!logs.some(m => /^auto-eat: /.test(m)), logs.join(' | '))
+    // any other auto-eat error is still a failed eat (the eatStuck path of #792 stays)
+    bot.autoEat.eat = async () => { throw new Error('Eating timed out with a time of 3000 milliseconds!') }
+    for (let i = 0; i < 3; i++) assert.equal(await rt.eat(true), false)
+    assert.ok(slog.some(m => /eating failed 3 times in a row/.test(m)), slog.join(' | '))
+  } finally { await endRig(r) }
+})
+
+// ------------------------------------------------------------------------------------------------ E: digOut steps out of the pocket
+test('E: real prismarine-physics: digOut opens the 1x2 exit and the bot walks into it (out of its 1x1 pocket), every tick under 0.35 blocks', async () => {
+  const { makeSim } = require('./nav.helpers')
+  const sim = makeSim({ pos: [0.5, 64, 0.5] })
+  try {
+    sim.floor(-8, -8, 8, 8, 63)
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1]) sim.set(dx, 64 + dy, dz, 'cobblestone')
+    sim.set(0, 66, 0, 'cobblestone')
+    sim.set(-1, 64, 0, 'chest'); sim.set(-1, 65, 0, 'chest'); sim.set(0, 64, -1, 'chest'); sim.set(0, 65, -1, 'chest'); sim.set(1, 64, 0, 'chest'); sim.set(1, 65, 0, 'chest')
+    await sim.settle(20)
+    assert.deepEqual([sim.cell().x, sim.cell().y, sim.cell().z], [0, 64, 0])
+    const dug = []
+    sim.bot.dig = async (b) => { dug.push([b.position.x, b.position.y, b.position.z]); sim.clear(b.position.x, b.position.y, b.position.z); await sim.run(null, 3) }
+    const logs = []
+    const e = makeEntomb({ bot: sim.bot, log: (m) => logs.push(m), sleep: (ms) => sim.run(null, Math.max(1, Math.round(ms / 50))) })
+    sim.maxStep = 0
+    assert.equal(await e.digOut(null), true, logs.join(' | '))
+    assert.deepEqual(dug, [[0, 65, 1], [0, 64, 1]], 'south: the only side without a chest')
+    await sim.settle(10)
+    const c = sim.cell()
+    assert.deepEqual([c.x, c.y, c.z], [0, 64, 1], 'stepped into the exit: ' + logs.join(' | '))
+    assert.ok(logs.some(m => /entomb: stepped out to 0,64,1/.test(m)), logs.join(' | '))
+    assert.equal(sim.bot.controlState.forward, false, 'the forward key is released')
+    assert.ok(sim.maxStep < 0.35, `largest step ${sim.maxStep.toFixed(3)}`)
+  } finally { sim.dispose() }
+})
+
+test('E2: a mock bot without physics: digOut returns true at once, the forward key released; an exit over a void is never walked into', async () => {
+  const bot = mockBot({ pos: [0.5, 64, 0.5] })
+  for (const n of NO_PICK) bot.give(n)
+  floor(bot); box(bot); digOps(bot)
+  const keys = []
+  bot.setControlState = (k, v) => { keys.push([k, v]); bot.controlStates[k] = v }
+  const e = makeEntomb({ bot, log () {} })                                 // the real 50 ms sleeps
+  const t0 = Date.now()
+  assert.equal(await e.digOut(null), true)
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`)
+  assert.deepEqual(keys.filter(k => k[0] === 'forward'), [['forward', true], ['forward', false]])
+  assert.equal(bot.controlStates.forward, false)
+  // its own blocks on the east side, but the floor there is gone (a void under the exit): dug open, never walked into
+  const bot2 = mockBot({ pos: [0.5, 64, 0.5] }); bot2.give('cobblestone', 30); floor(bot2); digOps(bot2)
+  const keys2 = []
+  bot2.setControlState = (k, v) => { keys2.push([k, v]) }
+  const e2 = makeEntomb({ bot: bot2, sleep: () => Promise.resolve() })
+  assert.ok((await e2.seal()).ok)
+  for (let y = 55; y <= 63; y++) bot2.setBlock(1, y, 0, 'air')
+  assert.equal(await e2.digOut(new Vec3(10, 64, 0)), true)
+  assert.deepEqual(keys2.filter(k => k[0] === 'forward'), [], 'walked toward a void')
+})
+
 test.after(async () => { await wait(10) })

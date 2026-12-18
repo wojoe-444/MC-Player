@@ -267,8 +267,34 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     }
     return false
   }
+  // Step out into the exit just opened (live LAN 62616, 7dc2757: digOut opened 990,31/32,2548 and returned with the bot still standing in its 1x1
+  // pocket 991,31,2548, where the next wall-in closed the same two cells again). Only into a cell whose feet and head are open over a floor within 2
+  // blocks (no lava, water or drop), never with a lava bucket in hand. Walks forward until the bot's cell changes, bounded by STEP_TICKS sleeps of
+  // 50 ms (about 1.2 s); a bot that has not moved at all after 6 of them (no physics, a mob in the way) stops trying. Returns true when out.
+  const STEP_TICKS = 24, STEP_NO_MOTION = 6
+  async function stepOut(here, col) {
+    if (!col || typeof bot.setControlState !== 'function' || typeof bot.lookAt !== 'function') return false
+    if (bot.heldItem && bot.heldItem.name === 'lava_bucket') return false
+    const at = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)) } catch { return null } }
+    if (!passable(at(col.x, here.y, col.z)) || !passable(at(col.x, here.y + 1, col.z)) || !floorWithin2(col.x, here.y, col.z, at)) return false
+    const outside = () => { const p = bot.entity.position.floored(); return p.x !== here.x || p.z !== here.z }
+    const start = bot.entity.position.clone ? bot.entity.position.clone() : { ...bot.entity.position }
+    try { await bot.lookAt(new Vec3(col.x + 0.5, here.y + 1.62, col.z + 0.5), true) } catch { /* walk on the current yaw */ }
+    try { bot.setControlState('forward', true) } catch { return false }
+    try {
+      for (let i = 0; i < STEP_TICKS && !outside(); i++) {
+        await sleep(50)
+        const p = bot.entity.position
+        if (i + 1 >= STEP_NO_MOTION && Math.hypot(p.x - start.x, p.z - start.z) < 0.02) break
+      }
+    } finally { try { bot.setControlState('forward', false) } catch { /* ignore */ } }
+    const out = outside()
+    log(out ? `entomb: stepped out to ${col.x},${here.y},${col.z}` : `entomb: exit ${col.x},${here.y},${col.z} open, still standing at ${here.x},${here.y},${here.z}`)
+    return out
+  }
   // Dig out: through one pair of cells we placed ourselves (only while they still hold filler), else, when walled in with no record of our own
-  // blocks (a restart in an old shelter, cave walls), through a 1x2 exit in plain blocks (planEscape). Returns true when an exit exists.
+  // blocks (a restart in an old shelter, cave walls), through a 1x2 exit in plain blocks (planEscape). Returns true when an exit exists; the bot
+  // then steps into it (stepOut) when it safely can.
   async function digOut(toward) {
     const here = bot.entity.position.floored()
     const isFiller = (c) => { const b = bot.blockAt(c); return !!b && b.boundingBox === 'block' && FILLER.includes(b.name) }
@@ -276,7 +302,7 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     if (own.length === 2 || (own.length && !enclosed(here, (x, y, z) => bot.blockAt(new Vec3(x, y, z))))) {
       let opened = true
       for (const c of own) if (!(await openCell(c))) { opened = false; break }
-      if (opened) { state.active = false; return true }
+      if (opened) { state.active = false; await stepOut(here, own[0]); return true }
     }
     const at = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)) } catch { return null } }
     if (!enclosed(here, at)) { state.active = false; return true }           // a side is open already: walk out
@@ -287,6 +313,7 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     log(`entomb: walled in with ${own.length ? 'no usable' : 'no remembered'} blocks of our own: digging an exit at ${plan.side.x},${plan.side.y},${plan.side.z} (${plan.cells.map(c => bot.blockAt(c).name).join(', ')})`)
     for (const c of plan.cells) if (!(await openCell(c))) return false
     state.active = false
+    await stepOut(here, plan.side)
     return true
   }
 
