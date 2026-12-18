@@ -10,7 +10,7 @@ const { isSoil } = require('../treefarm/trees')
 const AIR = /^(air|cave_air|void_air)$/
 const WATERISH_RE = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
 const SCULK_RE = /^sculk|^reinforced_deepslate/
-const { LOG_RE } = require('./timber')
+const { LOG_RE, WOOD_SPECIES, CHARCOAL_LOGS } = require('./timber')
 const { toolFor } = require('../motor/tooltier')
 const PLANK_RE = /_planks$/
 const ORE_RE = /_ore$/
@@ -21,8 +21,11 @@ const FOOD_VALUE = { dried_kelp: 1, cooked_beef: 8, cooked_porkchop: 8, cooked_m
 const RAW_MEAT = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cod', 'salmon', 'potato']
 const RAW_MEAT_SET = new Set(RAW_MEAT)
 const TOOL_TIER_ORDER = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 }
-const SMELT_OF = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', potato: 'baked_potato', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone', sand: 'glass', oak_log: 'charcoal', spruce_log: 'charcoal', birch_log: 'charcoal', jungle_log: 'charcoal', acacia_log: 'charcoal', dark_oak_log: 'charcoal', mangrove_log: 'charcoal', cherry_log: 'charcoal' }
-const FUEL = ['coal', 'charcoal', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks', 'bamboo_planks', 'oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log', 'stick']
+const SMELT_OF = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', potato: 'baked_potato', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone', sand: 'glass', kelp: 'dried_kelp' }
+for (const n of CHARCOAL_LOGS) SMELT_OF[n] = 'charcoal'   // every overworld log and wood block, stripped or not (timber.js); never a nether stem
+// what burns, best first: coal, planks, logs and wood, sticks. The nether's crimson and warped planks, stems and hyphae never burn.
+const FUEL = ['coal', 'charcoal', ...WOOD_SPECIES.map(s => s + '_planks'), 'bamboo_planks', ...CHARCOAL_LOGS, 'stick']
+const FUEL_SET = new Set(FUEL)
 const FUEL_ITEMS = { coal: 8, charcoal: 8, stick: 0.5 }  // items smelted per fuel item (planks/logs 1.5/1.5)
 const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|creeper|spider|cave_spider|enderman|witch|pillager|vindicator|slime|phantom|silverfish|blaze|ghast|piglin_brute|hoglin|zoglin|wither_skeleton|magma_cube|evoker|ravager|vex|warden|bogged|breeze)$/
 const PASSIVE_FOOD = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit' }
@@ -1200,8 +1203,11 @@ module.exports = function makeSkills({ bot, api, log }) {
       return { name: 'charcoal', per: 8, have: inv.charcoal }
     }
     for (const n of ['coal', 'charcoal']) if (inv[n]) return { name: n, per: 8, have: inv[n] }
-    for (const n of Object.keys(inv)) if (inv[n] && PLANK_RE.test(n)) return { name: n, per: 1.5, have: inv[n] }
-    for (const n of Object.keys(inv)) if (LOG_RE.test(n) && !/stripped/.test(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
+    // FUEL_SET: crimson and warped planks, stems and hyphae never burn; stripped logs and wood blocks do (stripped_spruce_wood alone gave no fuel).
+    // Stripped wood last: any bag the old rule found fuel in gets the same answer (expedition.js turns a *_log fuel into *_planks by name).
+    for (const n of Object.keys(inv)) if (inv[n] && PLANK_RE.test(n) && FUEL_SET.has(n)) return { name: n, per: 1.5, have: inv[n] }
+    const logsFirst = Object.keys(inv).sort((a, b) => a.startsWith('stripped_') - b.startsWith('stripped_'))
+    for (const n of logsFirst) if (LOG_RE.test(n) && FUEL_SET.has(n) && inv[n] - keepLogs > 0) return { name: n, per: 1.5, have: inv[n] - keepLogs }     // keepLogs: logs the caller wants left in the bag
     return null
   }
   // Smelt `n` of `input` (item name). Blocks until done (abortable). Returns number produced.
@@ -1664,7 +1670,7 @@ module.exports = function makeSkills({ bot, api, log }) {
   return S
 }
 
-module.exports.consts = { AIR, LOG_RE, PLANK_RE, ORE_RE, CANT_BREAK, SIX, HORIZ, FOOD_VALUE, RAW_MEAT, HOSTILE, PASSIVE_FOOD, SMELT_OF }
+module.exports.consts = { AIR, LOG_RE, PLANK_RE, ORE_RE, CANT_BREAK, SIX, HORIZ, FOOD_VALUE, RAW_MEAT, HOSTILE, PASSIVE_FOOD, SMELT_OF, FUEL }
 
 // Natural regeneration starts at 18. Count only food S.eat can use now.
 module.exports.cannotHeal = S => S.bot.health < 12 && S.bot.food < 18 && S.foodPoints({ usable: true }) === 0

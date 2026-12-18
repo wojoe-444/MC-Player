@@ -7,8 +7,9 @@
 // charcoal they burnt) goes into the chest. Nothing is ever dropped: charcoal that does not fit stays in the bag and the loop stops.
 'use strict'
 
-// the logs S.smelt knows turn into charcoal (autopilot/skills.js SMELT_OF; test/charcoal.test.js keeps the two in step)
-const LOGS = ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log']
+// the logs S.smelt knows turn into charcoal: the one list autopilot/skills.js SMELT_OF reads (test/charcoal.test.js keeps the two in step).
+// It holds the wood blocks and stripped forms too: a log chest of oak_wood on the Earth map stopped the job with no-logs.
+const { CHARCOAL_LOGS: LOGS } = require('../autopilot/timber')
 const PER_FUEL = 8                                       // items one coal or charcoal smelts
 const STACK = 64
 const DEFAULTS = { target: 16, batch: 8, restartFuel: 2, maxCycles: 32 }
