@@ -104,3 +104,25 @@ test('retry-validation bounded worker pool matches serial execution bit-for-bit 
     await p4.close()
   }
 })
+
+test('retry-validation mutant copies resolve packages from this checkout, and a failed worker map leaves the pool usable', async () => {
+  // The copy sits in the OS temp folder, where no ancestor has node_modules: every bare require must come from a shim to this checkout's module.
+  const dir = L.policyDir('K2_clock_only')
+  const shim = path.join(dir, 'node_modules', 'vec3.js')
+  assert.ok(fs.lstatSync(shim).isFile(), 'shim is a plain file, never a link into the real node_modules')
+  assert.strictEqual(require(shim), require('vec3'))
+  assert.equal(typeof L.sim('K2_clock_only').play, 'function')
+  // A worker that cannot load its policy fails that map only; the next map on the same pool runs on fresh workers.
+  const broken = L.policyDir('K3_never')
+  fs.rmSync(path.join(broken, 'tools/offline/lib/replay-sim.js'))
+  const pool = L.createPool({ jobs: 2 })
+  const task = (policy, seed) => ({ policy, opts: { churn: 'none' }, seed, horizonMs: HOUR })
+  try {
+    await assert.rejects(() => pool.map([task('K3_never', L.SEEDS[0].seed), task('K3_never', L.SEEDS[1].seed)]), /Cannot find module/)
+    const again = await pool.map([task('repaired', L.SEEDS[0].seed), task('repaired', L.SEEDS[1].seed)])
+    assert.equal(again.length, 2)
+    assert.ok(again.every((r) => r.ledger.length > 0))
+  } finally {
+    await pool.close()
+  }
+})

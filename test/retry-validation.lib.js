@@ -64,13 +64,39 @@ function policyDir(name) {
   const edits = MUTANTS[name]
   if (!edits) throw new Error('unknown policy ' + name)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retry-validation-'))
-  for (const f of COPY) {
-    const dest = path.join(dir, f)
-    fs.mkdirSync(path.dirname(dest), { recursive: true })
-    fs.writeFileSync(dest, edits[f] ? edits[f]() : read(f))
-  }
+  try {
+    for (const f of COPY) {
+      const dest = path.join(dir, f)
+      fs.mkdirSync(path.dirname(dest), { recursive: true })
+      fs.writeFileSync(dest, edits[f] ? edits[f]() : read(f))
+    }
+    writePackageShims(dir)
+  } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e }   // never leave (or later reuse) a half-written copy
   loaded[name] = { dir, Sim: null }
   return dir
+}
+// The copy lives outside the checkout, so a bare require('vec3') in a copied file would look for node_modules above the OS temp folder and
+// only work if some ancestor of it happens to have one (it did not on the deploy machine: Cannot find module 'vec3'). For every bare specifier
+// the copied files use, write a one-line file at <dir>/node_modules/<specifier>.js that re-exports the module this checkout resolves for the
+// same file. Plain files, not links, so cleanup's recursive delete can never reach the real node_modules; no change to the copied sources or
+// to Node's global resolver; and the mutant shares the very module instance the repaired policy uses. A specifier the checkout itself cannot
+// resolve gets no shim and fails exactly as it would in place.
+function writePackageShims(dir) {
+  const { isBuiltin } = require('node:module')
+  const done = new Set()
+  for (const f of COPY) {
+    if (!f.endsWith('.js')) continue
+    for (const m of read(f).matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g)) {
+      const spec = m[2]
+      if (done.has(spec) || spec.startsWith('.') || path.isAbsolute(spec) || isBuiltin(spec)) continue
+      let target
+      try { target = require.resolve(spec, { paths: [path.dirname(path.join(ROOT, f))] }) } catch { continue }
+      done.add(spec)
+      const shim = path.join(dir, 'node_modules', ...spec.split('/')) + '.js'
+      fs.mkdirSync(path.dirname(shim), { recursive: true })
+      fs.writeFileSync(shim, `module.exports = require(${JSON.stringify(target)})\n`)
+    }
+  }
 }
 // -> the simulator module of a policy ('repaired' = this checkout, or a MUTANTS key). Copies live until cleanup().
 function sim(name) {
@@ -244,11 +270,14 @@ function createPool({ jobs } = {}) {
           listeners.length = 0
           for (let wi = 0; wi < want; wi++) if (workers[wi]) workers[wi].unref()
         }
+        // A failed map drops its workers (one may be mid-play or dead) but leaves the pool open: the next map starts fresh workers.
+        // Closing the pool here turned one root failure into "pool is closed" in every later test sharing the pool (1 cause read as 10).
         const fail = (err) => {
           if (failed) return
           failed = err
           detach()
-          pool.close().finally(() => reject(err))
+          const list = workers.splice(0, workers.length)
+          Promise.all(list.map((w) => w.terminate().catch(() => {}))).finally(() => reject(err))
         }
         const dispatch = (w) => {
           if (failed || next >= tasks.length) return
