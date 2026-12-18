@@ -1,14 +1,14 @@
 // brain/behavior: what the bot is doing, as a mineflayer-statemachine graph for the dashboard (Walter 2026-11-05: the behavior tree should be
 // visible on the site). The autopilot scheduler stays in charge of priorities and safety; this machine follows it: a 'deciding' hub, one state
 // per step this bot's role can run, and for site work its phases (G.sitePhase, set by site.js). Written to brain/state/behavior-tree.json.
-const path = require('path')
+// Startup cost: register() loads nothing. build() (3 s after start) loads ./statemachine (a Node-only port of the three classes we use)
+// and ../behavior-view, never the mineflayer-statemachine package: its barrel pulled 367 modules synchronously at spawn and stalled the
+// client into a LAN disconnect. test/behavior-startup-opt.test.js holds the module count and the behavior-tree.json parity.
 const { EventEmitter } = require('events')
 
 module.exports = function register(api) {
   const { bot } = api
   const log = (m) => api.log('behavior', m)
-  const SM = require(path.join(__dirname, '..', '..', 'vendor', 'node_modules', 'mineflayer-statemachine'))
-  const { attachBehaviorView } = require('../behavior-view')
   let tick = null, view = null, builtFor = null, timer = null
   const ap = () => bot._ap
   const S = (name) => ({ stateName: name, active: false, onStateEntered () {}, onStateExited () {} })
@@ -19,6 +19,7 @@ module.exports = function register(api) {
     const steps = G.steps.map(s => s.id).filter(id => !G.roleSteps || G.roleSteps.has(id))
     const key = (G.role || 'hillclimber') + ':' + steps.join(',')
     if (key === builtFor) return
+    const SM = require('./statemachine'), { attachBehaviorView } = require('../behavior-view')
     stop(); builtFor = key
     const hub = S('deciding'), idle = S('idle at home')
     const transitions = [], states = []
