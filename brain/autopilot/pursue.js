@@ -187,8 +187,11 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       note(`pursue ${goal.name}: blocked (needs a better pickaxe for ${plan.map(m => m.name).join(', ')})`); return false
     }
     const src = next.src, before = cnt(next.name)
+    // an ore in sight within 12 blocks, above its depth with no mine on record, is mined from where the bot stands: it needs no shaft and no descent.
+    // The wait for the shaft and the descent below are for ore out of sight (physics lab PR1c keeps that case waiting). Work order step-pursue.
+    const inSight = !!src.ore && Math.floor(bot.entity.position.y) > src.y + 6 && !(st.mine && st.mine.bottom) && (S.seen?.(src.ore, { radius: 12 }) || []).length > 0
     let fx = null, fxT0 = Date.now()
-    if (src.ore) {
+    if (src.ore && !inSight) {
       // with a mine, ores come from the iron step's trips (its stairs, its dusk and dawn rules, its 20-block tunnels): pursue's own walk
       // down by a cave route and 48-block tunnel kept it below at nightfall, and creepers at the shaft entry killed it (14:42)
       if (st.mine && st.mine.bottom && (st.mine.path || []).length > 3 && ironUnitsLow()) { why(`${next.name} comes from the mine trips`); note(`pursue ${goal.name}: ${next.name} comes from the mine trips`); G.cool.pursue = Date.now() + 20 * 60000; return false }
@@ -253,6 +256,13 @@ module.exports = function pursue(G, S, M, api, log, helpers) {
       const t = await M.tunnel(st.pursueDir, 48, { targets: src.ore, torchEvery: 6, stop: () => S.freeSlots() <= 4 || S.count('torch') < 4 || bot.food <= 8 || cnt(next.name) >= before + next.n })
       why(`tunnel ${t.reason} after ${t.len} blocks, +${cnt(next.name) - before} ${next.name}`)
       note(`pursue: tunnel ${t.len} for ${next.name}, +${cnt(next.name) - before} (${t.reason})`)
+    } else if (inSight) {
+      // mined from here by a plain walk (dig off, no escalating walk): no hole is dug to reach it, the way the remembered-site leg takes its ore
+      why(`mining ${next.name} in sight`)
+      await S.gather(src.ore, next.n, { radius: 12, ms: 90000, dig: false, escalate: false, stopWhen: () => cnt(next.name) - before >= next.n })
+      await S.pickup(8, 4000)
+      why(`gathered ${Math.max(0, cnt(next.name) - before)} of ${next.n} ${next.name} in sight`)
+      note(`pursue ${goal.name}: ${next.name} in sight within 12 blocks, +${cnt(next.name) - before}`)
     } else if (src.mob) {
       const e = Object.values(bot.entities).filter(x => x && x.name && src.mob.test(x.name) && !livestock(x) && !(dropped.get(x.id) > Date.now()) && x.position.distanceTo(bot.entity.position) < 48).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
       // (the log says why a run ends here: no such mob in sight, or a chase that left it alive, e.g. a mob in a pen with no path to it)
