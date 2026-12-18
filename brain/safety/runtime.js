@@ -69,6 +69,9 @@ module.exports = function install({
   const reach = new PathReach({ bot, goals, now, log: slog, cfg: config.reach || {} })
   let latest = null, hurtBy = null, lastHurtAt = 0, fleeingSince = null, lastWarnAt = 0
   let fleeGoal = 'none'                                   // what drives the current flight: shelter | owner | away | cover | narrow | left to combat (death record)
+  // what the safety task is doing right now ('' while it is not running): the telemetry sample and its idle flag read it (work order flag-idle)
+  let doing = ''
+  bot._safety = { doing: () => doing }
   const hits = []                                         // timestamps of recent damage taken from mobs
   const warnedAt = new Map(), giveUp = new Map()          // giveUp: id -> until
   let timer = null, calmSince = now(), recovering = false, announcedLow = false
@@ -544,11 +547,13 @@ module.exports = function install({
         if (L.drawing && !(active && d.action === 'shoot')) await dropBow()
         if (wantEntomb) { wantEntomb = false; await doEntomb(L) }
         if (entombed) {
+          doing = 'walled in'
           await entombedTick(L, t)
           await ctx.sleep(250); continue
         }
         const canHeal = !recovering || regenPossible()                  // no food that reaches 18: the scan already said so, nothing to hold for
         const holding = recovering && canHeal && t < holdStart + C.holdMaxMs
+        doing = active ? (d.action === 'flee' && env.narrow ? 'flee on narrow ground' : d.action) : holding ? 'recovery hold' : 'waiting'
         if (recovering && canHeal && !holding && t >= holdCooldownUntil) {          // food enough, still not healing after holdMaxMs: stop blocking the other tasks
           holdCooldownUntil = t + C.holdCooldownMs
           say(`Still at ${Math.round(bot.health)}/20 and not recovering. Resuming tasks; I need food.`)
@@ -590,6 +595,7 @@ module.exports = function install({
         await ctx.sleep(L.drawing ? 100 : 250)
       }
     } finally {
+      doing = ''
       if (mv && savedDrop !== undefined) mv.maxDropDown = savedDrop
       await dropBow().catch(() => {})
       try { stopNav() } catch { /* ignore */ }

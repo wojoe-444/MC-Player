@@ -248,8 +248,8 @@ function idleFlag(samples, events, now, cfg) {
     if (evSince(events, t0).some(e => e.k === 'dig' || e.k === 'place' || e.k === 'work')) continue
     if (new Set(ss.map(s => s.st || '')).size > 1) continue              // the autopilot went from one step to another: it is deciding things
     return { kind: 'idle', sev, t0, t1: now,
-      msg: `standing still for ${sec}s with no sign of work (no digging, placing, picking up, container, eating or sleeping; no step change); ${named ? `task "${last.tk || '-'}"${last.st ? `, step "${last.st}"` : ''} gives no visible output` : 'no identifiable task'}`,
-      data: { seconds: sec, task: last.tk || null, step: last.st || null, identified: named, hp: last.hp ?? null, food: last.fd ?? null, note: last.nt || null } }
+      msg: `standing still for ${sec}s with no sign of work (no digging, placing, picking up, container, eating or sleeping; no step change); ${named ? `task "${last.tk || '-'}"${last.st ? `, step "${last.st}"` : ''}${last.sf ? `, safety "${last.sf}"` : ''} gives no visible output` : 'no identifiable task'}`,
+      data: { seconds: sec, task: last.tk || null, step: last.st || null, identified: named, hp: last.hp ?? null, food: last.fd ?? null, note: last.nt || null, safety: last.sf || null } }
   }
   return null
 }
