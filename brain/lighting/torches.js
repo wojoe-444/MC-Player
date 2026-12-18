@@ -7,6 +7,7 @@
 //   t.lightOf(cell)           block light at a cell (null when the server sent none)
 //   t.floorOk(floorBlock, aboveBlock)   a plain solid floor with air above it
 //   t.torchNear(cell, r)      is there already a torch within r blocks
+//   t.topInView(floor, eye?, within?)  can a crosshair click the top face of floorBlock from that eye (above it, in reach, a clear ray)
 //   await t.place(ctx, floorBlock)      torch on top of floorBlock: { ok } | { ok:false, why }
 //   await t.placeChest(ctx, floorBlock) the work-site chest on top of floorBlock (same rules, never next to another chest)
 //   await t.placeLadder(ctx, wall, face) / t.placeSupport(ctx, ref, face)   shaft ladder / cobblestone support against `face` of `ref`; the thin ladder panels of the shaft itself do not count as a wall in the way
@@ -78,6 +79,21 @@ module.exports = function createTorches({ bot, canSee = null, log = () => {}, no
     if (eye().distanceTo(spot) > reach) return { ok: false, why: 'out-of-reach' }
     return { ok: true }
   }
+  // The top face of `floor` as a crosshair can click it from the eye `at`: the eye above that face, its centre within `within`, and a clear ray
+  // to the face (its centre or a point 0.4 in from an edge) that no other block stops. Seeing the block is not enough: from below a ledge its
+  // side is in view and its top is not, and a click there reaches the top face through the block (physics lab, lighting 3).
+  function topInView(floor, at = eye(), within = reach) {
+    if (!floor || !bot.world || typeof bot.world.raycast !== 'function') return false
+    const p = floor.position, c = new Vec3(p.x + 0.5, p.y + 1, p.z + 0.5)
+    if (at.y <= c.y + 0.05 || at.distanceTo(c) > within) return false
+    return [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]].some(([dx, dz]) => {
+      const d = c.offset(dx, -0.01, dz).minus(at), r = d.norm()
+      let hit = null
+      try { hit = bot.world.raycast(at, d.scaled(1 / r), r + 0.05) } catch { return false }
+      // nothing else in the way: the ray ends in the floor block, or (brain/los.js's clear-segment rule) in nothing at all
+      return !hit || (!!hit.position && hit.position.x === p.x && hit.position.y === p.y && hit.position.z === p.z)
+    })
+  }
   // `item` on the top face of `floor` (torch, work-site chest)
   async function placeOn(ctx, floor, item, isIt) {
     if (!floor) return { ok: false, why: 'no-block' }
@@ -86,6 +102,7 @@ module.exports = function createTorches({ bot, canSee = null, log = () => {}, no
     if (!floorOk(floor, above)) return { ok: false, why: 'bad-floor' }
     const v = viewOk(floor, floor.position.offset(0.5, 1, 0.5))
     if (!v.ok) return v
+    if (!topInView(floor)) return { ok: false, why: 'top-not-in-view' }
     return placeAgainst(ctx, floor, new Vec3(0, 1, 0), item, isIt)
   }
   // a ladder in the shaft cell in front of `wall` (face = the horizontal direction from the wall into the shaft)
@@ -117,7 +134,7 @@ module.exports = function createTorches({ bot, canSee = null, log = () => {}, no
     return placeOn(ctx, floor, 'chest', /^chest$/)
   }
 
-  return { count, lightOf, floorOk, torchNear, place, placeChest, placeLadder, placeSupport, seeThroughLadders, TORCH }
+  return { count, lightOf, floorOk, torchNear, topInView, place, placeChest, placeLadder, placeSupport, seeThroughLadders, TORCH }
 }
 module.exports.TORCH = TORCH
 module.exports.DENY = DENY

@@ -11,12 +11,25 @@
 // mob farm's own kill routine, brain/autopilot/mobfarm.js, is unchanged). The bot's own items are never stored or credited.
 'use strict'
 const fs = require('fs')
+const { Vec3 } = require('vec3')
 const { makeIo } = require('../ironfarm')
 const { runMobDrops, normalizeConfig, configGap, report, kindOf, KEEP_OPEN } = require('./cycle')
+const L = require('./ledger')
 
 const INTERVAL_MS = 10 * 60000        // an open job collects again after this long (idle only)
 const keepsOpen = (status) => KEEP_OPEN.has(status)
 const isPos = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isInteger)
+// The other half of the double chest at `pos`, read from the half's own state, or null (vanilla ChestBlock: a left half joins the block clockwise
+// of its facing, a right half the one counter-clockwise). Walter may name one half while the farm's hopper sits on the other.
+const CLOCKWISE = { north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1] }
+function otherHalf(S, pos) {
+  const at = (p) => { try { const b = S.block(new Vec3(p[0], p[1], p[2])); return b ? { name: b.name, ...(b.getProperties ? b.getProperties() : {}) } : null } catch { return null } }
+  const b = at(pos)
+  if (!b || !/(^|_)chest$/.test(b.name) || !CLOCKWISE[b.facing] || (b.type !== 'left' && b.type !== 'right')) return null
+  const [dx, dz] = CLOCKWISE[b.facing], s = b.type === 'left' ? 1 : -1
+  const q = [pos[0] + dx * s, pos[1], pos[2] + dz * s], o = at(q)
+  return o && o.name === b.name && o.facing === b.facing && o.type === (b.type === 'left' ? 'right' : 'left') ? q : null
+}
 
 module.exports = function register(api) {
   const { bot, scheduler, PRIORITY } = api
@@ -28,6 +41,19 @@ module.exports = function register(api) {
   let st = { open: false, active: false, config: { collectors: [], routes: {} }, run: {}, checkedAt: 0 }
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); st = { ...st, ...saved, config: { collectors: [], routes: {}, ...(saved.config || {}) } } } catch {}
   const save = () => { try { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file) } catch (e) { log('save failed: ' + e.message) } }
+  // the farm's drops still in the bag (booked in st.run.bag, capped by what the bag really holds): a closed job says so, so Walter knows where
+  // they are and that "mob drops start" stores them (physics lab, mobdrops 3: a walled sorting chest closed the job with them unmentioned)
+  function carried() {
+    const S = bot._ap && bot._ap.S, parts = []
+    for (const kind of Object.keys((st.run && st.run.bag) || {})) {
+      let n = L.held(st.run, kind)
+      try { if (S) n = Math.min(n, S.count(kind)) } catch {}
+      if (n > 0) parts.push(`${n} ${kind}`)
+    }
+    if (!parts.length) return ''
+    const one = parts.length === 1 && /^1 /.test(parts[0])
+    return ` ${parts.join(', ')} from the farm ${one ? 'is' : 'are'} in my bag; "mob drops start" stores ${one ? 'it' : 'them'}.`
+  }
 
   async function run(ctx, { quiet = false } = {}) {
     const S = bot._ap && bot._ap.S
@@ -35,11 +61,15 @@ module.exports = function register(api) {
     const unlocked0 = Object.keys(st.run.unlocked || {}), last0 = st.run.lastStop && st.run.lastStop.status
     let r
     try {
-      r = await S.withCtx(ctx, () => runMobDrops(makeIo({ bot, S, ctx, api }), st.config, st.run, { save, log, resumed: !!ctx.resumed }))
+      const io = makeIo({ bot, S, ctx, api })
+      io.otherHalf = (pos) => otherHalf(S, pos)
+      r = await S.withCtx(ctx, () => runMobDrops(io, st.config, st.run, { save, log, resumed: !!ctx.resumed }))
     } catch (e) {
       save()
-      if (e && e.name === 'AbortError') throw e
-      st.active = false; st.open = false; st.checkedAt = now(); save(); log('error ' + (e && e.stack || e)); say(`Mob drops stopped: ${e.message}. Job closed.`); return { status: 'done' }
+      // a stopped run is no longer active: a paused task is resumed by the scheduler itself (same key), a cancelled one comes back with the
+      // idle routine. Left active, due() stayed false for good and the open job never collected again (physics lab, mobdrops 5).
+      if (e && e.name === 'AbortError') { st.active = false; save(); throw e }
+      st.active = false; st.open = false; st.checkedAt = now(); save(); log('error ' + (e && e.stack || e)); say(`Mob drops stopped: ${e.message}. Job closed.${carried()}`); return { status: 'done' }
     } finally { try { S.closeWindows(); S.stopMoving() } catch {} }
     st.active = false; st.checkedAt = now()
     if (!keepsOpen(r.status)) st.open = false
@@ -47,14 +77,15 @@ module.exports = function register(api) {
     const fresh = Object.keys(st.run.unlocked || {}).filter(k => !unlocked0.includes(k))
     if (fresh.length) say(`Renewable from the mob farm: ${fresh.join(', ')} refilled after I emptied it, more than once.`)
     if (quiet && (r.status === 'collected' || (st.open && r.status === last0))) return { status: 'done' }
-    say(`Mob drops ${r.status}: ${r.why}.${st.open ? '' : ' Job closed.'}`)
+    say(`Mob drops ${r.status}: ${r.why}.${st.open ? '' : ' Job closed.' + carried()}`)
     return { status: 'done' }
   }
   function submit(opts = {}) {
     scheduler.submit({ name: 'mobdrops', key: 'mobdrops', priority: PRIORITY.FURNACE, onUserStop: 'park', run: (ctx) => run(ctx, opts), abort: () => { try { bot._ap.S.stopMoving() } catch {} } })
     try { scheduler.resumeParked && scheduler.resumeParked('mobdrops') } catch {}
   }
-  const due = () => !!(st.open && !st.active && st.run.lastStop && keepsOpen(st.run.lastStop.status) && now() - (st.checkedAt || 0) >= INTERVAL_MS)
+  // an open job whose run was cancelled before its first stop has no lastStop: it is due too (physics lab, mobdrops 5: never due again)
+  const due = () => !!(st.open && !st.active && (!st.run.lastStop || keepsOpen(st.run.lastStop.status)) && now() - (st.checkedAt || 0) >= INTERVAL_MS)
   try {
     scheduler.routine({
       name: 'mobdrops', priority: PRIORITY.FURNACE_IDLE, idleOnly: true, intervalMs: 60000, enabledFn: () => !!st.open, due,

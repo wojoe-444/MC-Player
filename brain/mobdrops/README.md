@@ -41,7 +41,13 @@ this farm. It is not a registry status, and it certifies nothing. `report()` in 
 assumptions), measured (old stock, new deliveries and unattributed as separate groups), and what certification still needs.
 
 Stops that close the job: `farm-changed`, `unreachable`, `dry` (6 collections in a row with no arrivals), and errors. Stops that keep it open:
-`prerequisite`, `output-full`, `bag-full`, `waiting`, `collected`.
+`prerequisite`, `output-full`, `bag-full`, `waiting`, `collected`. When a stop closes the job while the farm's drops are still in the bag, the
+stop line says so ("7 bone from the farm are in my bag; "mob drops start" stores them."). A sorting chest out of reach does not keep the other
+kinds from their own chests: every chest in reach is filled first, then the run stops `unreachable`.
+
+**Double chests.** A double chest is one inventory. Walter may name one half or both; the hopper may sit on either half, also the one he did
+not name (the other half is read from the chest's own `type` and `facing`). A run that is cancelled or paused leaves the job open and idle, so
+the idle routine (or the scheduler's resume) comes back to it, also when the cancel came before the run's first stop.
 
 **Known limits.** An undeclared item put into the farm's chest by hand between two reads still reads as a new delivery. Telling the two apart
 needs a server kill or drop counter. The mob farm's kill routine also empties the farm's chest when it is nearly full. If it does so between two
@@ -51,5 +57,13 @@ isolated farm from a supplied settlement (the other half of #736) is not done he
 Proven offline only (`test/mobdrops.test.js`, mock world): the ledger, old stock in both the collector and the sorting chests, repeated deliveries
 sorted by kind and credited equal to the mock's drop ledger, declared hand inputs, a disturbed window, a failed read, extra units in a sorting
 chest, partial stores, per-kind renewal, the bot's own units, foreign items, prerequisites, dry and changed farms, stop and resume, the commands,
-reuse of the mob farm's chest and loading through `brain/index.js`. Not proven on a server: anything about a real farm, a real hopper delivering
-while the bot reads, or line of sight to the chest from where the bot stands.
+reuse of the mob farm's chest and loading through `brain/index.js`.
+
+Proven offline on real physics (`test/mobdrops-and-lighting-physics.test.js`: real mineflayer-pathfinder, prismarine-physics, the production
+Navigator with `escalate: true`, the autopilot body skills, brain/ironfarm `makeIo`, a crosshair-on-the-shape sight rule and 4.5 reach for every
+open, double chests as one 54-slot window, the vanilla lid rule): commissioning and four collections through a doorway, a pillar and a 1-wide
+corridor, credit equal to the farm's drops with declared hand inputs and old stock kept out, a hopper delivering while the bot reads, the bot's own
+bones untouched, foreign items left in the collector, renewal after two refills; one named half with the hopper on the other; the collector and a
+sorting chest walled off by a player (no dig, with a mutation check that the escalating walk would dig); a sorting chest recessed beside a hopper;
+a lid under a full block (bounded open timeout, no dig); a cancel while carrying old and new drops and the idle routine's return; a nearly full
+sorting chest. Not proven on a server: a real farm, real hopper timing, real window latency, chunk loading, server-side inventory desync.

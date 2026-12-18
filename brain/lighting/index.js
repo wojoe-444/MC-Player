@@ -139,6 +139,35 @@ function register(api) {
     return null
   }
 
+  // Where a torch on `floor` can be put down: standable cells from which the floor's TOP face is in reach (4.3, a margin under 4.5) and in
+  // view from the eye over the cell's centre, nearest the bot first.
+  function topSpots(floor) {
+    const out = [], me = bot.entity.position
+    const open = (b) => !!b && b.boundingBox === 'empty'
+    for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = 0; dy <= 3; dy++) {
+      const c = floor.position.offset(dx, dy, dz)
+      const below = blockAt(c.offset(0, -1, 0))
+      if (!below || below.boundingBox !== 'block' || !open(blockAt(c)) || !open(blockAt(c.offset(0, 1, 0)))) continue
+      if (!torches.topInView(floor, c.offset(0.5, 1.62, 0.5), 4.3)) continue
+      out.push({ c, d: c.offset(0.5, 0, 0.5).distanceTo(me) })
+    }
+    return out.sort((a, b) => a.d - b.d).slice(0, 8).map(o => o.c)
+  }
+  // Walk to such a spot. gotoNear stopped where the block could be used from any side: below a ledge (its top face out of view, the torch
+  // would be clicked through the block) or 4.2 from its nearest corner (the top face's centre past 4.5: "out-of-reach", the spot skipped for an
+  // hour). And every walk is a plain one (WALK): never dig, bridge or pillar to a dark spot, also not through a wall a player built across the
+  // route; the production navigator escalates unless told not to (physics lab, lighting 1-3).
+  const WALK = { escalate: false }
+  async function walkToTop(ctx, floor) {
+    if (torches.topInView(floor)) return
+    const spots = topSpots(floor), G = api.goals || {}
+    if (spots.length && api.tryGoto && G.GoalBlock) {
+      const g = spots.length > 1 && G.GoalCompositeAny ? new G.GoalCompositeAny(spots.map(c => new G.GoalBlock(c.x, c.y, c.z))) : new G.GoalBlock(spots[0].x, spots[0].y, spots[0].z)
+      await api.tryGoto(g, 'a dark spot', 45000, { ...WALK, isAborted: () => !!ctx.aborted })
+    } else await api.gotoNear({ pos: floor.position, ctx, label: 'a dark spot', ms: 45000, ...WALK })
+    ctx.checkpoint()
+  }
+
   async function ensureTorches(ctx) {
     if (torches.count() > 0) return true
     const t = api.now()
@@ -169,7 +198,7 @@ function register(api) {
         const f = floorFor(spot)
         if (!f) { bad.set(spot.k, api.now() + config.retryBadMs); spots.shift(); failed++; continue }
         await api.safehand.ensureSafeForMove()
-        await api.gotoNear({ pos: f.floor.position, radius: 3, ctx, label: 'a dark spot', ms: 45000 })
+        await walkToTop(ctx, f.floor)
         const fresh = blockAt(f.floor.position)
         const seen = fresh && (await api.ensureLineOfSight({ ctx, target: fresh, label: 'a view of the floor' }))
         const r = seen ? await torches.place(ctx, fresh) : { ok: false, why: 'no-line-of-sight' }
