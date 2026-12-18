@@ -161,6 +161,24 @@ function nextTarget(points, pos, len) {
   }
 }
 
+// How far the bot still has to go along the polyline: from its closest point on it to the end, plus how far off the line it stands.
+// A leg that lowers this made progress even when it took the bot further from the target in a straight line (a planned detour).
+function remainingAlong(points, pos) {
+  if (points.length < 2) return points.length ? hdist(points[0], pos) : 0
+  let bestI = 0, bestD = Infinity, bestP = points[0]
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i], b = points[i + 1]
+    const dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1
+    const t = Math.max(0, Math.min(1, ((pos.x - a.x) * dx + (pos.z - a.z) * dz) / l2))
+    const q = { x: a.x + dx * t, z: a.z + dz * t }
+    const d = hdist(q, pos)
+    if (d < bestD) { bestD = d; bestI = i; bestP = q }
+  }
+  let rest = hdist(bestP, points[bestI + 1])
+  for (let i = bestI + 1; i < points.length - 1; i++) rest += hdist(points[i], points[i + 1])
+  return rest + bestD
+}
+
 // How far ahead the bot can currently see blocks (loaded chunks), probing along a bearing.
 function loadedReach(bot, bearing, max = 160) {
   const p = bot.entity.position
@@ -200,51 +218,78 @@ function probeStandable(bot, x, z, aroundY, radius = 4) {
 // Flood-fill the LOADED world around the bot over standable cells (steps up 1, drops up to 3, no hazards) and pick the reachable cell
 // that gets closest to `target`. Unlike a straight-line aim this knows about walls and dead ends, so it finds the way round a corner
 // in a Nether tunnel or out of a bay. `visited` ([{x,z}]) are places already used as leg ends: cells near them are discouraged so the
-// bot does not ping-pong. Returns { x, y, z, d } (d = straight distance from that cell to the target) or null.
-function reachableFrontier(bot, target, { radius = 56, visited = [], maxCells = 24000 } = {}) {
+// bot does not ping-pong. `examined` (a Set the caller keeps across calls) remembers every cell earlier searches already looked at: a
+// cell whose outward neighbour was examined before is no frontier, so the search radius or chunks unloading behind the bot never turn
+// known ground into "somewhere new to explore".
+// Returns { x, y, z, d, cells, atEdge, sealed, closest } or null:
+//   atEdge  the cell touches ground nobody has looked at yet (unloaded, or past the search radius and not examined before)
+//   sealed  no such cell anywhere in the reachable area (and the search was not cut short): exploring cannot find more from here
+//   closest the reachable cell nearest the target, without the visited penalty ({ x, y, z, d })
+function reachableFrontier(bot, target, { radius = 56, visited = [], maxCells = 24000, examined = null } = {}) {
   const p = bot.entity.position
   const sx = Math.floor(p.x), sz = Math.floor(p.z)
   const bad = /lava|fire|cactus|magma|campfire|water|powder_snow|berry|web|portal|sculk|pointed_dripstone|tripwire/
+  const blockAt = (x, y, z) => bot.blockAt(new Vec3(x, y, z))
+  // open: loaded, no collision box and no hazard (null when not loaded)
+  const open = (x, y, z) => { const b = blockAt(x, y, z); return b ? b.boundingBox === 'empty' && !bad.test(b.name) : null }
   const cellAt = (x, y, z) => {
-    const f = bot.blockAt(new Vec3(x, y - 1, z)), a = bot.blockAt(new Vec3(x, y, z)), b = bot.blockAt(new Vec3(x, y + 1, z))
+    const f = blockAt(x, y - 1, z), a = blockAt(x, y, z), b = blockAt(x, y + 1, z)
     if (!f || !a || !b) return null
     if (f.boundingBox !== 'block' || a.boundingBox !== 'empty' || b.boundingBox !== 'empty') return false
     if (bad.test(f.name) || bad.test(a.name) || bad.test(b.name)) return false
     return true
   }
   const key = (x, y, z) => x + ',' + y + ',' + z
+  const known = examined || new Set(), looked = []
   const seen = new Set()
   const start = { x: sx, y: Math.floor(p.y + 1e-3), z: sz }
   const queue = [start]
   seen.add(key(start.x, start.y, start.z))
-  let best = null, edge = null            // edge: best cell that touches the unloaded part of the world (the real frontier)
-  for (let qi = 0; qi < queue.length && queue.length < maxCells; qi++) {
+  let best = null, edge = null, closest = null   // edge: best cell that touches ground not looked at yet (the real frontier)
+  let qi = 0
+  for (; qi < queue.length && queue.length < maxCells; qi++) {
     const c = queue[qi]
+    looked.push(key(c.x, c.y, c.z))
     const d = Math.hypot(c.x + 0.5 - target.x, c.z + 0.5 - target.z)
     let pen = 0
     for (const v of visited) if (Math.hypot(v.x - c.x, v.z - c.z) < 14) pen += 25
     const score = d + pen
     if (qi > 0 && (!best || score < best.score)) best = { score, x: c.x + 0.5, y: c.y, z: c.z + 0.5, d }
-    let touchesUnloaded = false
+    if (qi > 0 && (!closest || d < closest.d)) closest = { x: c.x + 0.5, y: c.y, z: c.z + 0.5, d }
+    let touchesNew = false
+    const headroom = open(c.x, c.y + 2, c.z)    // stepping up 1 needs headroom over the bot's own cell (the jump lifts its head into c.y + 2)
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nx = c.x + dx, nz = c.z + dz
-      if (Math.abs(nx - sx) > radius || Math.abs(nz - sz) > radius) { touchesUnloaded = true; continue }   // search limit counts as frontier too
+      // past the search radius: frontier only when no earlier search looked there
+      if (Math.abs(nx - sx) > radius || Math.abs(nz - sz) > radius) { if (!known.has(key(nx, c.y, nz))) touchesNew = true; continue }
       for (const dy of [0, 1, -1, -2, -3]) {
         const ny = c.y + dy
         if (seen.has(key(nx, ny, nz))) continue
-        if (dy === 1 && cellAt(c.x, c.y + 1, c.z) !== true) continue                 // headroom to step up
+        if (dy === 1 && headroom !== true) continue
         const ok = cellAt(nx, ny, nz)
-        if (ok === null) { seen.add(key(nx, ny, nz)); touchesUnloaded = true; continue }  // edge of the loaded world
+        if (ok === null) { seen.add(key(nx, ny, nz)); if (!known.has(key(nx, c.y, nz))) touchesNew = true; continue }   // edge of the loaded world
+        if (dy === 0) looked.push(key(nx, ny, nz))     // the frontier tests ask about this level only: keep the memory small
         if (!ok) continue
-        if (dy < 0) { let clear = true; for (let k = 0; k > dy; k--) if (cellAt(nx, c.y + k, nz) === false && k !== 0) { /* column must be open */ } ; if (!bot.blockAt(new Vec3(nx, c.y, nz)) || bot.blockAt(new Vec3(nx, c.y, nz)).boundingBox !== 'empty' || bot.blockAt(new Vec3(nx, c.y + 1, nz)).boundingBox !== 'empty') continue }
+        if (dy < 0) {
+          // a drop: the bot walks off into (nx, c.y .. c.y + 1) and falls to ny; every cell of that column must be loaded, open and safe
+          let clear = true
+          for (let y = ny + 2; y <= c.y + 1 && clear; y++) {
+            const o = open(nx, y, nz)
+            if (o === null && !known.has(key(nx, c.y, nz))) touchesNew = true
+            if (o !== true) clear = false
+          }
+          if (!clear) continue
+        }
         seen.add(key(nx, ny, nz)); queue.push({ x: nx, y: ny, z: nz })
         break
       }
     }
-    if (touchesUnloaded && qi > 0 && (!edge || score < edge.score)) edge = { score, x: c.x + 0.5, y: c.y, z: c.z + 0.5, d }
+    if (touchesNew && qi > 0 && (!edge || score < edge.score)) edge = { score, x: c.x + 0.5, y: c.y, z: c.z + 0.5, d }
   }
-  best = edge || best
-  return best ? { x: best.x, y: best.y, z: best.z, d: best.d, cells: queue.length } : null
+  const truncated = qi < queue.length
+  for (const k of looked) known.add(k)
+  const pick = edge || best
+  return pick ? { x: pick.x, y: pick.y, z: pick.z, d: pick.d, cells: queue.length, atEdge: !!edge, sealed: !edge && !truncated, closest } : null
 }
 
 // ---------------------------------------------------------------- executor
@@ -255,8 +300,8 @@ async function travel(deps, target, opts = {}) {
   const { nav, bot, goals, log = () => {}, isAborted = () => false, map = null } = deps
   const cfg = { gotoOpts: {}, legLen: 72, minLeg: 12, arriveRadius: 6, maxLegs: 160, maxMs: 25 * 60000, legMs: 60000, maxFailures: 7, ...opts }
   const t0 = Date.now()
-  const result = { ok: false, legs: 0, failures: 0, err: null, replans: 0 }
-  const avoid = [], visited = []
+  const result = { ok: false, legs: 0, failures: 0, err: null, replans: 0, frontierLegs: 0 }
+  const avoid = [], visited = [], examined = new Set()   // examined: every cell a frontier search already looked at (kept for the whole trip)
   const pos = () => bot.entity.position
   const planFromHere = () => {
     if (!map) return { points: [{ x: pos().x, z: pos().z }, { x: target.x, z: target.z }], ok: true, straight: true }
@@ -265,15 +310,26 @@ async function travel(deps, target, opts = {}) {
   }
   let plan = planFromHere()
   let frontierMode = false, modeBest = Infinity     // without a map, once a straight aim has failed we keep exploring frontiers until we beat the distance we had then
+  // one frontier leg. 'walked' after a leg, 'exhausted' when exploring cannot find anything new from here: every reachable cell is
+  // already known (sealed) and none of them is meaningfully closer to the target, or the closest one was tried already.
   const frontierStep = async () => {
-    const f = reachableFrontier(bot, target, { visited })
-    if (!f) return false
+    let f = reachableFrontier(bot, target, { visited, examined })
+    if (!f) return 'exhausted'
+    if (f.sealed) {
+      const c = f.closest, here = hdist(pos(), target)
+      if (!c || c.d >= here - 2 || visited.some(v => hdist(v, c) < 3)) {
+        log(`frontier: everything reachable from here is explored (${f.cells} cells); the closest is ${c ? Math.round(c.d) : '?'} from the target`)
+        return 'exhausted'
+      }
+      f = { ...c, cells: f.cells }
+    }
     visited.push({ x: f.x, z: f.z })
+    result.legs++; result.frontierLegs++
     log(`frontier: heading for ${Math.round(f.x)}, ${Math.round(f.z)} (${Math.round(f.d)} from the target, ${f.cells} cells searched)`)
     const fr = await nav.goto(new goals.GoalNear(f.x, f.y, f.z, 1), { label: 'route frontier', ms: 45000, isAborted, escalate: false, ...cfg.gotoOpts })
     if (interrupted(fr.err)) result.err = fr.err
     log(`frontier leg ${fr.ok ? 'ok' : 'failed: ' + fr.err} at ${Math.round(pos().x)}, ${Math.round(pos().z)}`)
-    return true
+    return 'walked'
   }
   let consecutiveFail = 0, len = cfg.legLen
   const arrived = () => hdist(pos(), target) <= cfg.arriveRadius
@@ -282,9 +338,9 @@ async function travel(deps, target, opts = {}) {
     if (Date.now() - t0 > cfg.maxMs) { result.err = 'route took too long'; return result }
     if (result.legs >= cfg.maxLegs) { result.err = 'too many legs'; return result }
     if (frontierMode) {
-      const attempted = await frontierStep()
+      const step = await frontierStep()
       if (result.err) return result
-      if (!attempted || visited.length > 40) { result.err = `blocked near ${Math.round(pos().x)}, ${Math.round(pos().z)} (nowhere left to explore)`; return result }
+      if (step === 'exhausted' || visited.length > 40) { result.err = `blocked near ${Math.round(pos().x)}, ${Math.round(pos().z)} (nowhere left to explore)`; return result }
       if (hdist(pos(), target) < modeBest - 10) { frontierMode = false; consecutiveFail = 0; len = cfg.legLen }
       continue
     }
@@ -296,11 +352,13 @@ async function travel(deps, target, opts = {}) {
     const st = probeStandable(bot, tgt.x, tgt.z, p.y, 5)
     const goal = st ? new goals.GoalNear(st.x, st.y, st.z, 2) : new goals.GoalNearXZ(tgt.x, tgt.z, 3)
     result.legs++
-    const before = hdist(p, target)
+    const before = hdist(p, target), beforeAlong = remainingAlong(plan.points, p)
     const r = await nav.goto(goal, { label: 'route leg', ms: cfg.legMs, isAborted, escalate: false, ...cfg.gotoOpts })
     if (interrupted(r.err)) { result.err = r.err; return result }
-    const gained = before - hdist(pos(), target)
-    if (r.ok || gained >= Math.min(len * 0.5, 20)) { consecutiveFail = 0; len = Math.min(cfg.legLen, len * 1.5); continue }
+    // progress: closer to the target, or further along the planned route (a detour); an "ok" leg that gained nothing (its end snapped
+    // to our side of a wall, or we were there already) is no success, or the same leg repeats until maxLegs
+    const gained = Math.max(before - hdist(pos(), target), beforeAlong - remainingAlong(plan.points, pos()))
+    if ((r.ok && gained >= 1) || gained >= Math.min(len * 0.5, 20)) { consecutiveFail = 0; len = Math.min(cfg.legLen, len * 1.5); continue }
     // ---- recovery ----
     consecutiveFail++; result.failures++
     log(`route leg failed (${r.err}), ${Math.round(hdist(pos(), target))} blocks to go; attempt ${consecutiveFail}`)
@@ -356,4 +414,4 @@ function planTravel({ from, to, portals = [], shortcutMin = 900, netherCost = 2.
   return { kind: 'unsupported', steps: [], err: `no route from dimension ${from.dim} to ${to.dim}` }
 }
 
-module.exports = { classify, planRoute, nextTarget, probeStandable, reachableFrontier, loadedReach, travel, interrupted, planTravel, simplify, Heap }
+module.exports = { classify, planRoute, nextTarget, remainingAlong, probeStandable, reachableFrontier, loadedReach, travel, interrupted, planTravel, simplify, Heap }
