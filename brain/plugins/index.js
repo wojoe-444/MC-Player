@@ -4,13 +4,24 @@
 // Installed in vendor/ (not the shared node_modules of the Minecraft-Agent folder).
 const path = require('path')
 const VENDOR = path.join(__dirname, '..', '..', 'vendor', 'node_modules')
+const { entityVisible } = require('../safety/reach')
 
 module.exports = function register(api) {
   const { bot } = api
   const log = (m) => api.log('plugins', m)
   let timer = null, guard = null, ok = { eat: false, armor: false }
   // no eating with a mob in reach: auto-eat kept a zombie's victim holding bread for six hits in a row (OzoGo444 died, 05:54); the sword comes first
-  const threatClose = () => { try { const S = bot._ap && bot._ap.S; return !!(S && S.hostilesNear && S.hostilesNear(5).length) } catch { return false } }
+  // Only a mob that can reach us counts: one in clear line of sight, or one within 2.2 blocks (threat.js: a melee mob that close reaches round a
+  // corner). A skeleton and a creeper 3.5 blocks off behind cobblestone held the food back for 5 minutes at hp 5 (live LAN 62616, 2026-12-17).
+  const blocker = () => {
+    try {
+      const S = bot._ap && bot._ap.S
+      if (!(S && S.hostilesNear)) return null
+      const me = bot.entity.position
+      return S.hostilesNear(5).find(e => { try { return e.position.distanceTo(me) <= 2.2 || entityVisible(bot, e) } catch { return true } }) || null
+    } catch { return null }
+  }
+  const threatClose = () => !!blocker()
   return {
     name: 'plugins',
     async start() {
@@ -38,6 +49,7 @@ module.exports = function register(api) {
           } catch {}
         }, 250)
         bot._eatBlocked = () => threatClose()
+        bot._eatBlocker = () => blocker()
         ok.eat = true
       } catch (e) { log('auto-eat not loaded: ' + e.message) }
       log(`loaded: auto-eat ${ok.eat}, armor-manager ${ok.armor}`)

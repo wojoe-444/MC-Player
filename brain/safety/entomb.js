@@ -1,12 +1,18 @@
 // Emergency shelter: wall the bot in where it stands (a player's oldest trick: cobble on every open side and overhead), then eat and heal.
 // Only used when Walter has allowed it (`emergencyEntomb`, default OFF) because it places and later digs blocks. It places filler blocks only,
-// remembers every block it placed, and digs out through those blocks only. Pure planning first, then an executor that needs placeBlock/dig.
+// remembers every block it placed (also across a restart: stateFile), and digs out through those blocks. Walled in with no record of its own blocks
+// (a restart inside an old shelter, cave walls), it digs one 1x2 exit through plain stone/dirt (planEscape): never a chest, bed or any block outside
+// ESCAPE_DIG, never next to lava or water, never over a drop of more than 2. Pure planning first, then an executor that needs placeBlock/dig.
+const fs = require('fs')
 const { Vec3 } = require('vec3')
 const { lineOfSight } = require('./reach')
 
 const FILLER = ['cobblestone', 'cobbled_deepslate', 'stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff', 'dirt', 'netherrack', 'blackstone']
 const PICKS = ['netherite_pickaxe', 'diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe', 'wooden_pickaxe', 'golden_pickaxe']
 const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+// Plain terrain and shelter blocks an emergency exit may dig through, by hand when there is no pickaxe (a survival escape needs no drop).
+const ESCAPE_DIG = new Set([...FILLER, 'cobblestone', 'dirt', 'coarse_dirt', 'rooted_dirt', 'grass_block', 'stone', 'gravel', 'netherrack', 'deepslate', 'sand', 'red_sand', 'cobbled_deepslate', 'clay', 'mud', 'calcite', 'sandstone'])
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 
 // kindAt(x,y,z) -> 'solid' | 'air' | 'decor' | 'water' | 'lava' | 'unknown'. 'decor' = a non-solid block that is not air (sculk_vein, glow lichen, vines,
 // a torch, snow, ...): the server refuses to place a block into it, so it is dug out (instant, no tool) before the filler goes in. Cells to fill, most protective first:
@@ -47,7 +53,61 @@ function exitCells(placed, here, toward) {
   return cols[0].sort((a, b) => b.y - a.y)       // head first, then feet
 }
 
-function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Promise(r => setTimeout(r, ms)) }) {
+// Is the bot at `here` walled in? No side whose feet and head cells are passable over a floor within 2 blocks (a void beside a bridge is no way
+// out). blockAt(x,y,z) -> block|null.
+const passable = (b) => !!b && b.boundingBox === 'empty' && !/^(lava|water)$/.test(b.name)
+const SOFT = /^(dirt|coarse_dirt|rooted_dirt|grass_block|sand|red_sand|gravel|clay|mud|soul_sand|soul_soil)$/
+const FALLS = /^(gravel|sand|red_sand|[a-z_]+_concrete_powder)$/
+function floorWithin2(x, y, z, blockAt) {
+  for (let dy = 1; dy <= 3; dy++) { const f = blockAt(x, y - dy, z); if (!f || /^(lava|water)$/.test(f.name)) return false; if (f.boundingBox === 'block') return true }
+  return false
+}
+function enclosed(here, blockAt) {
+  return !SIDES.some(([dx, dz]) => { const x = here.x + dx, z = here.z + dz; return passable(blockAt(x, here.y, z)) && passable(blockAt(x, here.y + 1, z)) && floorWithin2(x, here.y, z, blockAt) })
+}
+
+// A 1x2 exit (feet and head cell of one side) through plain blocks only. Each candidate side: both cells passable or in ESCAPE_DIG (no chest, bed,
+// spawner, ore, nothing protected by isProtected), no lava or water touching a cell that is opened (it would flow in), a floor within 2 blocks
+// under the feet cell (no drop > 2) that is not a fluid. Best first: the side farthest from the hostiles (`threats`: positions), then the one nearest
+// `toward` (a shelter, or away from an archer). Returns { cells: [head, feet] (only those to dig), side } or null.
+function planEscape(here, blockAt, { toward = null, threats = [], isProtected = null } = {}) {
+  const fluid = (b) => !!b && /^(lava|water|flowing_lava|flowing_water)$/.test(b.name)
+  const cands = []
+  for (const [dx, dz] of SIDES) {
+    const x = here.x + dx, z = here.z + dz
+    const feet = blockAt(x, here.y, z), head = blockAt(x, here.y + 1, z)
+    if (!feet || !head) continue
+    const dig = []
+    let ok = true
+    for (const [b, y] of [[head, here.y + 1], [feet, here.y]]) {
+      if (passable(b)) continue
+      if (fluid(b) || !ESCAPE_DIG.has(b.name) || (isProtected && isProtected(new Vec3(x, y, z)))) { ok = false; break }
+      dig.push(new Vec3(x, y, z))
+    }
+    if (!ok) continue
+    // nothing fluid next to a cell we open (the bot's own column excepted: it stands there)
+    for (const c of dig) for (const [nx, ny, nz] of NEIGHBOURS) {
+      const qx = c.x + nx, qy = c.y + ny, qz = c.z + nz
+      if (qx === here.x && qz === here.z && qy >= here.y && qy <= here.y + 1) continue
+      if (fluid(blockAt(qx, qy, qz))) ok = false
+    }
+    // gravel or sand above the head cell falls in: fine (it is dug again), lava or water above is not
+    if (fluid(blockAt(x, here.y + 2, z))) ok = false
+    // a floor within 2 blocks under the feet cell, and not a fluid
+    if (!ok || !floorWithin2(x, here.y, z, blockAt)) continue
+    const cx = x + 0.5, cz = z + 0.5
+    const clearance = threats.length ? Math.min(16, ...threats.map(t => Math.hypot(t.x - cx, t.z - cz))) : 16
+    const toTarget = toward ? Math.hypot(toward.x - cx, toward.z - cz) : 0
+    cands.push({ cells: dig, side: new Vec3(x, here.y, z), clearance: Math.round(clearance), toTarget, n: dig.length })
+  }
+  cands.sort((a, b) => b.clearance - a.clearance || a.toTarget - b.toTarget || a.n - b.n)
+  return cands[0] || null
+}
+
+// stateFile (optional): where the cells it placed are kept, so a restart inside the shelter still knows its own walls (live LAN 62616, 2026-12-17:
+// restarted walled in, `placed` was empty, "entomb exit: false", entombed for good). isProtected(pos) (optional): cells never dug.
+// threats() (optional): positions of hostiles, so an emergency exit opens on the far side from them.
+function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Promise(r => setTimeout(r, ms)), stateFile = null, isProtected = null, threats = null }) {
   const kindAt = (x, y, z) => {
     const b = bot.blockAt(new Vec3(x, y, z))
     if (!b) return 'unknown'
@@ -57,6 +117,18 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     return /^(air|cave_air|void_air)$/.test(b.name) ? 'air' : 'decor'
   }
   const state = { placed: [], here: null, active: false }
+  const save = () => {
+    if (!stateFile) return
+    try { fs.writeFileSync(stateFile, JSON.stringify({ here: state.here && { x: state.here.x, y: state.here.y, z: state.here.z }, placed: state.placed.map(p => ({ x: p.x, y: p.y, z: p.z })), at: Date.now() })) } catch (e) { log('entomb state not saved: ' + e.message) }
+  }
+  try {
+    if (stateFile && fs.existsSync(stateFile)) {
+      const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      state.placed = (st.placed || []).filter(p => [p.x, p.y, p.z].every(Number.isFinite)).map(p => new Vec3(p.x, p.y, p.z))
+      if (st.here && [st.here.x, st.here.y, st.here.z].every(Number.isFinite)) state.here = new Vec3(st.here.x, st.here.y, st.here.z)
+      if (state.placed.length) log(`entomb: remembered ${state.placed.length} shelter blocks from before the restart`)
+    }
+  } catch (e) { log('entomb state unreadable: ' + e.message) }
 
   // ---- placement that the server accepts ----
   // A face can only be clicked from outside it: the eye must be on the outer side of the face plane (a top face above the eye cannot be clicked),
@@ -94,7 +166,7 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
       const item = fillerItem(bot.inventory.items())
       if (!item) return false
       try { await bot.equip(item, 'hand'); await bot.placeBlock(refBlock, r.face) } catch (e) { log(`entomb place ${target.x},${target.y},${target.z} (try ${attempt + 1}): ${e.message}`) }
-      for (let w = 0; w < 8; w++) { if (kindAt(target.x, target.y, target.z) === 'solid') { state.placed.push(target); return true } await sleep(70) }
+      for (let w = 0; w < 8; w++) { if (kindAt(target.x, target.y, target.z) === 'solid') { state.placed.push(target); save(); return true } await sleep(70) }
     }
     return false
   }
@@ -152,31 +224,68 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
     if (!fillerItem(items)) return { ok: false, why: 'no cobblestone or other filler block' }
     state.active = true
     state.here = new Vec3(Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z))
+    // remembered blocks of an older shelter elsewhere are no walls of this one (a shelter on this very spot keeps them)
+    state.placed = state.placed.filter(p => Math.abs(p.x - state.here.x) <= 2 && Math.abs(p.z - state.here.z) <= 2 && Math.abs(p.y - state.here.y) <= 3)
+    save()
+    const known = state.placed.length                                        // remembered from an earlier seal on this spot (a restart)
     try { bot.pathfinder.setGoal(null); bot.clearControlStates() } catch { /* ignore */ }
     for (let pass = 0; pass < 4; pass++) {
       const r = await sidesPass()
-      if (r.out) return { ok: false, why: 'ran out of filler blocks', placed: state.placed.length }
+      if (r.out) return { ok: false, why: 'ran out of filler blocks', placed: state.placed.length - known, remembered: known }
       if (!r.progressed) break
     }
     const sidesLeft = () => planEntomb(state.here, kindAt).fill.filter(c => (c.y === state.here.y || c.y === state.here.y + 1) && !overVoid(c))
     const left = planEntomb(state.here, kindAt)
     const open = sidesLeft().length
-    return { ok: open === 0 && left.blocked.every(bb => bb.kind !== 'lava'), placed: state.placed.length, open, roof: kindAt(state.here.x, state.here.y + 2, state.here.z) === 'solid', lava: left.blocked.filter(bb => bb.kind === 'lava').length }
+    return { ok: open === 0 && left.blocked.every(bb => bb.kind !== 'lava'), placed: state.placed.length - known, remembered: known, open, roof: kindAt(state.here.x, state.here.y + 2, state.here.z) === 'solid', lava: left.blocked.filter(bb => bb.kind === 'lava').length }
   }
 
-  // Dig out through one pair of cells we placed ourselves. Returns true when an exit exists.
-  async function digOut(toward) {
-    const cells = exitCells(state.placed, state.here || bot.entity.position.floored(), toward)
-    if (!cells.length) return false
-    const pick = pickaxe(bot.inventory.items())
-    if (pick) await bot.equip(pick, 'hand').catch(() => {})
-    for (const c of cells) {
+  // The fastest tool we carry for this block: a pickaxe for stone, a shovel for dirt/sand/gravel. None: the hand as it is (an escape needs no drop:
+  // stone by hand is slow but it opens; skills.js's dig guard only ever equips, it never refuses a dig). Never a lava bucket in hand.
+  async function toolUp(b) {
+    const items = bot.inventory.items()
+    const soft = SOFT.test(b.name)
+    const tool = soft ? (['netherite_shovel', 'diamond_shovel', 'iron_shovel', 'stone_shovel', 'golden_shovel', 'wooden_shovel'].map(n => items.find(i => i.name === n)).find(Boolean) || null) : pickaxe(items)
+    try {
+      if (tool) { if (!bot.heldItem || bot.heldItem.name !== tool.name) await bot.equip(tool, 'hand') }
+      else if (bot.heldItem && bot.heldItem.name === 'lava_bucket' && typeof bot.unequip === 'function') await bot.unequip('hand')
+    } catch { /* digs with what is in hand */ }
+  }
+  // Dig one cell; gravel/sand that falls into it is dug again. true when the cell is open.
+  async function openCell(c) {
+    for (let i = 0; i < 6; i++) {
       const b = bot.blockAt(c)
-      if (!b || b.boundingBox !== 'block') continue
-      if (canSee && !(await canSee(b))) continue
+      if (!b || b.boundingBox !== 'block') return true
+      if (canSee && !(await canSee(b))) { log(`entomb dig ${c.x},${c.y},${c.z}: not in view`); return false }
+      await toolUp(b)
       try { await bot.dig(b) } catch (e) { log(`entomb dig ${c.x},${c.y},${c.z}: ${e.message}`); return false }
-      state.placed = state.placed.filter(p => !(p.x === c.x && p.y === c.y && p.z === c.z))
+      state.placed = state.placed.filter(p => !(p.x === c.x && p.y === c.y && p.z === c.z)); save()
+      const after = bot.blockAt(c)
+      if (!after || after.boundingBox !== 'block') return true
+      if (!FALLS.test(after.name)) return false
+      await sleep(250)
     }
+    return false
+  }
+  // Dig out: through one pair of cells we placed ourselves (only while they still hold filler), else, when walled in with no record of our own
+  // blocks (a restart in an old shelter, cave walls), through a 1x2 exit in plain blocks (planEscape). Returns true when an exit exists.
+  async function digOut(toward) {
+    const here = bot.entity.position.floored()
+    const isFiller = (c) => { const b = bot.blockAt(c); return !!b && b.boundingBox === 'block' && FILLER.includes(b.name) }
+    const own = exitCells(state.placed.filter(isFiller), here, toward)
+    if (own.length === 2 || (own.length && !enclosed(here, (x, y, z) => bot.blockAt(new Vec3(x, y, z))))) {
+      let opened = true
+      for (const c of own) if (!(await openCell(c))) { opened = false; break }
+      if (opened) { state.active = false; return true }
+    }
+    const at = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)) } catch { return null } }
+    if (!enclosed(here, at)) { state.active = false; return true }           // a side is open already: walk out
+    let hostiles = []
+    try { hostiles = threats ? threats() : [] } catch { hostiles = [] }
+    const plan = planEscape(here, at, { toward, threats: hostiles, isProtected })
+    if (!plan) { log('entomb: walled in and no safe side to dig out (lava, water, a drop or protected blocks on every side)'); return false }
+    log(`entomb: walled in with ${own.length ? 'no usable' : 'no remembered'} blocks of our own: digging an exit at ${plan.side.x},${plan.side.y},${plan.side.z} (${plan.cells.map(c => bot.blockAt(c).name).join(', ')})`)
+    for (const c of plan.cells) if (!(await openCell(c))) return false
     state.active = false
     return true
   }
@@ -186,4 +295,4 @@ function makeEntomb({ bot, log = () => {}, canSee = null, sleep = (ms) => new Pr
   return { seal, closeRoof, digOut, state, planEntomb: () => planEntomb(bot.entity.position, kindAt) }
 }
 
-module.exports = { planEntomb, referenceFor, exitCells, makeEntomb, fillerItem, countFiller, FILLER }
+module.exports = { planEntomb, referenceFor, exitCells, enclosed, planEscape, makeEntomb, fillerItem, countFiller, FILLER, ESCAPE_DIG }
