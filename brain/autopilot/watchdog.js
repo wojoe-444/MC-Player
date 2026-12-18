@@ -6,12 +6,17 @@ const fs = require('fs')
 const path = require('path')
 const { PRIORITY } = require('../scheduler')
 const { holderOf } = require('../reflexes')
+const { Vec3 } = require('vec3')
+const { canSee } = require('../los')
 
 module.exports = function watchdog(ap, api, log) {
   const { bot, scheduler } = api
   const dir = path.dirname(api.statePath('x'))
   const jsonFile = path.join(dir, 'scoreboard.json'), logFile = path.join(dir, 'scoreboard.log')
   const alertFile = path.join(dir, 'idle-alert.json')
+  const RETREAT_STALL_MS = 60000     // a wd-retreat that has not moved for this long is stuck: the alarm cancels it
+  const RETREAT_PAUSE_MS = 60000     // after a retreat failed or stalled: no new one for this long (the safety module handles the hostile)
+  const MAX_RETREAT = 400            // blocks (horizontal): an anchor further than this is no shelter to run to with a hostile in sight
   const WAIT_STEPS = { 'iron-smelt': 150000, torches: 150000, cook: 150000 }    // steps that legitimately stand still (furnace wait): longer fuse, no cooldown (torches smelts charcoal: six logs take ~60 s; cook smelts raw meat at ~10 s an item, six beef take ~60 s)
   const W = { alarms: [], alarmSecs: 0, alarm: null, episodes: [], cur: null, startedAt: Date.now(), samples: 0, active: 0, idle: 0, causes: {}, deaths: 0, kicks: 0, lastActiveAt: Date.now(), idleLog: [], window: { samples: 0, active: 0, causes: {} } }
   const totalsFile = path.join(dir, 'scoreboard-totals.json')
@@ -26,6 +31,8 @@ module.exports = function watchdog(ap, api, log) {
   bot.on('diggingCompleted', onDig); bot.on('blockPlaced', onPlace); bot.on('death', onDeath)
 
   const taskName = () => { try { const s = scheduler.status(); return s.running ? s.running.name : null } catch { return null } }
+  // where the bot stands, for log lines: bot.entity is null before the first spawn and after a disconnect (a throw here used to swallow the kick)
+  const posStr = () => { try { return bot.entity ? bot.entity.position.floored().toString() : 'no-entity' } catch { return 'no-entity' } }
 
   function cause() {
     if (bot.isSleeping) return 'sleeping'
@@ -61,12 +68,12 @@ module.exports = function watchdog(ap, api, log) {
     W.idle++; W.causes[c] = (W.causes[c] || 0) + 1; W.window.causes[c] = (W.window.causes[c] || 0) + 1
     const idleFor = now - W.lastActiveAt
     const fuse = (ap.G && WAIT_STEPS[ap.G.lastStep]) || 45000
-    if (idleFor >= 45000) { try { fs.writeFileSync(alertFile, JSON.stringify({ at: new Date().toISOString(), idleSecs: Math.round(idleFor / 1000), cause: c, step: ap.G && ap.G.lastStep, task: taskName(), pos: bot.entity.position.floored().toString(), recent: ap.G && ap.G.log ? ap.G.log.slice(-4) : null }, null, 1)) } catch {} }
+    if (idleFor >= 45000) { try { fs.writeFileSync(alertFile, JSON.stringify({ at: new Date().toISOString(), idleSecs: Math.round(idleFor / 1000), cause: c, step: ap.G && ap.G.lastStep, task: taskName(), pos: posStr(), recent: ap.G && ap.G.log ? ap.G.log.slice(-4) : null }, null, 1)) } catch {} }
   }
 
   function kick(c, idleFor) {
     W.lastKickAt = Date.now(); W.kicks++; if (W.cur) W.cur.kicks++
-    const line = `${new Date().toISOString()} IDLE ${Math.round(idleFor / 1000)}s cause=${c} task=${taskName()} step=${ap.G && ap.G.lastStep} recent=${JSON.stringify(ap.G && ap.G.log ? ap.G.log.slice(-2).map(x => String(x.msg || x).slice(0, 90)) : null)} pos=${bot.entity.position.floored()}`
+    const line = `${new Date().toISOString()} IDLE ${Math.round(idleFor / 1000)}s cause=${c} task=${taskName()} step=${ap.G && ap.G.lastStep} recent=${JSON.stringify(ap.G && ap.G.log ? ap.G.log.slice(-2).map(x => String(x.msg || x).slice(0, 90)) : null)} pos=${posStr()}`
     W.idleLog.push(line); if (W.idleLog.length > 30) W.idleLog.shift()
     try { fs.appendFileSync(logFile, line + '\n') } catch {}
     log('IDLE', line)
@@ -175,6 +182,9 @@ module.exports = function watchdog(ap, api, log) {
   const displacement = (now) => { const old = posHist.find(h => now - h.t <= 125000); const p = bot.entity && bot.entity.position; return old && p ? old.p.distanceTo(p) : 99 }
   function alarmWanted(now) {
     try { if (fs.existsSync(path.join(dir, 'watchdog-pause'))) { W.lastActiveAt = now; return null } } catch {}      // brain/state/watchdog-pause exists => alarms and kicks paused (world switch)
+    // the cave retreat is exempt while it walks; one that stands still for RETREAT_STALL_MS is stuck (an unreachable shelter, a path that
+    // loops), and the cave reflex keeps ap.dangerUntil fresh while the hostile stays in sight: without this check nothing would ever notice
+    if (!bot.isSleeping && taskName() === 'wd-retreat' && now - W.lastActiveAt >= RETREAT_STALL_MS) return { type: 'STALL', cause: `wd-retreat stalled idle ${Math.round((now - W.lastActiveAt) / 1000)}s` }
     if (bot.isSleeping || taskName() === 'safety' || taskName() === 'wd-retreat' || handled(now) || (ap.dangerUntil && ap.dangerUntil > now) || (ap.walledUntil && ap.walledUntil > now) || (ap.S && ap.S.nightHold && bot.entity && now - W.lastActiveAt < 540000)) return null
     const step = ap.G && ap.G.lastStep, idleFor = now - W.lastActiveAt
     if (idleFor >= ((step && WAIT_STEPS[step]) || 45000)) return { type: 'STALL', cause: `${cause()} idle ${Math.round(idleFor / 1000)}s` }
@@ -183,12 +193,18 @@ module.exports = function watchdog(ap, api, log) {
     return null
   }
   function situation() {
-    const p = bot.entity.position, S = ap.S
-    return `step=${ap.G && ap.G.lastStep} task=${taskName()} pos=${p.floored()} hp=${Math.round(bot.health)} food=${bot.food} night=${!!(S && S.isNight && S.isNight())} nightHold=${!!(S && S.nightHold)} bag=${bot.inventory.items().map(i => i.name + i.count).slice(0, 10).join(',')}`
+    const S = ap.S
+    return `step=${ap.G && ap.G.lastStep} task=${taskName()} pos=${posStr()} hp=${Math.round(bot.health)} food=${bot.food} night=${!!(S && S.isNight && S.isNight())} nightHold=${!!(S && S.nightHold)} bag=${bot.inventory.items().map(i => i.name + i.count).slice(0, 10).join(',')}`
   }
   function applyFix(a, now) {
     const G = ap.G, S = ap.S, fixes = []
     try {
+      // a stalled cave retreat: stop it, retreat no more for a minute (the safety module fights or walls in meanwhile) and let go of the autopilot
+      if (taskName() === 'wd-retreat') {
+        try { scheduler.cancel('wd-retreat', 'alarm: retreat stalled') } catch {}
+        W.retreatBlockedUntil = now + RETREAT_PAUSE_MS; releaseCave()
+        fixes.push('stalled wd-retreat cancelled, no retreat for ' + Math.round(RETREAT_PAUSE_MS / 1000) + 's')
+      }
       ap.enabled = true; if (!(ap.dangerUntil && ap.dangerUntil > Date.now())) ap.keepTaskOff = false
       if (a.level === 1) {
         if (a.type === 'STALL') { kick(a.cause, now - W.lastActiveAt); fixes.push('kick(autopilot resumed, holds released, step cooled)') }
@@ -297,12 +313,16 @@ module.exports = function watchdog(ap, api, log) {
   let lastHurtAt = 0, lastHp = bot.health, reflexClearSince = 0
   const onHealth = () => { if (bot.health < lastHp - 0.5) lastHurtAt = Date.now(); lastHp = bot.health }
   bot.on('health', onHealth)
+  const rockProbe = new Vec3(0, 0, 0)
   const underRock = () => {
+    if (!bot.entity) return false
     const p = bot.entity.position, x = Math.floor(p.x), z = Math.floor(p.z), y = Math.floor(p.y) + 2
-    for (let dy = 0; dy < 48; dy++) { const b = bot.blockAt(new (require('vec3').Vec3)(x, y + dy, z)); if (b && b.boundingBox === 'block' && !/_leaves$/.test(b.name || '')) return true }
+    for (let dy = 0; dy < 48; dy++) { rockProbe.set(x, y + dy, z); const b = bot.blockAt(rockProbe); if (b && b.boundingBox === 'block' && !/_leaves$/.test(b.name || '')) return true }
     return false
   }
-  const losTo = (e) => { try { const eye = bot.entity.position.offset(0, 1.62, 0), t = e.position.offset(0, 1, 0), dv = t.minus(eye), dist = dv.norm(); return !bot.world.raycast(eye, dv.scaled(1 / dist), dist) } catch { return true } }
+  // line of sight as everywhere else (brain/los.js: feet, middle and head of the mob, a mob at the eye counts as seen); a ray that
+  // throws proves nothing, and a reflex that cancels the task and holds the autopilot off must not fire on a maybe
+  const losTo = (e) => { if (!e || !e.position || !bot.entity) return false; try { return canSee(bot, e) } catch { return false } }
   // another danger handler (the planner's seal-in/heal/re-plan) owns the bot while ap.dangerHandled is true (or a future timestamp): stay out of its way
   // (the `danger` lease in brain/reflexes.js: the planner's reflex is registered as 'danger-reflex' and outranks this one; ap.dangerHandled is still written by think.js for old code)
   const caveLease = api.reflexes ? api.reflexes.register({ name: 'cave', priority: 50, claims: ['danger'], desc: 'underground, hostile in sight: cancel the task, retreat to shelter, hold the autopilot off' }) : null
@@ -310,13 +330,45 @@ module.exports = function watchdog(ap, api, log) {
     if (api.reflexes && api.reflexes.heldByOther('danger', 'cave')) return true
     const h = ap.dangerHandled; return h === true || (typeof h === 'number' && h > now)
   }
+  // hand back what the cave reflex holds: the 'danger' lease, ap.dangerUntil and the autopilot hold (only this reflex sets ap.dangerUntil)
+  function releaseCave() {
+    const held = !!ap.dangerUntil
+    if (held) { ap.dangerUntil = 0; ap.keepTaskOff = false }
+    reflexClearSince = 0
+    try { if (caveLease && caveLease.holds('danger')) caveLease.release('danger') } catch {}
+    return held
+  }
+  // A real anchor of THIS world to retreat to, or null: the bot's home, or its mine entry when that is nearer and the bot is below y60
+  // (up its own shaft, not under the sea to a home 100 blocks off) or there is no home. An anchor that is not three finite numbers, or
+  // lies more than MAX_RETREAT blocks off, is skipped: the old fallback (-1051, 151, 2320) was a shelter of an earlier world 2000+
+  // blocks away, and a bot with no home (OzoGo444 on a fresh world, Wave 17B) was sent walking there for 120 s with a hostile in sight.
+  const anchorOf = (a) => {
+    if (!a) return null
+    const [x, y, z] = Array.isArray(a) ? a : [a.x, a.y, a.z]
+    return [x, y, z].every(n => typeof n === 'number' && Number.isFinite(n)) ? new Vec3(x, y, z) : null
+  }
+  function retreatTarget(me) {
+    const st = ap.G && ap.G.state
+    if (!st || !me) return null
+    const near = (pos, kind) => { if (!pos) return null; const d = Math.hypot(pos.x - me.x, pos.z - me.z); return d <= MAX_RETREAT ? { pos, kind, d } : null }
+    const home = near(anchorOf(st.home), 'home')
+    const entry = (me.y < 60 || !home) ? near(anchorOf(st.mine && st.mine.entry), 'mine entry') : null
+    return [home, entry].filter(Boolean).sort((a, b) => a.d - b.d)[0] || null
+  }
+  // no retreat this time (no anchor in this world, already at the shelter, or the last retreat failed or stalled): do not cancel the task
+  // or hold the autopilot off with nowhere to go. The safety module (priority 100, brain/safety/runtime.js) fights, walls in or flees;
+  // it never reads ap.keepTaskOff or the 'danger' lease, so it was never blocked, but the autopilot froze while a mob stood in sight.
+  function deferToSafety(now, why) {
+    if (releaseCave()) { log('REFLEX', `released the autopilot: ${why}`); try { if (ap.ensureTask) ap.ensureTask() } catch {} }
+    if (now - (W.lastDeferLogAt || 0) > 30000) { W.lastDeferLogAt = now; W.deferred = (W.deferred || 0) + 1; log('REFLEX', `hostile in sight underground at ${posStr()}, no retreat (${why}): the safety module handles it`) }
+  }
   function caveReflex() {
     const S = ap.S; if (!S || !bot.entity || !S.hostilesNear || bot.isSleeping) return
     // the assistant works on the surface at Walter's farms: no cave retreat (its 'retreat to shelter' at 23:29 ran it off the birch farm
     // into a cave at y57 where a zombie killed it); safety and combat still fight or wall in
     if (ap.G && ap.G.role === 'assistant') return
     const now = Date.now(), t = taskName()
-    if (handled(now)) { if (ap.dangerUntil) { ap.dangerUntil = 0; ap.keepTaskOff = false } reflexClearSince = 0; return }
+    if (handled(now)) { releaseCave(); return }
     const under = underRock() && bot.game && bot.game.dimension === 'overworld'
     const seen = under ? S.hostilesNear(15).filter(losTo) : []
     // a thorn, a fall or drowning is not an archer: brain/hurt marks hits with no mob behind them (berry bushes set this reflex off again and again)
@@ -325,6 +377,11 @@ module.exports = function watchdog(ap, api, log) {
     const danger = under && (seen.length > 0 || hurtNear)
     if (danger) {
       reflexClearSince = 0
+      const R = retreatTarget(bot.entity.position)
+      if (!R) return deferToSafety(now, 'no home or mine entry in this world within ' + MAX_RETREAT + ' blocks')
+      // in the bot's own (roofed) shelter a mob seen through the doorway is no reason to cancel the task and hold the autopilot off
+      if (bot.entity.position.distanceTo(R.pos) < 4) return deferToSafety(now, 'already at the ' + R.kind)
+      if (W.retreatBlockedUntil > now) return deferToSafety(now, 'the last retreat failed or stalled')
       const first = !ap.dangerUntil || ap.dangerUntil < now
       ap.dangerUntil = now + 20000
       ap.keepTaskOff = true
@@ -333,15 +390,9 @@ module.exports = function watchdog(ap, api, log) {
       try { scheduler.cancel('autopilot', 'cave-reflex') } catch {}
       if (first || (t !== 'safety' && t !== 'wd-retreat' && now - (W.lastRetreatAt || 0) > 15000)) {
         W.lastRetreatAt = now; W.reflexes = (W.reflexes || 0) + 1
-        // retreat to the bot's own home bed (the fixed -1051,151,2320 was a shelter in an earlier world: the walk went nowhere)
-        const hm = ap.G && ap.G.state && ap.G.state.home, V3 = require('vec3').Vec3
-        let SH = hm ? new V3(hm[0], hm[1], hm[2]) : new V3(-1051, 151, 2320)
-        // down its own mine: up its own shaft to the entry, not straight for a home 100 blocks off (06:52-06:55: that walk went under the
-        // sea at y49 from the shaft at 213,-388 and the bot drowned)
-        try { const mn = ap.G.state.mine, me = bot.entity.position
-          if (mn && mn.entry) { const e = new V3(mn.entry[0], mn.entry[1], mn.entry[2]); if (Math.hypot(e.x - me.x, e.z - me.z) < Math.hypot(SH.x - me.x, SH.z - me.z)) SH = e } } catch {}
+        // retreat to the bot's own home bed, or up its own shaft to the mine entry (retreatTarget above); never to a coordinate of another world
         const filler = bot.inventory.items().filter(i => FILLER_RE.test(i.name)).reduce((s, i) => s + i.count, 0)
-        const msg = `cave reflex #${W.reflexes}: ${seen.map(e => e.name).slice(0, 3).join('+') || 'ranged hit'} in sight underground at ${bot.entity.position.floored()} (hp ${Math.round(bot.health)}, filler ${filler}); task ${t} cancelled, retreating to shelter`
+        const msg = `cave reflex #${W.reflexes}: ${seen.map(e => e.name).slice(0, 3).join('+') || 'ranged hit'} in sight underground at ${bot.entity.position.floored()} (hp ${Math.round(bot.health)}, filler ${filler}); task ${t} cancelled, retreating to the ${R.kind} ${R.pos}`
         log('REFLEX', msg)
         try { fs.appendFileSync(logFile, `${new Date().toISOString()} REFLEX ${msg}\n`) } catch {}
         if (first) { try { fs.appendFileSync(lessonsFile, `\n- ${new Date().toISOString().slice(0, 10)} ${hhmm()} [watchdog] ${msg}.`) } catch {} }
@@ -350,17 +401,19 @@ module.exports = function watchdog(ap, api, log) {
             async run(ctx) {
               // the target as of now, not as of the submit: a retreat queued before a death resumed after the respawn at home and ran the bot
               // 100 blocks back out to the mine entry, into a zombie pack (16:05-16:06)
-              let T = hm ? new V3(hm[0], hm[1], hm[2]) : SH
-              try { const mn = ap.G.state.mine, me = bot.entity.position; if (mn && mn.entry && me.y < 60) { const e = new V3(mn.entry[0], mn.entry[1], mn.entry[2]); if (Math.hypot(e.x - me.x, e.z - me.z) < Math.hypot(T.x - me.x, T.z - me.z)) T = e } } catch {}
-              if (bot.entity.position.distanceTo(T) < 4) return { status: 'done' }
-              await api.gotoNear({ pos: T, radius: 3, label: 'shelter', ctx, ms: 120000 }); return { status: 'done' } } })
+              const R2 = bot.entity ? retreatTarget(bot.entity.position) : null
+              if (!R2 || bot.entity.position.distanceTo(R2.pos) < 4) return { status: 'done' }
+              // a plain walk (escalate: false): the default go-to digs and pillars round what blocks it, and a retreat must never dig
+              // through a wall or door Walter built between the bot and its shelter (rule 3). No path: the safety module handles the mob.
+              const ok = await api.gotoNear({ pos: R2.pos, radius: 3, label: 'shelter', ctx, ms: 120000, escalate: false })
+              if (!ok && !ctx.aborted) { W.retreatBlockedUntil = Date.now() + RETREAT_PAUSE_MS; log('REFLEX', `retreat to the ${R2.kind} ${R2.pos} found no plain path: no retreat for ${Math.round(RETREAT_PAUSE_MS / 1000)}s`) }
+              return { status: 'done' } } })
         } catch (e) { log('REFLEX', 'retreat submit failed ' + e.message) }
       }
     } else if (ap.dangerUntil) {
       if (!reflexClearSince) reflexClearSince = now
       if (now - reflexClearSince >= 10000 || now > ap.dangerUntil + 60000) {       // clear for 10 s: hand control back
-        ap.dangerUntil = 0; ap.keepTaskOff = false; reflexClearSince = 0
-        if (caveLease) caveLease.release('danger')
+        releaseCave()
         log('REFLEX', 'clear: autopilot released')
         try { if (ap.ensureTask) ap.ensureTask() } catch {}
       }
@@ -370,6 +423,9 @@ module.exports = function watchdog(ap, api, log) {
 
   W.snapshot = snapshot
   W.monitorStatus = monitorStatus
-  W.dispose = () => { ap.WCarry = { startedAt: W.startedAt, samples: W.samples, active: W.active, idle: W.idle, causes: W.causes, deaths: W.deaths, kicks: W.kicks, episodes: W.episodes, alarms: W.alarms, alarmSecs: W.alarmSecs }; clearInterval(t1); clearInterval(t2); clearInterval(t3); clearInterval(t4); clearInterval(t5); bot.removeListener('health', onHealth); clearTimeout(firstWrite); bot.removeListener('diggingCompleted', onDig); bot.removeListener('blockPlaced', onPlace); bot.removeListener('death', onDeath) }
+  W.dispose = () => { ap.WCarry = { startedAt: W.startedAt, samples: W.samples, active: W.active, idle: W.idle, causes: W.causes, deaths: W.deaths, kicks: W.kicks, episodes: W.episodes, alarms: W.alarms, alarmSecs: W.alarmSecs }; clearInterval(t1); clearInterval(t2); clearInterval(t3); clearInterval(t4); clearInterval(t5); bot.removeListener('health', onHealth); clearTimeout(firstWrite); bot.removeListener('diggingCompleted', onDig); bot.removeListener('blockPlaced', onPlace); bot.removeListener('death', onDeath)
+    // a hot reload (ap.reloadWatchdog) or the autopilot's stop() in the middle of a cave reflex: let go of the 'danger' lease and the
+    // autopilot hold, or ap.keepTaskOff stays true with no reflex left to clear it
+    releaseCave() }
   return W
 }
